@@ -273,7 +273,14 @@ bool DofSystem::check_update_system_matrix()
         else
         {
             const auto differs = [](Real a, Real b) { return std::abs(a - b) > std::numeric_limits<Real>::epsilon(); };
-            update = differs(current->dt, old->dt) || differs(current->theta, old->theta) ||
+            // The same step size to the rounding of the step times: each time carries about eps |t|, so two dt computed
+            // from them (e.g. 10.2802 - 10.2800 and 10.2804 - 10.2802) differ by a few eps |t| although the step is the
+            // same; times accumulated as t += dt drift further (the relative term). Within this the factorization of the
+            // previous step is kept: the matrix differs from it by less than the rounding of the data.
+            const Real eps = std::numeric_limits<Real>::epsilon();
+            const Real dt_tolerance = std::max(8.0 * eps * std::max(std::abs(current->time), std::abs(old->time)),
+                                               1e-10 * std::max(std::abs(current->dt), std::abs(old->dt)));
+            update = std::abs(current->dt - old->dt) > dt_tolerance || differs(current->theta, old->theta) ||
                      differs(current->beta, old->beta) || differs(current->gamma, old->gamma) ||
                      current->transient_effects != old->transient_effects;
         }
