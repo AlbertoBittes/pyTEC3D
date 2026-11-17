@@ -720,7 +720,10 @@ void pyTEC3DLinearSystem::solve()
     auto *solution = libMesh::cast_ptr<libMesh::PetscVector<libMesh::Number> *>(this->solution.get());
     auto *rhs = libMesh::cast_ptr<libMesh::PetscVector<libMesh::Number> *>(this->rhs);
     auto *keff = libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(this->matrix);
-    Mat damping = libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(&this->get_matrix("damping"))->mat();
+    // Only the reduced order uses C (use_reduced needs it): a static system has none.
+    Mat damping = has_damping_
+                      ? libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(&this->get_matrix("damping"))->mat()
+                      : nullptr;
 
     // A chosen shift (shift_dt > 0): the first transient step factorizes A* = K^ + s C^, s = 1 / (theta shift_dt),
     // builds the basis from that solve (A*^-1 of the reduced rhs of the step with A* lifting the Dirichlet values),
