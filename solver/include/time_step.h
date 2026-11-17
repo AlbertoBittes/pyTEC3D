@@ -84,6 +84,22 @@ struct LawRange
     bool extrapolated = false;      ///< max_input is beyond the curve.
 };
 
+/** @brief The reduced-order solve of a step (ReducedOrderSettings). */
+struct ReducedOrderReport
+{
+    bool enabled = false;           ///< Reduced order asked for and possible (transient, linear, first order).
+    bool reduced = false;           ///< The step solved on the basis (else in full order).
+    bool basis_built = false;       ///< The basis built at this step (after its full-order solve).
+    bool fallback = false;          ///< The reduced solve missed the tolerance: solved in full order.
+    unsigned int basis_size = 0;    ///< At the end of the step.
+    unsigned int enrichments = 0;   ///< Vectors added by the residual check of this step.
+    libMesh::Real residual = -1.0;  ///< Relative full-order residual of the reduced solution (-1: not checked).
+    double seconds_basis = 0.0;      ///< Krylov vectors: solves with A*, orthogonalization (build and enrichments).
+    double seconds_projection = 0.0; ///< V^T K V, V^T C V of the new vectors.
+    double seconds_reduced = 0.0;    ///< V^T b, the dense solve, u = P V z + g.
+    double seconds_residual = 0.0;   ///< The full-order residual check.
+};
+
 struct StepReport
 {
     libMesh::Real time = 0.0;
@@ -108,8 +124,14 @@ struct StepReport
     FactorizationReport factorization;
     std::vector<NewtonIteration> newton_history;
     std::vector<LawRange> law_ranges;
+    ReducedOrderReport reduced_order;
     double seconds_element_matrices = 0.0;
     double seconds_solve = 0.0; ///< Assembly and solve.
+    double seconds_rhs = 0.0;            ///< The right-hand side: loads and history.
+    double seconds_matrix_update = 0.0;  ///< K_eff = K + c_v C of a new scheme (global matrices).
+    double seconds_ptap = 0.0;           ///< P^T K_eff P.
+    double seconds_factorization = 0.0;  ///< Full or numeric factorization (KSPSetUp).
+    double seconds_linear_solve = 0.0;   ///< The solve with the factorization (KSPSolve).
     double seconds_nodal_fields = 0.0;
     double seconds_element_fields = 0.0;
     double seconds_output = 0.0;

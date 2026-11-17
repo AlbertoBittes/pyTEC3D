@@ -5,6 +5,7 @@
 #include "pytec3d_system.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -386,7 +387,17 @@ bool pyTEC3DDOFSystem<ImplicitSys>::check_update_system_matrix()
             update_matrix = true;
         else
         {
-            const bool dt_differs = std::abs(current_step->dt - old_step->dt) > std::numeric_limits<libMesh::Real>::epsilon();
+            // The same step size to the rounding of the step times: each time carries about eps |t|, so two dt computed
+            // from them (e.g. 10.2802 - 10.2800 and 10.2804 - 10.2802) differ by a few eps |t| although the step is the
+            // same; times accumulated as t += dt drift further (the relative term). Within this the factorization of the
+            // previous step is kept: the matrix differs from it by less than the rounding of the data.
+            const libMesh::Real eps = std::numeric_limits<libMesh::Real>::epsilon();
+            const libMesh::Real dt_tolerance =
+                std::max(8.0 * eps * std::max(std::abs(current_step->time), std::abs(old_step->time)),
+                         1e-10 * std::max(std::abs(current_step->dt), std::abs(old_step->dt)));
+            // Two static steps: the matrix (K, c_v = c_a = 0) does not depend on dt.
+            const bool dt_matters = current_step->transient_effects || old_step->transient_effects;
+            const bool dt_differs = dt_matters && std::abs(current_step->dt - old_step->dt) > dt_tolerance;
             const auto differs = [](libMesh::Real a, libMesh::Real b)
             { return std::abs(a - b) > std::numeric_limits<libMesh::Real>::epsilon(); };
             const bool scheme_differs = differs(current_step->theta, old_step->theta) ||
@@ -547,6 +558,36 @@ template <typename ImplicitSys>
 void pyTEC3DDOFSystem<ImplicitSys>::assemble_rhs(libMesh::NumericVector<libMesh::Number> &F)
 {
     auto &equation_systems = this->typed_equation_systems();
+    assemble_loads(F);
+
+    // The history of the step: - C h_v - M h_a, h = hu u_n + hv v_n + ha a_n (time_step.h).
+    const TimeScheme scheme = equation_systems.time_scheme();
+    if (!scheme.transient())
+        return;
+    const auto history = [&](const char *matrix, libMesh::Real hu, libMesh::Real hv, libMesh::Real ha)
+    {
+        if (hu == 0.0 && hv == 0.0 && ha == 0.0)
+            return;
+        std::unique_ptr<libMesh::NumericVector<libMesh::Number>> h = this->solution->zero_clone();
+        h->add(hu, *this->old_local_solution);
+        h->add(hv, this->get_vector(pyTEC3DSystemBase::kOldVelocity));
+        h->add(ha, this->get_vector(pyTEC3DSystemBase::kOldAcceleration));
+        h->close();
+        std::unique_ptr<libMesh::NumericVector<libMesh::Number>> t = this->solution->zero_clone();
+        this->get_matrix(matrix).vector_mult(*t, *h);
+        F.add(-1.0, *t);
+    };
+    if (has_damping_)
+        history("damping", scheme.hu_v, scheme.hv_v, scheme.ha_v);
+    if (has_mass_)
+        history("mass", scheme.hu_a, scheme.hv_a, scheme.ha_a);
+    F.close();
+}
+
+template <typename ImplicitSys>
+void pyTEC3DDOFSystem<ImplicitSys>::assemble_loads(libMesh::NumericVector<libMesh::Number> &F)
+{
+    auto &equation_systems = this->typed_equation_systems();
     const auto *nodal_load_map = this->ensure_nodal_load_injector_map();
     const auto &elements = local_elements();
     F.zero();
@@ -585,29 +626,6 @@ void pyTEC3DDOFSystem<ImplicitSys>::assemble_rhs(libMesh::NumericVector<libMesh:
         for (std::size_t i = begin; i < end; ++i)
             F.add_vector(built[i - begin].rhs, built[i - begin].dofs);
     }
-    F.close();
-
-    // The history of the step: - C h_v - M h_a, h = hu u_n + hv v_n + ha a_n (time_step.h).
-    const TimeScheme scheme = equation_systems.time_scheme();
-    if (!scheme.transient())
-        return;
-    const auto history = [&](const char *matrix, libMesh::Real hu, libMesh::Real hv, libMesh::Real ha)
-    {
-        if (hu == 0.0 && hv == 0.0 && ha == 0.0)
-            return;
-        std::unique_ptr<libMesh::NumericVector<libMesh::Number>> h = this->solution->zero_clone();
-        h->add(hu, *this->old_local_solution);
-        h->add(hv, this->get_vector(pyTEC3DSystemBase::kOldVelocity));
-        h->add(ha, this->get_vector(pyTEC3DSystemBase::kOldAcceleration));
-        h->close();
-        std::unique_ptr<libMesh::NumericVector<libMesh::Number>> t = this->solution->zero_clone();
-        this->get_matrix(matrix).vector_mult(*t, *h);
-        F.add(-1.0, *t);
-    };
-    if (has_damping_)
-        history("damping", scheme.hu_v, scheme.hv_v, scheme.ha_v);
-    if (has_mass_)
-        history("mass", scheme.hu_a, scheme.hv_a, scheme.ha_a);
     F.close();
 }
 
@@ -685,21 +703,141 @@ void pyTEC3DLinearSystem::solve()
     // Get the user-specified linear solver tolerance
     const auto [maxits, tol] = this->get_linear_solve_parameters();
 
-    // On the unconstrained DOFs; the factorization reused, or only its numeric part, when possible.
     ReducedPetscLinearSolver &solver = this->reduced_linear_solver();
-    const ReducedPetscLinearSolver::Counts before = solver.counts();
-    const std::pair<unsigned int, libMesh::Real> rval = solver.solve(*this->matrix, *this->solution, *this->rhs, tol, maxits);
-    report.full_factorizations += solver.counts().full - before.full;
-    report.numeric_factorizations += solver.counts().numeric - before.numeric;
-    report.true_residual = pytec3d::diagnostics::relative_true_residual(solver.reduced_matrix(), solver.reduced_solution(),
-                                                                        solver.reduced_rhs());
-    report.factorization = pytec3d::diagnostics::factorization_report(solver.ksp());
-    this->solution->close();
+    auto &equation_systems = this->typed_equation_systems();
+    const ReducedOrderSettings &reduced = equation_systems.get_solver_settings().reduced_order;
+    const TimeScheme scheme = equation_systems.time_scheme();
+    // Reduced order: transient first-order steps of a linear model (theta method: K + c_v C, no mass).
+    const bool use_reduced = reduced.enabled && scheme.transient() && has_damping_ && !has_mass_;
+    ReducedOrderReport &mor = report.reduced_order;
+    mor.enabled = use_reduced;
+    if (!reduced_model_)
+        reduced_model_ = std::make_unique<KrylovReducedModel>(this->comm());
+    // Another P (other constrained DOFs): the basis is of another reduced space.
+    if (solver.take_rows_changed() || !reduced.enabled)
+        reduced_model_->reset();
 
-    // Store the number of linear iterations required to
-    // solve and the final residual.
-    _n_linear_iterations = rval.first;
-    _final_linear_residual = rval.second;
+    auto *solution = libMesh::cast_ptr<libMesh::PetscVector<libMesh::Number> *>(this->solution.get());
+    auto *rhs = libMesh::cast_ptr<libMesh::PetscVector<libMesh::Number> *>(this->rhs);
+    auto *keff = libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(this->matrix);
+    Mat damping = libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(&this->get_matrix("damping"))->mat();
+
+    // A chosen shift (shift_dt > 0): the first transient step factorizes A* = K^ + s C^, s = 1 / (theta shift_dt),
+    // builds the basis from that solve (A*^-1 of the reduced rhs of the step with A* lifting the Dirichlet values),
+    // and is then solved on the basis as any later step. K_eff stays A*; a fallback restores the K_eff of the step.
+    if (use_reduced && !reduced_model_->ready() && reduced.shift_dt > 0.0)
+    {
+        const libMesh::Real s = 1.0 / (this->current_time_step()->theta * reduced.shift_dt);
+        auto clock = std::chrono::steady_clock::now();
+        this->effective_matrix().add(s - keff_c_v_, this->get_matrix("damping"));
+        keff_c_v_ = s;
+        keff->close();
+        report.seconds_matrix_update += std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count();
+        this->get_linear_solver()->reuse_preconditioner(false);
+        const ReducedPetscLinearSolver::Counts before = solver.counts();
+        solver.solve(*this->matrix, *this->solution, *this->rhs, tol, maxits);
+        factorized_c_v_ = keff_c_v_;
+        report.full_factorizations += solver.counts().full - before.full;
+        report.numeric_factorizations += solver.counts().numeric - before.numeric;
+        report.seconds_ptap += solver.last_seconds().ptap;
+        report.seconds_factorization += solver.last_seconds().factorization;
+        report.seconds_linear_solve += solver.last_seconds().solve;
+        report.factorization = pytec3d::diagnostics::factorization_report(solver.ksp());
+        reduced_model_->build(solver, damping, s, reduced, mor);
+        keff_pending_ = true;
+        pytec3d::logging::info("Reduced order: factorization at the shift dt {:.6e} (s = {:.6e}), the step at dt {:.6e}.",
+                               reduced.shift_dt, s, this->current_time_step()->dt);
+    }
+
+    bool solved_reduced = false;
+    if (use_reduced && reduced_model_->ready())
+    {
+        keff->close();
+        rhs->close();
+        // P^T (F - K_eff(c) g), K_eff(c) = K_eff (as stored, c_v = keff_c_v_) + (c - keff_c_v_) C.
+        PetscReal g_norm = 0.0;
+        LibmeshPetscCall(VecNorm(solver.constraint_values(), NORM_INFINITY, &g_norm));
+        if (g_norm > 0.0 && scheme.c_v != keff_c_v_)
+        {
+            libMesh::WrappedPetsc<Vec> cg;
+            LibmeshPetscCall(VecDuplicate(rhs->vec(), cg.get()));
+            LibmeshPetscCall(MatMult(libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(
+                                         &this->get_matrix("damping"))->mat(),
+                                     solver.constraint_values(), cg));
+            LibmeshPetscCall(VecAXPY(rhs->vec(), -(scheme.c_v - keff_c_v_), cg));
+        }
+        solver.reduced_rhs(keff->mat(), rhs->vec(), solver.reduced_rhs());
+        solved_reduced = reduced_model_->solve(solver, solver.reduced_rhs(), scheme.c_v, solver.reduced_solution(),
+                                               reduced, mor);
+        if (solved_reduced)
+        {
+            const auto clock = std::chrono::steady_clock::now();
+            solver.prolong(solver.reduced_solution(), solution->vec());
+            mor.seconds_reduced += std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count();
+            mor.reduced = true;
+            report.true_residual = mor.residual;
+            report.linear_iterations = 0;
+            report.linear_residual = mor.residual < 0 ? 0.0 : mor.residual;
+            report.linear_reason = "REDUCED_ORDER";
+            pytec3d::logging::info("Reduced-order solve: basis {} vector(s) (+{}), relative residual {:.3e}.", mor.basis_size,
+                                   mor.enrichments, mor.residual);
+        }
+        else
+        {
+            mor.fallback = true;
+            pytec3d::logging::info("Reduced order: residual {:.3e} above {:.1e} after {} enrichment(s): full-order solve.",
+                                   mor.residual, reduced.residual_tolerance, mor.enrichments);
+        }
+    }
+
+    if (!solved_reduced)
+    {
+        // On the unconstrained DOFs; the factorization reused, or only its numeric part, when possible. A factorization
+        // kept by the reduced order may be of another K_eff: then not reused.
+        if (keff_pending_)
+        {
+            // Back to the F of the step (the reduced attempt corrected it in place for K_eff g), then K_eff of the step.
+            if (solved_reduced == false && use_reduced && mor.fallback)
+                this->assemble_rhs(*this->rhs);
+            const auto clock = std::chrono::steady_clock::now();
+            this->update_effective_matrix();
+            keff_pending_ = false;
+            report.seconds_matrix_update += std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count();
+        }
+        if (factorized_c_v_ != keff_c_v_)
+            this->get_linear_solver()->reuse_preconditioner(false);
+        const ReducedPetscLinearSolver::Counts before = solver.counts();
+        const std::pair<unsigned int, libMesh::Real> rval = solver.solve(*this->matrix, *this->solution, *this->rhs, tol, maxits);
+        factorized_c_v_ = keff_c_v_;
+        report.full_factorizations += solver.counts().full - before.full;
+        report.numeric_factorizations += solver.counts().numeric - before.numeric;
+        report.seconds_ptap += solver.last_seconds().ptap;
+        report.seconds_factorization += solver.last_seconds().factorization;
+        report.seconds_linear_solve += solver.last_seconds().solve;
+        report.true_residual = pytec3d::diagnostics::relative_true_residual(solver.reduced_matrix(), solver.reduced_solution(),
+                                                                            solver.reduced_rhs());
+        report.factorization = pytec3d::diagnostics::factorization_report(solver.ksp());
+        const auto reason = solver.get_converged_reason();
+        _n_linear_iterations = rval.first;
+        _final_linear_residual = rval.second;
+        report.linear_iterations = rval.first;
+        report.linear_residual = rval.second;
+        report.linear_reason = libMesh::Utility::enum_to_string(reason);
+        pytec3d::logging::info("Linear solve: {} iteration(s), residual {:.3e}, true residual {:.3e}, {}.", rval.first,
+                               rval.second, report.true_residual, libMesh::Utility::enum_to_string(reason));
+        if (reason < 0)
+            pytec3d::logging::warn("The linear solver did not converge: {}.", libMesh::Utility::enum_to_string(reason));
+        if (use_reduced)
+        {
+            if (!reduced_model_->ready())
+                reduced_model_->build(
+                    solver, libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(&this->get_matrix("damping"))->mat(),
+                    scheme.c_v, reduced, mor);
+            else
+                reduced_model_->refactorized(solver, scheme.c_v, solver.reduced_solution(), reduced, mor);
+        }
+    }
+    this->solution->close();
 
     // Update the system after the solve
     this->update();
@@ -707,22 +845,152 @@ void pyTEC3DLinearSystem::solve()
     this->get_dof_map().enforce_constraints_exactly(*this);
     this->update();
     this->update_time_derivatives();
-    const auto reason = solver.get_converged_reason();
     PetscInt local_unconstrained = 0;
     LibmeshPetscCall(VecGetLocalSize(solver.reduced_rhs(), &local_unconstrained));
     std::size_t unconstrained = static_cast<std::size_t>(local_unconstrained);
     this->comm().sum(unconstrained);
-    report.linear_iterations = rval.first;
-    report.linear_residual = rval.second;
-    report.linear_reason = libMesh::Utility::enum_to_string(reason);
     report.unconstrained_dofs = unconstrained;
-    pytec3d::logging::info("Linear solve: {} iteration(s), residual {:.3e}, true residual {:.3e}, {} ({} unconstrained "
-                           "DOFs on this rank).",
-                           rval.first, rval.second, report.true_residual, libMesh::Utility::enum_to_string(reason),
-                           local_unconstrained);
     pytec3d::diagnostics::check_linear_solve(report.factorization, report.true_residual);
-    if (reason < 0)
-        pytec3d::logging::warn("The linear solver did not converge: {}.", libMesh::Utility::enum_to_string(reason));
+}
+
+pytec3d::ReducedOperators pyTEC3DLinearSystem::export_reduced_operators()
+{
+    if (this->comm().size() != 1)
+        pytec3d::logging::error_and_abort("export_reduced_operators: serial runs only (one MPI rank).");
+    if (!element_matrices_written_)
+        pytec3d::logging::error_and_abort("export_reduced_operators: solve a step first (the operators and the constraints "
+                                          "are built by the first solve).");
+    ReducedPetscLinearSolver &solver = this->reduced_linear_solver();
+    const Mat P = solver.prolongation();
+    if (!P)
+        pytec3d::logging::error_and_abort("export_reduced_operators: no constraints yet.");
+    const auto petsc = [this](libMesh::SparseMatrix<libMesh::Number> &m)
+    {
+        m.close();
+        return libMesh::cast_ptr<libMesh::PetscMatrixBase<libMesh::Number> *>(&m)->mat();
+    };
+    const auto csr = [this](Mat A)
+    {
+        pytec3d::CsrMatrix out;
+        PetscInt m = 0, n = 0;
+        LibmeshPetscCall(MatGetSize(A, &m, &n));
+        out.rows = m;
+        out.cols = n;
+        out.indptr.reserve(static_cast<std::size_t>(m) + 1);
+        out.indptr.push_back(0);
+        for (PetscInt i = 0; i < m; ++i)
+        {
+            PetscInt ncols = 0;
+            const PetscInt *cols = nullptr;
+            const PetscScalar *vals = nullptr;
+            LibmeshPetscCall(MatGetRow(A, i, &ncols, &cols, &vals));
+            for (PetscInt k = 0; k < ncols; ++k)
+            {
+                out.indices.push_back(cols[k]);
+                out.values.push_back(vals[k]);
+            }
+            LibmeshPetscCall(MatRestoreRow(A, i, &ncols, &cols, &vals));
+            out.indptr.push_back(static_cast<std::int64_t>(out.indices.size()));
+        }
+        return out;
+    };
+    const auto values = [this](Vec v)
+    {
+        PetscInt n = 0;
+        LibmeshPetscCall(VecGetSize(v, &n));
+        const PetscScalar *a = nullptr;
+        LibmeshPetscCall(VecGetArrayRead(v, &a));
+        std::vector<double> out(a, a + n);
+        LibmeshPetscCall(VecRestoreArrayRead(v, &a));
+        return out;
+    };
+
+    pytec3d::ReducedOperators out;
+    out.keff_c_v = keff_c_v_;
+    const Mat Keff = petsc(this->effective_matrix());
+    Mat C = has_damping_ ? petsc(this->get_matrix("damping")) : nullptr;
+    Mat M = has_mass_ ? petsc(this->get_matrix("mass")) : nullptr;
+
+    // K^ = P^T K_eff P - c_v C^ - c_a M^ (K itself is held in K_eff).
+    libMesh::WrappedPetsc<Mat> Kh, Ch, Mh;
+    solver.reduce_matrix(Keff, Kh.get());
+    if (C)
+    {
+        solver.reduce_matrix(C, Ch.get());
+        if (keff_c_v_ != 0.0)
+            LibmeshPetscCall(MatAXPY(Kh, -keff_c_v_, Ch, DIFFERENT_NONZERO_PATTERN));
+        out.C = csr(Ch);
+    }
+    if (M)
+    {
+        solver.reduce_matrix(M, Mh.get());
+        if (keff_c_a_ != 0.0)
+            LibmeshPetscCall(MatAXPY(Kh, -keff_c_a_, Mh, DIFFERENT_NONZERO_PATTERN));
+        out.M = csr(Mh);
+    }
+    out.K = csr(Kh);
+
+    // The loads of the current arrays and the constraint terms.
+    libMesh::WrappedPetsc<Vec> w, t, c;
+    LibmeshPetscCall(MatCreateVecs(P, w.get(), t.get()));
+    LibmeshPetscCall(VecDuplicate(t, c.get()));
+    std::unique_ptr<libMesh::NumericVector<libMesh::Number>> F = this->rhs->zero_clone();
+    this->assemble_loads(*F);
+    LibmeshPetscCall(MatMultTranspose(P, libMesh::cast_ptr<libMesh::PetscVector<libMesh::Number> *>(F.get())->vec(), w));
+    out.loads = values(w);
+    const Vec g = solver.constraint_values();
+    LibmeshPetscCall(MatMult(Keff, g, t));
+    LibmeshPetscCall(VecZeroEntries(c));
+    if (C)
+        LibmeshPetscCall(MatMult(C, g, c));
+    LibmeshPetscCall(VecAXPY(t, -keff_c_v_, c));
+    LibmeshPetscCall(MatMultTranspose(P, t, w));
+    out.Kg = values(w);
+    LibmeshPetscCall(MatMultTranspose(P, c, w));
+    out.Cg = values(w);
+
+    // What each unknown is: the global DOF (the row of P that is its column alone), its node and variable.
+    PetscInt n_rows = 0, n_free = 0;
+    LibmeshPetscCall(MatGetSize(P, &n_rows, &n_free));
+    out.free_dofs.assign(static_cast<std::size_t>(n_free), -1);
+    const libMesh::DofMap &dof_map = this->get_dof_map();
+    for (PetscInt i = 0; i < n_rows; ++i)
+    {
+        if (dof_map.is_constrained_dof(static_cast<libMesh::dof_id_type>(i)))
+            continue;
+        PetscInt ncols = 0;
+        const PetscInt *cols = nullptr;
+        LibmeshPetscCall(MatGetRow(P, i, &ncols, &cols, nullptr));
+        if (ncols == 1)
+            out.free_dofs[static_cast<std::size_t>(cols[0])] = i;
+        LibmeshPetscCall(MatRestoreRow(P, i, &ncols, &cols, nullptr));
+    }
+    std::vector<std::int64_t> node_of(static_cast<std::size_t>(n_rows), -1);
+    std::vector<std::int32_t> var_of(static_cast<std::size_t>(n_rows), -1);
+    std::vector<std::int32_t> comp_of(static_cast<std::size_t>(n_rows), -1);
+    const unsigned int sys = this->number();
+    for (unsigned int v = 0; v < this->n_vars(); ++v)
+        out.variables.push_back(this->variable_name(v));
+    for (const libMesh::Node *node : this->get_mesh().local_node_ptr_range())
+        for (unsigned int v = 0; v < this->n_vars(); ++v)
+            for (unsigned int comp = 0; comp < node->n_comp(sys, v); ++comp)
+            {
+                const auto dof = static_cast<std::size_t>(node->dof_number(sys, v, comp));
+                node_of[dof] = static_cast<std::int64_t>(node->id());
+                var_of[dof] = static_cast<std::int32_t>(v);
+                comp_of[dof] = static_cast<std::int32_t>(comp);
+            }
+    out.dof_node.resize(out.free_dofs.size(), -1);
+    out.dof_variable.resize(out.free_dofs.size(), -1);
+    out.dof_component.resize(out.free_dofs.size(), -1);
+    for (std::size_t j = 0; j < out.free_dofs.size(); ++j)
+        if (out.free_dofs[j] >= 0)
+        {
+            out.dof_node[j] = node_of[static_cast<std::size_t>(out.free_dofs[j])];
+            out.dof_variable[j] = var_of[static_cast<std::size_t>(out.free_dofs[j])];
+            out.dof_component[j] = comp_of[static_cast<std::size_t>(out.free_dofs[j])];
+        }
+    return out;
 }
 
 void pyTEC3DLinearSystem::post_init()
@@ -743,13 +1011,27 @@ void pyTEC3DLinearSystem::post_init()
 void pyTEC3DLinearSystem::assemble_system()
 {
     // K_eff from the operators of the model (assembled once); only the right-hand side is assembled at each step.
+    StepReport &report = this->typed_equation_systems().step_report();
     const bool update_matrix = this->check_update_system_matrix();
-    this->typed_equation_systems().step_report().system_matrix_updated |= update_matrix;
-    if (update_matrix)
+    report.system_matrix_updated |= update_matrix;
+    auto clock = std::chrono::steady_clock::now();
+    // With a reduced-order model the step is first solved on the basis: K_eff is updated only for a full-order solve.
+    const auto &settings = this->typed_equation_systems().get_solver_settings().reduced_order;
+    const bool defer = settings.enabled && reduced_model_ && reduced_model_->ready() &&
+                       this->typed_equation_systems().time_scheme().transient() && has_damping_ && !has_mass_;
+    if (update_matrix && defer)
+        keff_pending_ = true;
+    else if (update_matrix || keff_pending_)
+    {
         this->update_effective_matrix();
+        keff_pending_ = false;
+    }
+    report.seconds_matrix_update += std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count();
     this->get_linear_solver()->reuse_preconditioner(!update_matrix);
     pytec3d::logging::info("Building the right-hand side");
+    clock = std::chrono::steady_clock::now();
     this->assemble_rhs(*this->rhs);
+    report.seconds_rhs += std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count();
 }
 
 // ---- pyTEC3DNonLinearSystem -------------------------------------------------------------------------------

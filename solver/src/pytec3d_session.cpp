@@ -229,6 +229,12 @@ const StepReport &pyTEC3DSession::last_step_report() const
     return model_->last_step_report();
 }
 
+pytec3d::ReducedOperators pyTEC3DSession::export_reduced_operators()
+{
+    require_loaded();
+    return model_->export_reduced_operators();
+}
+
 bool pyTEC3DSession::is_loaded() const
 {
     return model_ != nullptr;

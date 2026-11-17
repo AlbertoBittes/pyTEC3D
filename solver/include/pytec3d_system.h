@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -27,6 +28,8 @@
 
 #include "constraints.h"
 #include "element_evaluator.h"
+#include "krylov_reduced_model.h"
+#include "reduced_operators.h"
 #include "pytec3d_system_base.h"
 #include "reduced_linear_solver.h"
 #include "solver_configuration.h"
@@ -125,6 +128,8 @@ protected:
     /** @brief The right-hand side F - C h_v - M h_a of the step: the element right-hand sides (loads, magnetization,
      * nodal loads) and the history of the step as global products. */
     void assemble_rhs(libMesh::NumericVector<libMesh::Number> &F);
+    /** @brief The loads only (element right-hand sides and nodal loads), no history. */
+    void assemble_loads(libMesh::NumericVector<libMesh::Number> &F);
     /** @brief The active local elements, in order (the element loops run over them on the threads). */
     const std::vector<const libMesh::Elem *> &local_elements();
 
@@ -161,8 +166,19 @@ public:
     void post_init() override;
     ReducedPetscLinearSolver &reduced_linear_solver() override;
 
+    /** @brief The constrained operators and loads of the current arrays (reduced_operators.h); serial runs only. */
+    pytec3d::ReducedOperators export_reduced_operators();
+
 protected:
     libMesh::SparseMatrix<libMesh::Number> &effective_matrix() override { return this->get_system_matrix(); }
+
+private:
+    std::unique_ptr<KrylovReducedModel> reduced_model_;
+    /// c_v of the matrix the linear solver factorized last (NaN: none): a reused factorization must be of K_eff now.
+    libMesh::Real factorized_c_v_ = std::numeric_limits<libMesh::Real>::quiet_NaN();
+    /// K_eff not yet updated to the scheme of the step: the reduced order does not need it (only K_eff g, corrected
+    /// with C g); a full-order solve updates it first.
+    bool keff_pending_ = false;
 };
 
 class pyTEC3DNonLinearSystem : public pyTEC3DDOFSystem<libMesh::NonlinearImplicitSystem>

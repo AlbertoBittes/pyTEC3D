@@ -12,6 +12,7 @@
 #include <string>
 
 #include "model_input.h"
+#include "reduced_operators.h"
 #include "solver_configuration.h"
 #include "time_step.h"
 
@@ -76,6 +77,10 @@ public:
 
     /** @brief What the last solve() did. */
     const StepReport &last_step_report() const;
+
+    /** @brief The constrained operators K^, C^ (M^), the loads of the current arrays and the unknowns, after a solve of a
+     * linear model; serial runs only (reduced_operators.h). */
+    pytec3d::ReducedOperators export_reduced_operators();
 
     /** @brief True once load_model() has completed and until close(). */
     bool is_loaded() const;

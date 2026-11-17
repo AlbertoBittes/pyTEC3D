@@ -117,6 +117,8 @@ def check_solver_settings(settings: Mapping[str, Any]) -> None:
       ``max_iterations`` >= 1; ``initial_guess_nonzero`` a bool; ``factor_solver_type`` None or a name;
     * ``nonlinear``: ``max_iterations`` >= 1; tolerances finite and >= 0; ``minimum_step_length`` in (0, 1];
       ``linear_tolerance_multiplier`` > 0; the switches bools;
+    * ``reduced_order``: ``enabled``, ``check_residual`` and ``fallback`` bools; ``krylov_vectors``, ``max_enrichments`` integers
+      >= 0; the tolerances finite and > 0; ``shift_dt`` finite and >= 0;
     * ``petsc_options``: names starting with "-", values strings or numbers.
 
     Unknown keys are errors, so that a misspelled setting is not silently ignored.
@@ -186,6 +188,16 @@ def check_solver_settings(settings: Mapping[str, Any]) -> None:
     flags(nonlinear, "nonlinear", ("require_residual_reduction", "require_finite_residual", "brent_line_search",
                                    "picard", "continue_after_max_iterations", "continue_after_backtrack_failure",
                                    "verbose"))
+
+    reduced = group("reduced_order")
+    flags(reduced, "reduced_order", ("enabled", "check_residual", "fallback"))
+    for key in ("krylov_vectors", "max_enrichments"):
+        value = reduced.get(key)
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool) or value < 0:
+            problems.append(f"reduced_order.{key} must be an integer >= 0, got {value!r}.")
+    positive(reduced, "reduced_order", "residual_tolerance")
+    positive(reduced, "reduced_order", "orthogonality_tolerance")
+    positive(reduced, "reduced_order", "shift_dt", allow_zero=True)
 
     options = settings.get("petsc_options", {})
     if not isinstance(options, Mapping):

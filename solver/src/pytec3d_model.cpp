@@ -135,6 +135,16 @@ void pyTEC3DModel::solve(const TimeStepInput &time_step, const SolverSettings &s
     pytec3d::logging::table_root(pytec3d::report::format_step_report_table(report));
 }
 
+pytec3d::ReducedOperators pyTEC3DModel::export_reduced_operators()
+{
+    require_loaded();
+    auto *linear = dynamic_cast<pyTEC3DLinearSystem *>(&equation_systems_->get_dof_solution_system());
+    if (!linear)
+        pytec3d::logging::error_and_abort("export_reduced_operators: the model has nonlinear laws; only linear models "
+                                          "have constant operators.");
+    return linear->export_reduced_operators();
+}
+
 const StepReport &pyTEC3DModel::last_step_report() const
 {
     require_loaded();

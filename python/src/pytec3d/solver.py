@@ -34,7 +34,7 @@ LOGGER = get_logger("pytec3d.solver")
 #: Name of the compiled solver module (pybind11 extension, distribution ``pytec3d-solver``).
 BACKEND_MODULE = "pytec3d_solver.pytec3d_solver"
 #: Version of the interface with the solver module (its ``INTERFACE_VERSION``): the model input, the Session methods.
-SOLVER_INTERFACE_VERSION = 3
+SOLVER_INTERFACE_VERSION = 4
 
 #: Default solver settings. ``linear``: the PETSc KSP (a direct LU factorisation with MUMPS by default), used alone
 #: or inside each Newton iteration. ``nonlinear``: the libMesh Newton solver of the models with nonlinear laws.
@@ -65,6 +65,22 @@ DEFAULT_SOLVER_SETTINGS: dict[str, Any] = {
         "continue_after_max_iterations": True,
         "continue_after_backtrack_failure": False,
         "verbose": True,
+    },
+    # Krylov model order reduction of the transient steps of a linear first-order model (theta method, no laws): the
+    # factorization of the first transient step is kept for every later step, whatever its dt; each step is solved on
+    # a rational Krylov basis about that step (krylov_vectors vectors, then grown while the full-order residual of a
+    # step is above residual_tolerance, at most max_enrichments vectors per step before a full-order solve; with
+    # fallback False no full-order solve: the step keeps its reduced solution, one factorization for the transient;
+    # shift_dt > 0: the kept factorization is K + C / (theta shift_dt) instead of the matrix of the first transient step).
+    "reduced_order": {
+        "enabled": False,
+        "krylov_vectors": 10,
+        "residual_tolerance": 1e-8,
+        "max_enrichments": 10,
+        "orthogonality_tolerance": 1e-10,
+        "check_residual": True,
+        "fallback": True,
+        "shift_dt": 0.0,
     },
     "petsc_options": {
         "-ksp_monitor": "",
@@ -132,7 +148,7 @@ class Solver:
         time_step: ``time`` (end time of the step), ``theta`` (theta method, first-order formulations), ``beta`` and
             ``gamma`` (Newmark, second-order formulations) and ``transient_effects`` (False for a static solve).
             Read at every :meth:`solve`.
-        solver_settings: ``{"linear": {...}, "nonlinear": {...}, "petsc_options": {...}}``, see
+        solver_settings: ``{"linear": {...}, "nonlinear": {...}, "reduced_order": {...}, "petsc_options": {...}}``, see
             :data:`DEFAULT_SOLVER_SETTINGS`; keys left out keep their default. Read at every :meth:`solve`: a change of
             the linear solver settings refactorizes the system matrix at the next solve.
     """
@@ -564,6 +580,34 @@ class Solver:
                 f"{report['newton_iterations']} iteration(s)). See solver_settings['nonlinear'] (line search, "
                 "iterations, tolerances), the loads and the nonlinear laws."
             )
+
+    def export_reduced_operators(self) -> dict[str, Any]:
+        """The constrained operators of the model and the loads of the current arrays, after a solve.
+
+        With the constraints written u = P w + g (w the unconstrained DOFs, P the identity on them and the constraint
+        rows on the others, g the Dirichlet values), the returned matrices are K^ = P^T K P, C^ = P^T C P (and
+        M^ = P^T M P with mass) and a step of the theta method is
+
+            (K^ + C^ / (theta dt)) w = loads - Kg - Cg / (theta dt) - C^ h,     u = P w + g
+
+        (h the history of the step in w: -w_n / (theta dt) - (1 - theta) / theta dw_n/dt for backward Euler -w_n / dt).
+        ``loads`` is P^T F for the loads now in the mesh arrays (Js, nodal loads): set the loads, then call this, to get
+        the load vector of any excitation. Serial runs only; linear models (no nonlinear laws).
+
+        Returns:
+            ``K``, ``C``, ``M`` (None without mass): CSR dicts {"shape", "indptr", "indices", "data"};
+            ``loads``, ``Kg``, ``Cg``: arrays of the unknowns; ``free_dofs``: the global DOF of each unknown;
+            ``dof_node``: its mesh point id (-1 if not nodal); ``dof_variable``: its index in ``variables`` (the
+            variable names, e.g. "A", "V"), ``dof_component`` its component in the variable (0, 1, 2 of a vector A); ``keff_c_v``: K^ was recovered as P^T (K + c C) P - c C^ with this c (a
+            relative rounding of about 1e-16 c |C| / |K|).
+
+        Raises:
+            SolverStateError: If the model is not loaded into a solver session.
+        """
+        if self._session is None:
+            raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        self._session.set_arrays(solver_input.model_arrays(self.model))
+        return self._session.export_reduced_operators()
 
     def _record_step(self, report: dict[str, Any], seconds: float) -> None:
         nonlinear = bool(report["nonlinear"])

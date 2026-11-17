@@ -56,11 +56,48 @@ struct NewtonSettings
     bool verbose = true;
 };
 
+/**
+ * @brief Krylov model order reduction of the transient steps of a linear first-order model (no laws, no mass).
+ *
+ * The factorization of the first transient step, A* = P^T (K + C / (theta dt*)) P, is kept; the basis spans
+ * A*^-1 b, (A*^-1 C) A*^-1 b, ... (a rational Krylov space about s* = 1 / (theta dt*), the right-hand side b of that
+ * step). Every later step, of any dt or theta, is the Galerkin solution on the basis (a dense system of the basis
+ * size), checked by its full-order residual: above residual_tolerance the basis grows by A*^-1 r (no factorization)
+ * and the step is solved again; after max_enrichments the step is solved in full order (a numeric factorization of
+ * its own matrix, which becomes A*) and its solution added to the basis. Other constrained DOFs (another P) rebuild the
+ * model at the next transient step.
+ */
+struct ReducedOrderSettings
+{
+    bool enabled = false;
+    unsigned int krylov_vectors = 10;     ///< Basis vectors built after the first step (A*^-1 C applied to the last).
+    double residual_tolerance = 1e-8;     ///< ||b - A u|| / ||b|| of each step (A, b reduced by the constraints).
+    unsigned int max_enrichments = 10;    ///< Basis vectors added by one step before its full-order solve.
+    double orthogonality_tolerance = 1e-10; ///< A new vector shorter than this (relative) after orthogonalization: dropped.
+    bool check_residual = true;           ///< False: no residual check (no enrichment, no fallback).
+    /// False: a step still above residual_tolerance after max_enrichments (or with no new direction) keeps its reduced
+    /// solution and the factorization of A* is kept: one factorization for the whole transient, at a larger residual.
+    bool fallback = true;
+    /// The step size of the kept factorization A* = K + s C, s = 1 / (theta shift_dt): 0 for the dt of the first
+    /// transient step; > 0 for that dt (e.g. the smallest of the transient), the first transient step then solved on
+    /// the basis as the later ones.
+    double shift_dt = 0.0;
+
+    bool operator==(const ReducedOrderSettings &o) const
+    {
+        return enabled == o.enabled && krylov_vectors == o.krylov_vectors && residual_tolerance == o.residual_tolerance &&
+               max_enrichments == o.max_enrichments && orthogonality_tolerance == o.orthogonality_tolerance &&
+               check_residual == o.check_residual && fallback == o.fallback && shift_dt == o.shift_dt;
+    }
+    bool operator!=(const ReducedOrderSettings &o) const { return !(*this == o); }
+};
+
 /** @brief The solver settings of a solve (the Python solver_settings dict); they may change from one solve to the next. */
 struct SolverSettings
 {
     LinearSolverSettings linear;
     NewtonSettings nonlinear;
+    ReducedOrderSettings reduced_order;
     /// PETSc options set before each linear solve, name ("-ksp_monitor") and value ("" for a flag).
     std::vector<std::pair<std::string, std::string>> petsc_options = {
         {"-ksp_monitor", ""}, {"-ksp_view", ""}, {"-ksp_converged_reason", ""}, {"-log_view", ""},

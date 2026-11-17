@@ -10,6 +10,7 @@
 
 #include "array_io.h"
 #include "model_input.h"
+#include "reduced_operators.h"
 #include "solver_configuration.h"
 #include "time_step.h"
 
@@ -52,6 +53,9 @@ public:
 
     /** @brief What the last solve() did. */
     const StepReport &last_step_report() const;
+
+    /** @brief The constrained operators and the loads of the current arrays (reduced_operators.h). */
+    pytec3d::ReducedOperators export_reduced_operators();
 
     /** @brief Releases the equation systems and the mesh. */
     void clear();

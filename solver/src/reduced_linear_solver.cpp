@@ -5,6 +5,7 @@
 #include "reduced_linear_solver.h"
 
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <set>
 
@@ -21,6 +22,11 @@ namespace
 {
     using Base = libMesh::PetscLinearSolver<libMesh::Number>;
     using libMesh::dof_id_type;
+
+    double seconds_since(std::chrono::steady_clock::time_point start)
+    {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    }
 } // namespace
 
 ReducedPetscLinearSolver::ReducedPetscLinearSolver(const libMesh::Parallel::Communicator &comm) : Base(comm)
@@ -162,6 +168,7 @@ void ReducedPetscLinearSolver::set_constraints(libMesh::DofMap &dof_map, bool ro
         LibmeshPetscCall(VecScatterCreate(u, from, w, to, free_.get()));
 
         // Another P: another reduced system, a full factorization.
+        rows_changed_ = true;
         submat_.reset_to_zero();
         subrhs_.reset_to_zero();
         subsolution_.reset_to_zero();
@@ -223,6 +230,8 @@ std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::
     const Factorization level = full ? Factorization::full
                                 : this->same_preconditioner ? Factorization::reused
                                                             : Factorization::numeric;
+    seconds_ = Seconds{};
+    auto clock = std::chrono::steady_clock::now();
     if (level == Factorization::full)
     {
         reset_ksp();
@@ -238,6 +247,7 @@ std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::
     else if (level == Factorization::numeric)
         // The values of the same nonzeros: PETSc keeps the ordering and the analysis of the factorization.
         LibmeshPetscCall(MatPtAP(parent, P_, MAT_REUSE_MATRIX, PETSC_DETERMINE, submat_.get()));
+    seconds_.ptap = seconds_since(clock);
 
     // The reduced right-hand side: P^T (b - A g); a Newton step: b, projected already (project_residual()).
     if (homogeneous_)
@@ -264,7 +274,13 @@ std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::
     LibmeshPetscCall(KSPSetFromOptions(ksp));
     if (this->_solver_configuration)
         this->_solver_configuration->configure_solver();
+    // The factorization (KSPSetUp: nothing to do when reused) and the solve, timed apart.
+    clock = std::chrono::steady_clock::now();
+    LibmeshPetscCall(KSPSetUp(ksp));
+    seconds_.factorization = seconds_since(clock);
+    clock = std::chrono::steady_clock::now();
     LibmeshPetscCall(KSPSolve(ksp, subrhs_, subsolution_));
+    seconds_.solve = seconds_since(clock);
 
     PetscInt its = 0;
     PetscReal residual = 0.0;
@@ -290,4 +306,24 @@ std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::
         break;
     }
     return {static_cast<unsigned int>(its), static_cast<libMesh::Real>(residual)};
+}
+
+void ReducedPetscLinearSolver::reduced_rhs(Mat A, Vec b, Vec out) const
+{
+    libMesh::WrappedPetsc<Vec> t;
+    LibmeshPetscCall(VecDuplicate(b, t.get()));
+    LibmeshPetscCall(MatMult(A, g_, t));
+    LibmeshPetscCall(VecAYPX(t, -1.0, b));
+    LibmeshPetscCall(MatMultTranspose(P_, t, out));
+}
+
+void ReducedPetscLinearSolver::prolong(Vec w, Vec u) const
+{
+    LibmeshPetscCall(MatMult(P_, w, u));
+    LibmeshPetscCall(VecAXPY(u, 1.0, g_));
+}
+
+void ReducedPetscLinearSolver::reduce_matrix(Mat A, Mat *out) const
+{
+    LibmeshPetscCall(MatPtAP(A, P_, MAT_INITIAL_MATRIX, PETSC_DETERMINE, out));
 }

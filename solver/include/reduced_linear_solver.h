@@ -85,6 +85,32 @@ public:
     /** @brief Unconstrained DOFs of this rank. */
     PetscInt n_free_local() const { return n_free_local_; }
 
+    /** @brief The constraint prolongation P (all the DOFs x the unconstrained ones) and the values g. */
+    Mat prolongation() const { return P_; }
+    Vec constraint_values() const { return g_; }
+    /** @brief The constrained DOF rows changed since the last call (another P): reset by the call. */
+    bool take_rows_changed()
+    {
+        const bool changed = rows_changed_;
+        rows_changed_ = false;
+        return changed;
+    }
+    /** @brief @p out <- P^T (b - A g): the reduced right-hand side of A u = b (out: a vector of the reduced system). */
+    void reduced_rhs(Mat A, Vec b, Vec out) const;
+    /** @brief @p u <- P w + g. */
+    void prolong(Vec w, Vec u) const;
+    /** @brief P^T A P, a new matrix. */
+    void reduce_matrix(Mat A, Mat *out) const;
+
+    /** @brief Wall seconds of the last solve(): P^T A P, factorization (KSPSetUp), triangular solves (KSPSolve). */
+    struct Seconds
+    {
+        double ptap = 0.0;
+        double factorization = 0.0;
+        double solve = 0.0;
+    };
+    const Seconds &last_seconds() const { return seconds_; }
+
 private:
     /** @brief A new KSP (the reduced matrix of a full factorization). */
     void reset_ksp();
@@ -104,4 +130,6 @@ private:
     bool has_prefix_ = false;
     Factorization last_ = Factorization::full;
     Counts counts_;
+    Seconds seconds_;
+    bool rows_changed_ = false;
 };

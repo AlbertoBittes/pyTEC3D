@@ -41,7 +41,7 @@ namespace
 {
     /// Version of the interface between the Python package and this module (the model input dict, the Session
     /// methods); pytec3d checks it when it imports the module.
-    constexpr int kInterfaceVersion = 3;
+    constexpr int kInterfaceVersion = 4;
 
     /** @brief On several ranks, logs the error and aborts all ranks; in a serial run the exception goes on to Python. */
     void abort_if_parallel(const char *context, const char *what)
@@ -327,6 +327,19 @@ namespace
                 setting(group, "continue_after_backtrack_failure", n.continue_after_backtrack_failure);
             n.verbose = setting(group, "verbose", n.verbose);
         }
+        if (all.contains("reduced_order"))
+        {
+            const py::dict group = all["reduced_order"].cast<py::dict>();
+            ReducedOrderSettings &r = out.reduced_order;
+            r.enabled = setting(group, "enabled", r.enabled);
+            r.krylov_vectors = setting(group, "krylov_vectors", r.krylov_vectors);
+            r.residual_tolerance = setting(group, "residual_tolerance", r.residual_tolerance);
+            r.max_enrichments = setting(group, "max_enrichments", r.max_enrichments);
+            r.orthogonality_tolerance = setting(group, "orthogonality_tolerance", r.orthogonality_tolerance);
+            r.check_residual = setting(group, "check_residual", r.check_residual);
+            r.fallback = setting(group, "fallback", r.fallback);
+            r.shift_dt = setting(group, "shift_dt", r.shift_dt);
+        }
         if (all.contains("petsc_options"))
         {
             out.petsc_options.clear();
@@ -420,9 +433,31 @@ namespace
         }
         out["law_ranges"] = ranges;
 
+        const ReducedOrderReport &mor = r.reduced_order;
+        py::dict reduced;
+        reduced["enabled"] = mor.enabled;
+        reduced["reduced"] = mor.reduced;
+        reduced["basis_built"] = mor.basis_built;
+        reduced["fallback"] = mor.fallback;
+        reduced["basis_size"] = mor.basis_size;
+        reduced["enrichments"] = mor.enrichments;
+        reduced["residual"] = mor.residual < 0 ? py::object(py::none()) : py::object(py::float_(mor.residual));
+        py::dict mor_seconds;
+        mor_seconds["basis"] = mor.seconds_basis;
+        mor_seconds["projection"] = mor.seconds_projection;
+        mor_seconds["reduced_solve"] = mor.seconds_reduced;
+        mor_seconds["residual"] = mor.seconds_residual;
+        reduced["seconds"] = mor_seconds;
+        out["reduced_order"] = reduced;
+
         py::dict seconds;
         seconds["element_matrices"] = r.seconds_element_matrices;
         seconds["solve"] = r.seconds_solve;
+        seconds["rhs"] = r.seconds_rhs;
+        seconds["matrix_update"] = r.seconds_matrix_update;
+        seconds["ptap"] = r.seconds_ptap;
+        seconds["factorization"] = r.seconds_factorization;
+        seconds["linear_solve"] = r.seconds_linear_solve;
         seconds["nodal_fields"] = r.seconds_nodal_fields;
         seconds["element_fields"] = r.seconds_element_fields;
         seconds["output"] = r.seconds_output;
@@ -571,5 +606,49 @@ PYBIND11_MODULE(pytec3d_solver, module)
              [](const Session &self)
              { return guarded("Session.last_step_report", [&] { return step_report_dict(self.session.last_step_report()); }); },
              "What the last solve did: iterations, residuals, factorization, Newton history, law ranges, timings.")
+        .def("export_reduced_operators",
+             [](Session &self)
+             {
+                 return guarded("Session.export_reduced_operators", [&]
+                                {
+                                    pytec3d::ReducedOperators ops = self.session.export_reduced_operators();
+                                    const auto array = [](auto &v)
+                                    {
+                                        using T = typename std::decay_t<decltype(v)>::value_type;
+                                        return py::array_t<T>(static_cast<py::ssize_t>(v.size()), v.data());
+                                    };
+                                    const auto csr = [&](pytec3d::CsrMatrix &m) -> py::object
+                                    {
+                                        if (m.indptr.empty())
+                                            return py::none();
+                                        py::dict d;
+                                        d["shape"] = py::make_tuple(m.rows, m.cols);
+                                        d["indptr"] = array(m.indptr);
+                                        d["indices"] = array(m.indices);
+                                        d["data"] = array(m.values);
+                                        return d;
+                                    };
+                                    py::dict out;
+                                    out["K"] = csr(ops.K);
+                                    out["C"] = csr(ops.C);
+                                    out["M"] = csr(ops.M);
+                                    out["loads"] = array(ops.loads);
+                                    out["Kg"] = array(ops.Kg);
+                                    out["Cg"] = array(ops.Cg);
+                                    out["free_dofs"] = array(ops.free_dofs);
+                                    out["dof_node"] = array(ops.dof_node);
+                                    out["dof_variable"] = array(ops.dof_variable);
+                                    out["dof_component"] = array(ops.dof_component);
+                                    py::list variables;
+                                    for (const std::string &name : ops.variables)
+                                        variables.append(name);
+                                    out["variables"] = variables;
+                                    out["keff_c_v"] = ops.keff_c_v;
+                                    return out;
+                                });
+             },
+             "The constrained operators P^T K P, P^T C P (P^T M P), the loads of the current arrays P^T F, the "
+             "constraint terms P^T K g, P^T C g and the unknowns (global DOF, node, variable), as NumPy arrays (CSR "
+             "dicts for the matrices). After a solve of a linear model; serial runs only.")
         .def("is_loaded", [](const Session &self) { return self.session.is_loaded(); });
 }
