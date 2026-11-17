@@ -280,7 +280,10 @@ bool DofSystem::check_update_system_matrix()
             const Real eps = std::numeric_limits<Real>::epsilon();
             const Real dt_tolerance = std::max(8.0 * eps * std::max(std::abs(current->time), std::abs(old->time)),
                                                1e-10 * std::max(std::abs(current->dt), std::abs(old->dt)));
-            update = std::abs(current->dt - old->dt) > dt_tolerance || differs(current->theta, old->theta) ||
+            // Two static steps: the matrix (K, c_v = c_a = 0) does not depend on dt.
+            const bool dt_matters = current->transient_effects || old->transient_effects;
+            update = (dt_matters && std::abs(current->dt - old->dt) > dt_tolerance) ||
+                     differs(current->theta, old->theta) ||
                      differs(current->beta, old->beta) || differs(current->gamma, old->gamma) ||
                      current->transient_effects != old->transient_effects;
         }
