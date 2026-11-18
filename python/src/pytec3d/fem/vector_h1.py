@@ -311,12 +311,19 @@ def frame_operand(op: str, value: Any, grads: list[Any], axis, center, keep: lis
     o = np.asarray(center, float)
     from numba import njit
 
+    # a direction normal to the axis, the frame on the axis itself (where u~_r = u~_theta = 0: any frame gives u)
+    n0 = np.cross(a, np.eye(3)[int(np.argmin(np.abs(a)))])
+    n0 = n0 / np.linalg.norm(n0)
+
     @njit(cache=False)
     def fr(x):
         p = x - o
         rho = p - (p[0] * a[0] + p[1] * a[1] + p[2] * a[2]) * a
         r = np.sqrt(rho[0] ** 2 + rho[1] ** 2 + rho[2] ** 2)
-        er = rho / r
+        if r < 1e-12 * (1.0 + np.sqrt(p[0] ** 2 + p[1] ** 2 + p[2] ** 2)):
+            rho = n0.copy()
+            r = np.inf   # the derivative terms (1 / r) vanish with u~_r = u~_theta = 0
+        er = rho / np.sqrt(rho[0] ** 2 + rho[1] ** 2 + rho[2] ** 2)
         et = np.array([a[1] * er[2] - a[2] * er[1], a[2] * er[0] - a[0] * er[2], a[0] * er[1] - a[1] * er[0]])
         Q = np.zeros((3, 3))
         for i in range(3):

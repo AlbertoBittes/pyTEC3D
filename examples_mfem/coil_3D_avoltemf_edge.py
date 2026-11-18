@@ -125,7 +125,7 @@ for k, step in enumerate(history, start=1):
         eJ = np.linalg.norm(Jt[ref_rows] - ref.cell_data["Jt"]) / np.linalg.norm(ref.cell_data["Jt"])
         coil_pts = np.unique(np.concatenate([ref.cell(i) for i in np.nonzero(ref.cell_data["MATERIAL"] == 2)[0]]))
         rV = float(np.mean(ref.point_data["VOLT"][coil_pts])); rE = float(np.mean(ref.point_data["EMF"][coil_pts]))
-        print(f"step {k} t={step['time']:.2f} {rep['solver'][:46]:46s} it={rep['iterations']} true={rep['true_residual']:.0e} | "
+        print(f"step {k} t={step['time']:.2f} {rep['solver'][:46]:46s} it={rep['iterations']} ref={rep.get('refinements')} true={rep['true_residual']:.0e} | "
               f"B err {eB:.2e}  Jt err {eJ:.2e} | VOLT {volt.value:.6e} (MAPDL {rV:.6e}, {abs(volt.value - rV) / max(abs(rV), 1e-30):.1e})  "
               f"EMF {emf.value:.6e} (MAPDL {rE:.6e}, {abs(emf.value - rE) / max(abs(rE), 1e-30):.1e})", flush=True)
 if comm.rank == 0:

@@ -212,7 +212,7 @@ Verification (all orders 1-2, 2-8 ranks):
     MFEM calls must run in the same order on all ranks (no iteration over sets of strings: hash randomization per
     process swapped VOLT / EMF halo exchanges); per-element coefficient decisions must be global. Splitting axis
     wedges makes the mesh non-conforming (not needed: MakePeriodic accepts elements touching one cut and the axis).
-  - Open: 4 ranks, steps 2-3 of the coil case: CG reaches the iteration cap in the refinements (results right);
+  - (fixed 2026-11-18, see phase 6b) 4 ranks, steps 2-3 of the coil case: CG reached the iteration cap;
     VTK volumes: vtkCellSizeFilter treats curved HEX20 / HEX27 as straight (no factor 12 seen in VTK 9.7).
 
 ## Phases
@@ -267,3 +267,16 @@ Verification (all orders 1-2, 2-8 ranks):
   - Open: laws on vector H1 terms; tangential (non-component) conditions on oblique faces in cylindrical components;
     elasticity element types on this machinery; AMG iterations of the gauged nodal A (100-350) - try
     SetElasticityOptions / a nodal auxiliary space.
+  - **CG criterion** (fixed the 4-rank iteration caps of the coil case: 10000 / 14006 -> 17 / 74 iterations): MFEM's
+    CGSolver stops on the preconditioned norm (B r, r) relative to its start; AMS on a singular block (regularized by
+    a 1e-4 mass) amplifies the round-off kernel part of r by ~1e4, that norm stalls above the tolerance. `_PCG`
+    (system.py): the same iteration in Python, stopping on |b - A x| <= rel |b|; refinement corrections ask only
+    the reduction they need. The consistency projections themselves were converged (checked).
+  - Gmsh: MFEM reads .msh (2.2 / 4.1) itself (`convert.read_mfem`); physical groups are attributes, their names in
+    `mesh.attribute_sets` (`attribute_names`, `boundary_attributes`), the Model ids from them `ids_from_attributes`.
+  - Second benchmark: `examples_mfem/coil_3D_avoltemf.py` (AVA3D_nodal, 30 degree sector, vector H1 A in
+    cylindrical components on the MakePeriodic mesh, A = 0 on the outer faces as the MAPDL model, V = 0 at one ring
+    DOF) vs MAPDL SOLID97, the fields of its manifest: A at the nodes 1.15e-3 (tol 3e-3), B 3.0e-3 (2e-2),
+    Jt 1.8e-3 (2e-2); the same on 1 and 4 ranks (the C++ solver: 1.83e-3, 2.74e-3, 1.83e-3). Point values on a
+    periodic mesh: FindPoints misses the slave cut (its vertex coordinates are the master copies) - evaluated at the
+    master image, A(R x) = R A(x). The MAPDL nodal reference has no terminal VOLT / EMF (not compared).

@@ -263,8 +263,49 @@ def read_vtu(path, data: dict | None = None) -> Converted:
 
 
 def read_mfem(path) -> Any:
-    """Gmsh (.msh), MFEM, VTK legacy / XML meshes read by MFEM itself (no ids: use element attributes)."""
+    """Gmsh (.msh 2.2 / 4.1), MFEM, VTK legacy / XML meshes read by MFEM itself. The element / boundary attributes
+    are the Gmsh physical groups (their names: attribute_names()); the ids from them: ids_from_attributes()."""
     return mfem.Mesh(str(path), 1, 1)
+
+
+def attribute_names(mesh, boundary: bool = False) -> dict[str, list[int]]:
+    """The named attribute sets of a mesh (Gmsh $PhysicalNames): name -> attributes."""
+    sets = mesh.bdr_attribute_sets if boundary else mesh.attribute_sets
+    return {str(n): list(sets.GetAttributeSet(n).ToList()) for n in sets.GetAttributeSetNames()}
+
+
+def boundary_attributes(mesh, *names: str) -> list[int]:
+    """The boundary attributes of named boundary sets (for the essential conditions and boundary loads)."""
+    table = attribute_names(mesh, boundary=True)
+    missing = [n for n in names if n not in table]
+    if missing:
+        raise KeyError(f"no boundary set {missing}; the mesh has {sorted(table)}")
+    return sorted({a for n in names for a in table[n]})
+
+
+def ids_from_attributes(mesh, table: dict, default: dict[str, int] | None = None) -> dict[str, np.ndarray]:
+    """The id arrays of a Model (TYPE, MATERIAL, CONSTANT, COORDINATE_SYSTEM per local element) from the element
+    attributes: @p table maps an attribute (int) or a set name (Gmsh physical name) to its ids, e.g.
+    ``{"coil": {"TYPE": 2, "MATERIAL": 1}, 3: {"TYPE": 1}}``. Ids not given: @p default, else TYPE = MATERIAL = the
+    attribute, CONSTANT = 1, COORDINATE_SYSTEM = 0. Works on serial and parallel meshes (attributes are kept)."""
+    names = attribute_names(mesh) if any(isinstance(k, str) for k in table) else {}
+    by_attr: dict[int, dict[str, int]] = {}
+    for key, ids in table.items():
+        attrs = names[key] if isinstance(key, str) else [int(key)]
+        for a in attrs:
+            by_attr.setdefault(a, {}).update(ids)
+    attr = np.array([mesh.GetAttribute(e) for e in range(mesh.GetNE())], dtype=np.int32)
+    out = {}
+    for name in ID_NAMES:
+        base = {"TYPE": attr, "MATERIAL": attr, "CONSTANT": np.ones_like(attr), "COORDINATE_SYSTEM": np.zeros_like(attr)}[name]
+        values = np.array(base, dtype=np.int32)
+        if default and name in default:
+            values[:] = default[name]
+        for a, ids in by_attr.items():
+            if name in ids:
+                values[attr == a] = ids[name]
+        out[name] = values
+    return out
 
 
 def _from_split(grid, split, data):

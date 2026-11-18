@@ -28,5 +28,6 @@ MPI scripts checking the Python solver on PyMFEM (`pytec3d.fem`). They run witho
 | check_6_nodal_test.py n order [mur] | AVA3D_nodal (vector H1, gauge penalty) vs AVA3D_edge magnetostatics, anisotropic iron; A = 0 on all the faces or the tangential components (component conditions) | air: 4e-11 (tangential); iron: 7.5% -> 3.3% (n 8 -> 16, nodal A at iron corners) |
 | check_6_nodal_av_test.py n order [all] | AVA3D_nodal vs AVA3D_edge eddy currents, tensor rho, switched uniform field; tangential conditions (all: every component, a non-converging gauge error ~1%) | t = 0.08: 1.2e-3 -> 8.4e-5 (n 10 -> 20) |
 | check_6_nodal_periodic_test.py n order | rotational periodicity of vector H1 on MakePeriodic meshes: cylindrical components (set_rotation_axis) vs full model; annulus 90 degrees, box 180 degrees with the axis; Cartesian components for comparison | annulus 3e-5 -> 1.6e-6, box with axis 4.8e-4 -> 8.3e-5 (n 6 -> 12); Cartesian 10%, 30% |
+| check_6_gmsh_test.py [order] | Gmsh import (MFEM reader, physical groups -> ids_from_attributes), MFEM data/nested_cubes.msh, uniform field | mur = 1: B = B0 to 7e-13 (1, 3 ranks) |
 
 Laws need numba (and scipy for its linear algebra) on PYTHONPATH: `pip install --no-deps --target build/numba-site numba llvmlite scipy`.

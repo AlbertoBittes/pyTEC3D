@@ -1062,7 +1062,14 @@ class DofSystem:
                 break
             self._project_consistent(system, r, ess, clean_loads=True)
             d.Assign(0.0)
+            # the correction only needs the true residual below tolerance * |b|: relative to |r| (already small, at
+            # the floor of a singular system its full relative tolerance cannot be reached: CG ran to its cap)
+            relaxed = isinstance(it, (_PCG, mfem.CGSolver, mfem.GMRESSolver))
+            if relaxed:
+                it.SetRelTol(max(self.tolerance, min(0.5, 0.1 * self.tolerance * nb / nr)))
             it.Mult(r, d)
+            if relaxed:
+                it.SetRelTol(self.tolerance)
             X += d
             iterations += it.GetNumIterations() if hasattr(it, "GetNumIterations") else 0
             refinements += 1
@@ -1354,7 +1361,7 @@ class DofSystem:
             # CG needs an SPD preconditioner: AMS of a block with a mass term on part of the regions only (zero
             # conductivity elsewhere) is not, GMRES is used then (and for unsymmetric systems)
             if symmetric and (not partial or not self.ams_interior_nodes):
-                it, name = mfem.CGSolver(comm), "CG"
+                it, name = _PCG(comm), "CG"
             else:
                 it, name = mfem.GMRESSolver(comm), "GMRES"
                 it.SetKDim(100)
@@ -1797,6 +1804,72 @@ def _axi_q2(v: Any, rank: int) -> Any:
     a = np.asarray(v, dtype=float)
     x = np.stack([np.zeros_like(a), a], -1) if rank == 0 else a[..., :2, 1]
     return -_rt(x, 1)
+
+
+class _PCG:
+    """Preconditioned conjugate gradients stopping on the unpreconditioned residual: |r| <= max(rel |b|, abs).
+
+    MFEM's CGSolver tests the preconditioned norm (B r, r) relative to its initial value. With AMS on a singular
+    (ungauged) block, regularized by a small mass, B amplifies the round-off component of r in the kernel by the
+    inverse regularization: that norm stalls above the tolerance while the true residual is far below it, and CG ran
+    to its iteration cap (4 ranks, periodic coil case). The same iteration, the residual 2-norm as criterion. Starts
+    from zero (the essential values come from the eliminated rows)."""
+
+    def __init__(self, comm: Any):
+        self.comm = comm
+        self.rel, self.abs, self.max_iter, self.print_level = 1e-10, 0.0, 1000, 0
+        self.op = self.prec = None
+        self.iterations, self.final, self.converged = 0, 0.0, False
+
+    def SetRelTol(self, t: float) -> None: self.rel = float(t)
+    def SetAbsTol(self, t: float) -> None: self.abs = float(t)
+    def SetMaxIter(self, n: int) -> None: self.max_iter = int(n)
+    def SetPrintLevel(self, p: int) -> None: self.print_level = p
+    def SetOperator(self, op: Any) -> None: self.op = op
+    def SetPreconditioner(self, prec: Any) -> None: self.prec = prec
+    def GetNumIterations(self) -> int: return self.iterations
+    def GetFinalNorm(self) -> float: return self.final
+    def GetConverged(self) -> bool: return self.converged
+
+    def _dot(self, a: Any, b: Any) -> float:
+        return _global_dot(a, b, self.comm)
+
+    def Mult(self, b: Any, x: Any) -> None:
+        n = b.Size()
+        r, z, p, ap = (mfem.Vector(n) for _ in range(4))
+        x.Assign(0.0)
+        r.Assign(b)
+        target = max(self.rel * np.sqrt(self._dot(b, b)), self.abs)
+        self.iterations, self.converged = 0, False
+        nr = np.sqrt(self._dot(r, r))
+        if nr <= target:
+            self.final, self.converged = nr, True
+            return
+        self.prec.Mult(r, z)
+        p.Assign(z)
+        rz = self._dot(r, z)
+        xa, ra, pa, za, apa = (v.GetDataArray() for v in (x, r, p, z, ap))
+        for k in range(1, self.max_iter + 1):
+            self.op.Mult(p, ap)
+            pap = self._dot(p, ap)
+            if pap <= 0.0 or rz <= 0.0:   # not positive definite (round-off at the floor of a singular system)
+                break
+            alpha = rz / pap
+            xa += alpha * pa
+            ra -= alpha * apa
+            self.iterations = k
+            nr = np.sqrt(self._dot(r, r))
+            if self.print_level > 0 and getattr(self.comm, "rank", 0) == 0:
+                print(f"   PCG {k}: |r| = {nr:.3e} (target {target:.3e})", flush=True)
+            if nr <= target:
+                self.converged = True
+                break
+            self.prec.Mult(r, z)
+            rz_new = self._dot(r, z)
+            pa *= rz_new / rz
+            pa += za
+            rz = rz_new
+        self.final = nr
 
 
 class _BlockSubstitution(mfem.PyIterativeSolver):
