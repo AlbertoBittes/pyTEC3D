@@ -8,13 +8,13 @@
                 "y": "H"
             },
             "expressions": {
-                "b": "B.norm()",
-                "nu_s": "b > 1e-14 ? curve.value(b) / b : curve.slope(0.0)"
+                "b": "np.linalg.norm(B)",
+                "nu_s": "curve.value(b) / b if b > 1e-14 else curve.slope(0)"
             },
             "coefficients": {
                 "nu[][]": {
                     "secant": "nu_s * I",
-                    "tangent": "nu_s * I + (b > 1e-14 ? (curve.slope(b) - nu_s) / (b * b) : 0.0) * outer_product(B, B)"
+                    "tangent": "nu_s * I + ((curve.slope(b) - nu_s) / (b * b) if b > 1e-14 else 0) * np.outer(B, B)"
                 },
                 "nu_gauge": {
                     "secant": "nu_s"
@@ -34,13 +34,13 @@
                 "y": "B"
             },
             "expressions": {
-                "h": "H.norm()",
-                "mu_s": "h > 1e-14 ? curve.value(h) / h : curve.slope(0.0)"
+                "h": "np.linalg.norm(H)",
+                "mu_s": "curve.value(h) / h if h > 1e-14 else curve.slope(0)"
             },
             "coefficients": {
                 "mu[][]": {
                     "secant": "mu_s * I",
-                    "tangent": "mu_s * I + (h > 1e-14 ? (curve.slope(h) - mu_s) / (h * h) : 0.0) * outer_product(H, H)"
+                    "tangent": "mu_s * I + ((curve.slope(h) - mu_s) / (h * h) if h > 1e-14 else 0) * np.outer(H, H)"
                 }
             }
         },
@@ -58,13 +58,13 @@
                 "y": "J"
             },
             "expressions": {
-                "e": "E.norm()",
-                "s": "e > 1e-100 ? curve.value(e) / e : curve.slope(0.0)"
+                "e": "np.linalg.norm(E)",
+                "s": "curve.value(e) / e if e > 1e-100 else curve.slope(0)"
             },
             "coefficients": {
                 "sigma[][]": {
                     "secant": "s * I",
-                    "tangent": "s * I + (e > 1e-100 ? (curve.slope(e) - s) / (e * e) : 0.0) * outer_product(E, E)"
+                    "tangent": "s * I + ((curve.slope(e) - s) / (e * e) if e > 1e-100 else 0) * np.outer(E, E)"
                 }
             }
         },
@@ -80,13 +80,13 @@
                 "y": "E"
             },
             "expressions": {
-                "j": "Jt.norm()",
-                "r": "j > 1e-100 ? curve.value(j) / j : curve.slope(0.0)"
+                "j": "np.linalg.norm(Jt)",
+                "r": "curve.value(j) / j if j > 1e-100 else curve.slope(0)"
             },
             "coefficients": {
                 "rho[][]": {
                     "secant": "r * I",
-                    "tangent": "r * I + (j > 1e-100 ? (curve.slope(j) - r) / (j * j) : 0.0) * outer_product(Jt, Jt)"
+                    "tangent": "r * I + ((curve.slope(j) - r) / (j * j) if j > 1e-100 else 0) * np.outer(Jt, Jt)"
                 }
             }
         },
@@ -111,15 +111,15 @@
                 }
             },
             "expressions": {
-                "j": "Jt.norm()",
-                "s": "jc.value(mu0 * H.norm())",
+                "j": "np.linalg.norm(Jt)",
+                "s": "jc.value(mu0 * np.linalg.norm(H))",
                 "u": "j / s",
-                "r": "j > 1e-100 ? curve.value(u) / j : curve.slope(0.0) / s"
+                "r": "curve.value(u) / j if j > 1e-100 else curve.slope(0) / s"
             },
             "coefficients": {
                 "rho[][]": {
                     "secant": "r * I",
-                    "tangent": "r * I + (j > 1e-100 ? (curve.slope(u) / s - r) / (j * j) : 0.0) * outer_product(Jt, Jt)"
+                    "tangent": "r * I + ((curve.slope(u) / s - r) / (j * j) if j > 1e-100 else 0) * np.outer(Jt, Jt)"
                 }
             }
         },
@@ -141,14 +141,14 @@
                 ]
             },
             "expressions": {
-                "j": "Jt.norm()",
-                "bt": "mu0 * H.norm()",
-                "r": "j > 1e-100 ? curve.value(j, bt) / j : curve.slope(0.0, bt)"
+                "j": "np.linalg.norm(Jt)",
+                "bt": "mu0 * np.linalg.norm(H)",
+                "r": "curve.value(j, bt) / j if j > 1e-100 else curve.slope(0, bt)"
             },
             "coefficients": {
                 "rho[][]": {
                     "secant": "r * I",
-                    "tangent": "r * I + (j > 1e-100 ? (curve.slope(j, bt) - r) / (j * j) : 0.0) * outer_product(Jt, Jt)"
+                    "tangent": "r * I + ((curve.slope(j, bt) - r) / (j * j) if j > 1e-100 else 0) * np.outer(Jt, Jt)"
                 }
             }
         }

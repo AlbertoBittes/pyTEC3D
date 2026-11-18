@@ -6,7 +6,7 @@
                         "SOLID_CONDUCTOR", "STRANDED_COIL"],
             "time_order": 1,
             "out_of_plane_length": "thickness",
-            "constants": {"mu0": "4 * pi * 1e-7"},
+            "constants": {"mu0": "4 * pi * 1e-07"},
             "parameters": {
                 "mat.mur[][]": {},
                 "mat.rho[][]": {"domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
@@ -23,12 +23,12 @@
                 "rc.T[]": {"domain": ["STRANDED_COIL"]}
             },
             "expressions": {
-                "nu[][]": "(mu0 * mur).inverse()",
-                "b_r[]": {"value": "mu0 * mur * M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
-                "nu_br[]": {"value": "nu * b_r", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
-                "sigma[][]": {"value": "rho.inverse()", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                "nu[][]": "np.linalg.inv(mu0 * mur)",
+                "b_r[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
+                "nu_br[]": {"value": "nu @ b_r", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
+                "sigma[][]": {"value": "np.linalg.inv(rho)", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
                 "turns_density": {"value": "turns / (cross_section * resistance)", "domain": ["STRANDED_COIL"]},
-                "coil_volume": {"value": "(axisymmetric ? 2 * pi * radius : 1.0) * cross_section * thickness", "domain": ["STRANDED_COIL"]},
+                "coil_volume": {"value": "(2 * pi * radius if axisymmetric else 1) * cross_section * thickness", "domain": ["STRANDED_COIL"]},
                 "kvv": {"value": "1 / (resistance * coil_volume)", "domain": ["STRANDED_COIL"]},
                 "coil_av[]": {"value": "-turns_density * T", "domain": ["STRANDED_COIL"]},
                 "coil_j[]": {"value": "turns_density * T", "domain": ["STRANDED_COIL"]},
@@ -89,7 +89,7 @@
             "domains": ["NON_CONDUCTING", "SOFT_MAGNETIC", "HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR",
                         "STRANDED_COIL"],
             "time_order": 1,
-            "constants": {"mu0": "4 * pi * 1e-7"},
+            "constants": {"mu0": "4 * pi * 1e-07"},
             "parameters": {
                 "mat.mur[][]": {},
                 "mat.rho[][]": {"domain": ["SOLID_CONDUCTOR"]},
@@ -105,11 +105,11 @@
                 "rc.T[]": {"domain": ["STRANDED_COIL"]}
             },
             "expressions": {
-                "nu[][]": "(mu0 * mur).inverse()",
-                "nu_gauge": "cbrt(abs(nu.det()))",
-                "b_r[]": {"value": "mu0 * mur * M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
-                "nu_br[]": {"value": "nu * b_r", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
-                "sigma[][]": {"value": "rho.inverse()", "domain": ["SOLID_CONDUCTOR"]},
+                "nu[][]": "np.linalg.inv(mu0 * mur)",
+                "nu_gauge": "np.cbrt(abs(np.linalg.det(nu)))",
+                "b_r[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
+                "nu_br[]": {"value": "nu @ b_r", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
+                "sigma[][]": {"value": "np.linalg.inv(rho)", "domain": ["SOLID_CONDUCTOR"]},
                 "turns_density": {"value": "turns / (cross_section * resistance)", "domain": ["STRANDED_COIL"]},
                 "kvv": {"value": "1 / (resistance * volume)", "domain": ["STRANDED_COIL"]},
                 "coil_av[]": {"value": "-turns_density * T", "domain": ["STRANDED_COIL"]},
@@ -265,7 +265,7 @@
             "second_order": false,
             "domains": ["NON_CONDUCTING", "SOFT_MAGNETIC", "HARD_MAGNETIC", "SOLID_CONDUCTOR", "CUT_LAYER"],
             "time_order": 1,
-            "constants": {"mu0": "4 * pi * 1e-7"},
+            "constants": {"mu0": "4 * pi * 1e-07"},
             "parameters": {
                 "mat.mur[][]": {},
                 "mat.M[]": {"domain": ["HARD_MAGNETIC"], "default": [0, 0, 0]},
@@ -274,7 +274,7 @@
             },
             "expressions": {
                 "mu[][]": "mu0 * mur",
-                "b_m[]": {"value": "mu0 * mur * M", "domain": ["HARD_MAGNETIC"]}
+                "b_m[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC"]}
             },
             "dof_fields": {
                 "PHI": {},
@@ -320,7 +320,7 @@
             "second_order": false,
             "domains": ["NON_CONDUCTING", "SOFT_MAGNETIC", "HARD_MAGNETIC", "STRANDED_CONDUCTOR"],
             "time_order": 0,
-            "constants": {"mu0": "4 * pi * 1e-7"},
+            "constants": {"mu0": "4 * pi * 1e-07"},
             "parameters": {
                 "mat.mur[][]": {},
                 "mat.M[]": {"domain": ["HARD_MAGNETIC"], "default": [0, 0, 0]},
@@ -328,7 +328,7 @@
             },
             "expressions": {
                 "mu[][]": "mu0 * mur",
-                "b_m[]": {"value": "mu0 * mur * M", "domain": ["HARD_MAGNETIC"]}
+                "b_m[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC"]}
             },
             "dof_fields": {
                 "PHI": {},
@@ -372,7 +372,7 @@
             "out_of_plane_length": "thickness",
             "domains": ["NON_CONDUCTING", "SOFT_MAGNETIC", "HARD_MAGNETIC", "SOLID_CONDUCTOR", "CUT_LAYER"],
             "time_order": 1,
-            "constants": {"mu0": "4 * pi * 1e-7"},
+            "constants": {"mu0": "4 * pi * 1e-07"},
             "parameters": {
                 "mat.mur[][]": {},
                 "mat.M[]": {"domain": ["HARD_MAGNETIC"], "default": [0, 0, 0]},
@@ -382,7 +382,7 @@
             },
             "expressions": {
                 "mu[][]": "mu0 * mur",
-                "b_m[]": {"value": "mu0 * mur * M", "domain": ["HARD_MAGNETIC"]}
+                "b_m[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC"]}
             },
             "dof_fields": {
                 "PHI": {},
