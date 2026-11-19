@@ -9,7 +9,7 @@ pkg = types.ModuleType("pytec3d"); pkg.__path__ = [W + "/pytec3d"]; sys.modules[
 from pytec3d.fem._mfem import MPI, mfem
 from pytec3d.fem.model import Model
 from pytec3d.fem.system import DofSystem
-from pytec3d.fem import convert, select
+from pytec3d.fem import boundary, convert
 comm = MPI.COMM_WORLD
 order = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 path = "/home/bitteal/pyTEC3D/.deps/src/mfem-4.10/data/nested_cubes.msh"
@@ -25,7 +25,7 @@ for mur in (1.0, 100.0):
     model = Model(pmesh, ids, data, element_loads={"Js": np.zeros((pmesh.GetNE(), 3))})
     s = DofSystem(model)
     # the outer faces: their centre on a face of the unit cube
-    outer = select.boundary(pmesh, lambda x: np.any((np.abs(x) < 1e-9) | (np.abs(x - 1) < 1e-9), axis=1),
+    outer = boundary.boundary(pmesh, lambda x: np.any((np.abs(x) < 1e-9) | (np.abs(x - 1) < 1e-9), axis=1),
                             all_vertices=False)
     s.add_essential_boundary("A", [outer], APot(3))
     rep = s.solve_static(tolerance=1e-12)

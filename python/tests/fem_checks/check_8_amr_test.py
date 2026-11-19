@@ -17,7 +17,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "examples_mfem"))
 import _bench as bench                                                     # noqa: E402
-from pytec3d.fem import convert, select as fsel, vtu                       # noqa: E402
+from pytec3d.fem import convert, locate, vtu                             # noqa: E402
 from pytec3d.fem import selection as sel                                   # noqa: E402
 from pytec3d.fem.model import Model                                        # noqa: E402
 from pytec3d.fem.system import DofSystem                                   # noqa: E402
@@ -53,11 +53,11 @@ rep = system.step(1e-3, transient_effects=True, theta=1.0, tolerance=1e-10)
 ne0 = int(comm.allreduce(model.mesh.GetNE()))
 rng = np.random.default_rng(0)
 probe_pts = rng.uniform(-0.45, 0.45, (40, 3))
-before = fsel.probe(system.solution["A"], probe_pts) if fsel._gslib() else None
+before = locate.probe(system.solution["A"], probe_pts) if locate._gslib() else None
 eta = system.error_indicators("A")
 system = system.refine(fraction=FRACTION, field="A")
 ne1 = int(comm.allreduce(model.mesh.GetNE()))
-after = fsel.probe(system.solution["A"], probe_pts) if fsel._gslib() else None
+after = locate.probe(system.solution["A"], probe_pts) if locate._gslib() else None
 rep2 = system.step(2e-3, transient_effects=True, theta=1.0, tolerance=1e-10)
 # A = 0 on x = +-0.5 after the refinement: the boundary DOFs of the carried constraint
 bc = model.constraint("A")

@@ -199,8 +199,10 @@ Verification (all orders 1-2, 2-8 ranks):
     the cell's own serendipity / P2 map: HEX20, WEDGE15, TETRA10, PYRAMID13, QUAD8, TRI6), ids and cell data,
     element rotations of the coordinate systems (pytec3d.coordinate_system, numpy). Exact sector volume. `distribute`:
     ParMesh + local -> serial element map (by centres: GetGlobalElementNum is NOT the serial index).
-  - `select.py`: boundary faces / elements / vertices by coordinate predicates (`cylindrical()`), selections ->
-    boundary attributes. Points from the element transformations (the vertex array is wrong on periodic ParMeshes).
+  - `select.py` (phase 6; split 2026-11-19 into `locate.py` - find_points, probe: GSLIB - and `boundary.py` -
+    boundary faces by a coordinate predicate -> a boundary attribute, provisional until the boundary design; the
+    element / vertex helpers removed: `selection.py` supersedes them): points from the element transformations (the
+    vertex array is wrong on periodic ParMeshes).
   - Rotational periodicity and AMS: the vector auxiliary space of AMS is interpolated from a rotation invariant
     frame (e_r, e_theta, e_axis; `set_rotation_axis`, extension `ams_set_interpolations`): with Cartesian
     components AMS is inconsistent on the cut and CG breaks down.

@@ -1,127 +1,21 @@
-"""Selections: sets of mesh entities chosen in Python (coordinates, ids), turned into what MFEM uses.
-
-* boundary faces -> a boundary attribute (``boundary(mesh, predicate)``): the essential conditions and boundary loads
-  of the DofSystem take attributes;
-* elements -> masks over the local elements (``elements(model, ...)``) for loads and ids;
-* points -> the true DOFs of an H1 field at the vertices (``vertex_tdofs``), e.g. to fix a floating potential;
-  the element and reference point of physical points (``find_points``: probes, field matching).
-
-Predicates are functions of coordinates (n, sdim) -> bool; ``cylindrical()`` builds one in cylindrical coordinates.
-They work on serial and parallel meshes (each rank its own entities; attributes are made global by SetAttributes()).
+"""Physical points on the mesh: their element and reference point (``find_points``) and field values there
+(``probe``) - by GSLIB (FindPointsGSLIB: robust, parallel, any rank may give any points) when MFEM / PyMFEM are
+built with it, else MFEM's Mesh::FindPoints with a search of the points it misses. For probes, field matching and
+the transfer of fields between meshes.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
 from ._mfem import mfem
 
-Predicate = Callable[[np.ndarray], np.ndarray]
-
 
 def _topology(mesh):
     from .entities import Topology
     return Topology(mesh)
-
-
-def _bdr_vertices(mesh):
-    """(boundary element -> vertices CSR, vertex coordinates): the order 1 H1 DOFs are the vertices; the coordinates
-    from the geometry (right on curved and periodic meshes, one copy for a vertex shared through a cut)."""
-    from .entities import CSR
-    topo = _topology(mesh)
-    table = CSR.of_table(topo.space("h1", 1).GetBdrElementToDofTable())
-    return table, topo.centres("vertex")
-
-
-def boundary(mesh, predicate: Predicate, attribute: int | None = None, all_vertices: bool = True) -> int:
-    """Gives the boundary elements whose vertices (all, or their centre when @p all_vertices is False) satisfy
-    @p predicate the boundary attribute @p attribute (a new one by default); returns it. Collective on a ParMesh."""
-    from ._mfem import ext
-    current = mesh.bdr_attributes.Max() if mesh.bdr_attributes.Size() else 0
-    if hasattr(mesh, "GetComm"):
-        comm = mesh.GetComm()
-        current = comm.allreduce(current, op=_max()) if hasattr(comm, "allreduce") else current
-    attribute = current + 1 if attribute is None else int(attribute)
-    table, x = _bdr_vertices(mesh)
-    if all_vertices:
-        hit = table.all(np.asarray(predicate(x), dtype=bool))
-    else:
-        centre = np.zeros((table.n, x.shape[1]))
-        for k in range(x.shape[1]):
-            centre[:, k] = np.bincount(table.rows, weights=x[table.J, k], minlength=table.n) / np.maximum(table.sizes, 1)
-        hit = np.asarray(predicate(centre), dtype=bool)
-    attrs = np.asarray(mesh.GetBdrAttributeArray(), dtype=np.int32).reshape(-1).copy()
-    attrs[hit] = attribute
-    ext().set_bdr_attributes(mesh, attrs)
-    return attribute
-
-
-def _max():
-    from ._mfem import MPI
-    return MPI.MAX
-
-
-def elements(model, predicate: Predicate | None = None, **ids: int | list[int]) -> np.ndarray:
-    """A mask of the local elements: by ids (TYPE=..., MATERIAL=[...]) and / or by their vertices' coordinates."""
-    mask = np.ones(model.mesh.GetNE(), dtype=bool)
-    for name, values in ids.items():
-        mask &= np.isin(model.ids[name], np.atleast_1d(values))
-    if predicate is not None:
-        topo = model.topology
-        mask &= topo.sub("vertex", "elem").all(np.asarray(predicate(topo.centres("vertex")), dtype=bool))
-    return mask
-
-
-def vertices(mesh, predicate: Predicate) -> np.ndarray:
-    """The local vertices satisfying @p predicate (coordinates from the geometry)."""
-    return np.nonzero(np.asarray(predicate(_topology(mesh).centres("vertex")), dtype=bool))[0]
-
-
-def vertex_tdofs(fes, mesh, predicate: Predicate, first_only: bool = False) -> np.ndarray:
-    """The local true DOFs of an H1 field at the vertices satisfying @p predicate (owned by this rank). With
-    @p first_only, only the vertex of lowest global true DOF over all ranks (one point: a floating potential)."""
-    topo = _topology(mesh)
-    I = topo.layout(fes)["vertex"]
-    v = vertices(mesh, predicate)
-    from .entities import _ranges
-    t = topo.ldof_to_ltdof(fes)[_ranges(I[:-1][v], np.diff(I)[v])]
-    out = np.unique(t[t >= 0]).astype(np.int32)
-    if first_only:
-        comm = mesh.GetComm() if hasattr(mesh, "GetComm") else None
-        offset = fes.GetMyTDofOffset() if hasattr(fes, "GetMyTDofOffset") else 0
-        mine = int(out.min() + offset) if out.size else np.iinfo(np.int64).max
-        best = comm.allreduce(mine, op=_min()) if comm is not None and hasattr(comm, "allreduce") else mine
-        out = out[out + offset == best] if out.size else out
-    return out
-
-
-def _min():
-    from ._mfem import MPI
-    return MPI.MIN
-
-
-def cylindrical(axis: str = "y", origin=(0.0, 0.0, 0.0), r: tuple | None = None, theta: tuple | None = None,
-                h: tuple | None = None, tol: float = 1e-6) -> Predicate:
-    """A predicate in cylindrical coordinates about the x, y or z axis through @p origin: r, theta (degrees, about the
-    axis from the next axis: y-axis -> theta from z towards x), height h along the axis, each a (low, high) range."""
-    a = "xyz".index(axis)
-    i, j = (a + 1) % 3, (a + 2) % 3
-    o = np.asarray(origin, dtype=float)
-
-    def pred(x: np.ndarray) -> np.ndarray:
-        p = x - o[: x.shape[1]]
-        pi_, pj = p[:, i], p[:, j]
-        rr = np.hypot(pi_, pj)
-        th = np.degrees(np.arctan2(pi_, pj))
-        ok = np.ones(len(p), dtype=bool)
-        for val, rng in ((rr, r), (th, theta), (p[:, a], h)):
-            if rng is not None:
-                ok &= (val >= rng[0] - tol) & (val <= rng[1] + tol)
-        return ok
-
-    return pred
 
 
 def _gslib():
@@ -262,3 +156,6 @@ def _copy(ip):
     out.Set(ip.x, ip.y, ip.z, ip.weight)
     return out
 
+
+
+__all__ = ["find_points", "probe"]
