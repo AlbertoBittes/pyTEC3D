@@ -24,6 +24,12 @@
 //    QuadratureFunction @p qf (vdim W * W), on the rule of its QuadratureSpace: all the components in one pass.
 //  - vector_h1_tensor_lf_integrator(qf, vdim): the linear form of q . w(v) on the same vector H1 space, q (W values per
 //    point) from @p qf: the residual S u = int w(v)^T D w(u) of a tensor term without its matrix (q = D w(u)).
+//  - newton_step_controller(pmesh, rel_tol): an IterativeSolverController for MFEM's NewtonSolver declaring
+//    convergence when the relative step ||x_k - x_{k-1}|| / ||x_k|| (global norms) is below @p rel_tol.
+//  - LawAssembler(fes, qspace, elements, terms): the law terms of a vector H1 field in ONE threaded element pass
+//    (OpenMP): the Jacobian matrix (D_T = sum P_v^T C_T P_t) and the residual vector (D_S w(u)) together, shape
+//    tables precomputed per geometry (MFEM's elements are not thread safe in CalcShape), the element matrices added
+//    at precomputed CSR positions (atomics, no row search), the true DOF matrix by ParBilinearForm::ParallelAssemble.
 //  - quadrature_weights(qspace): the physical weights (ip.weight * det J) of all the points of a QuadratureSpace,
 //    element by element (QuadratureSpace::GetWeights crashes in GeometricFactors on L2 mesh nodes, periodic meshes).
 #include <Python.h>
@@ -34,6 +40,10 @@
 #include <mfem.hpp>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <map>
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace py = pybind11;
@@ -415,6 +425,397 @@ static py::object vector_h1_tensor_lf_integrator(py::handle qf, int vdim)
                      "mfem::LinearFormIntegrator *", true);
 }
 
+class StepController : public mfem::IterativeSolverController
+{
+public:
+    StepController(MPI_Comm comm, double rel_tol) : comm(comm), tol(rel_tol) {}
+    void Reset() override { converged = false; prev.SetSize(0); last_step = -1.0; }
+    bool RequiresUpdatedSolution() const override { return true; }
+    void MonitorSolution(int it, mfem::real_t, const mfem::Vector &x, bool final) override
+    {
+        if (final)
+            return;
+        if (prev.Size() == x.Size() && it > 0)
+        {
+            double local[2] = {0.0, 0.0}, global[2];
+            for (int i = 0; i < x.Size(); i++)
+            {
+                const double d = x(i) - prev(i);
+                local[0] += d * d;
+                local[1] += x(i) * x(i);
+            }
+            MPI_Allreduce(local, global, 2, MPI_DOUBLE, MPI_SUM, comm);
+            last_step = global[1] > 0.0 ? std::sqrt(global[0] / global[1]) : 0.0;
+            if (last_step <= tol)
+                converged = true;
+        }
+        prev = x;
+    }
+    double last_step = -1.0;
+
+private:
+    MPI_Comm comm;
+    double tol;
+    mfem::Vector prev;
+};
+
+static py::object newton_step_controller(py::handle pmesh, double rel_tol)
+{
+    auto *m = borrow<mfem::ParMesh>(pmesh, "mfem::ParMesh *");
+    return to_pymfem(static_cast<mfem::IterativeSolverController *>(new StepController(m->GetComm(), rel_tol)),
+                     "mfem::IterativeSolverController *", true);
+}
+
+class LawAssembler
+{
+public:
+    // terms: (P_v (n_v x W), P_t (n_t x W), rank of C: 0 scalar times I, 2 an n_v x n_t tensor)
+    LawAssembler(mfem::ParFiniteElementSpace *fes, mfem::QuadratureSpace *qs, std::vector<int> elements,
+                 std::vector<std::tuple<std::vector<double>, int, std::vector<double>, int, int>> terms)
+        : fes(fes), qs(qs), elements(std::move(elements)), form(fes)
+    {
+        mfem::Mesh *mesh = fes->GetMesh();
+        vdim = fes->GetVDim();
+        dim = mesh->Dimension();
+        W = vdim + vdim * dim;
+        for (auto &t : terms)
+        {
+            Term tt;
+            tt.Pv = std::get<0>(t); tt.nv = std::get<1>(t);
+            tt.Pt = std::get<2>(t); tt.nt = std::get<3>(t);
+            tt.rank = std::get<4>(t);
+            this->terms.push_back(std::move(tt));
+        }
+        // the sparsity: every element block (zeros kept), finalized, sorted; the CSR positions per element
+        const int nl = fes->GetVSize();
+        mat = new mfem::SparseMatrix(nl, nl);
+        mfem::Array<int> vd;
+        for (int e : this->elements)
+        {
+            fes->GetElementVDofs(e, vd);
+            mfem::DenseMatrix z(vd.Size());
+            z = 0.0;
+            mat->AddSubMatrix(vd, vd, z, 0);
+        }
+        mat->Finalize(0);
+        mat->SortColumnIndices();
+        const int *I = mat->GetI(), *J = mat->GetJ();
+        offsets.push_back(0);
+        vdofs.clear();
+        for (int e : this->elements)
+        {
+            fes->GetElementVDofs(e, vd);
+            const int n = vd.Size();
+            for (int i = 0; i < n; i++) vdofs.push_back(vd[i]);
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < n; j++)
+                {
+                    const int r = vd[i], c = vd[j];
+                    const int *b = J + I[r], *en = J + I[r + 1];
+                    const int *f = std::lower_bound(b, en, c);
+                    pos.push_back((int)(f - J));
+                }
+            offsets.push_back((int)vdofs.size());
+        }
+        residual.SetSize(nl);
+        // shape tables per geometry at the rule of the space (reference values and gradients)
+        for (int e : this->elements)
+        {
+            const mfem::Geometry::Type g = mesh->GetElementBaseGeometry(e);
+            if (tables.count(g)) continue;
+            const mfem::FiniteElement *fe = fes->GetFE(e);
+            const mfem::IntegrationRule &ir = qs->GetIntRule(e);
+            Table t;
+            t.nd = fe->GetDof(); t.nq = ir.GetNPoints();
+            t.shape.resize(t.nq * t.nd); t.dshape.resize(t.nq * t.nd * dim);
+            mfem::Vector sh(t.nd);
+            mfem::DenseMatrix dsh(t.nd, dim);
+            for (int q = 0; q < t.nq; q++)
+            {
+                fe->CalcShape(ir.IntPoint(q), sh);
+                fe->CalcDShape(ir.IntPoint(q), dsh);
+                for (int a = 0; a < t.nd; a++)
+                {
+                    t.shape[q * t.nd + a] = sh(a);
+                    for (int d = 0; d < dim; d++) t.dshape[(q * t.nd + a) * dim + d] = dsh(a, d);
+                }
+            }
+            tables[g] = std::move(t);
+        }
+        // the geometry, thread safe: the node coordinates of each element (mesh nodes, or the vertices) and the
+        // reference gradients of the geometry's finite element at the points (ElementTransformation::SetIntPoint
+        // evaluates a shared finite element whose CalcDShape is not thread safe)
+        sdim = mesh->SpaceDimension();
+        const mfem::GridFunction *nodes = mesh->GetNodes();
+        xoff.push_back(0);
+        for (int e : this->elements)
+        {
+            const mfem::Geometry::Type g = mesh->GetElementBaseGeometry(e);
+            const mfem::FiniteElement *gfe = nodes ? nodes->FESpace()->GetFE(e)
+                                                   : mesh->GetTransformationFEforElementType(mesh->GetElementType(e));
+            const int ng = gfe->GetDof();
+            if (!gtables.count(g))
+            {
+                const mfem::IntegrationRule &ir = qs->GetIntRule(e);
+                std::vector<double> dg(ir.GetNPoints() * ng * dim);
+                mfem::DenseMatrix dsh(ng, dim);
+                for (int q = 0; q < ir.GetNPoints(); q++)
+                {
+                    gfe->CalcDShape(ir.IntPoint(q), dsh);
+                    for (int a = 0; a < ng; a++)
+                        for (int d = 0; d < dim; d++) dg[(q * ng + a) * dim + d] = dsh(a, d);
+                }
+                gtables[g] = std::move(dg);
+                gnodes[g] = ng;
+            }
+            if (nodes)
+            {
+                mfem::Array<int> gvd;
+                nodes->FESpace()->GetElementVDofs(e, gvd);
+                mfem::Vector xe;
+                nodes->GetSubVector(gvd, xe);   // component by component
+                for (int a = 0; a < ng; a++)
+                    for (int i = 0; i < sdim; i++) xs.push_back(xe(i * ng + a));
+            }
+            else
+            {
+                mfem::DenseMatrix pm;
+                mesh->GetPointMatrix(e, pm);   // sdim x vertices
+                for (int a = 0; a < ng; a++)
+                    for (int i = 0; i < sdim; i++) xs.push_back(pm(i, a));
+            }
+            xoff.push_back((int)xs.size());
+        }
+    }
+    ~LawAssembler() { delete mat; }
+
+    // tangent[t], secant[t]: per term the law values at all the points of the space (n x 1 or n x n_v*n_t, row
+    // major); u: the local DOF values (for the residual); with_matrix / with_residual
+    void assemble(const std::vector<const double *> &tangent, const std::vector<const double *> &secant,
+                  const double *u, bool with_matrix, bool with_residual)
+    {
+        mfem::Mesh *mesh = fes->GetMesh();
+        double *A = mat->GetData();
+        if (with_matrix) std::fill(A, A + mat->NumNonZeroElems(), 0.0);
+        residual = 0.0;
+        double *R = residual.GetData();
+        const int ne = (int)elements.size();
+        const int K = 1 + dim;
+#pragma omp parallel
+        {
+            double Jm[9], Ji[9];
+            std::vector<double> G, DJ(W * W), DS(W * W), w(W), q(W), elmat, elvec, M(K * K), GM, blk, C(9);
+#pragma omp for schedule(dynamic, 64)
+            for (int k = 0; k < ne; k++)
+            {
+                const int e = elements[k];
+                const Table &t = tables.at(mesh->GetElementBaseGeometry(e));
+                const int nd = t.nd, n = vdim * nd;
+                const int *vd = vdofs.data() + offsets[k];
+                const mfem::IntegrationRule &ir = qs->GetIntRule(e);
+                const mfem::Geometry::Type geom = mesh->GetElementBaseGeometry(e);
+                const std::vector<double> &dg = gtables.at(geom);
+                const int ng = gnodes.at(geom);
+                const double *X = xs.data() + xoff[k];
+                G.assign(nd * K, 0.0);
+                elmat.assign(with_matrix ? n * n : 0, 0.0);
+                elvec.assign(with_residual ? n : 0, 0.0);
+                GM.resize(nd * K); blk.resize(nd * nd);
+                const int base = qs->Offset(e);
+                for (int qp = 0; qp < t.nq; qp++)
+                {
+                    const mfem::IntegrationPoint &ip = ir.IntPoint(qp);
+                    // J(i, r) = sum_a X(a, i) dG(a, r) (sdim == dim), its determinant and inverse
+                    for (int i = 0; i < dim * dim; i++) Jm[i] = 0.0;
+                    for (int a = 0; a < ng; a++)
+                        for (int i = 0; i < dim; i++)
+                            for (int r = 0; r < dim; r++)
+                                Jm[i * dim + r] += X[a * sdim + i] * dg[(qp * ng + a) * dim + r];
+                    double det;
+                    if (dim == 3)
+                    {
+                        const double *m = Jm;
+                        det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                              m[2] * (m[3] * m[7] - m[4] * m[6]);
+                        Ji[0] = (m[4] * m[8] - m[5] * m[7]) / det; Ji[1] = (m[2] * m[7] - m[1] * m[8]) / det;
+                        Ji[2] = (m[1] * m[5] - m[2] * m[4]) / det; Ji[3] = (m[5] * m[6] - m[3] * m[8]) / det;
+                        Ji[4] = (m[0] * m[8] - m[2] * m[6]) / det; Ji[5] = (m[2] * m[3] - m[0] * m[5]) / det;
+                        Ji[6] = (m[3] * m[7] - m[4] * m[6]) / det; Ji[7] = (m[1] * m[6] - m[0] * m[7]) / det;
+                        Ji[8] = (m[0] * m[4] - m[1] * m[3]) / det;
+                    }
+                    else
+                    {
+                        det = Jm[0] * Jm[3] - Jm[1] * Jm[2];
+                        Ji[0] = Jm[3] / det; Ji[1] = -Jm[1] / det; Ji[2] = -Jm[2] / det; Ji[3] = Jm[0] / det;
+                    }
+                    const double wt = ip.weight * std::fabs(det);
+                    for (int a = 0; a < nd; a++)
+                    {
+                        G[a * K] = t.shape[qp * nd + a];
+                        for (int d = 0; d < dim; d++)
+                        {
+                            double v = 0.0;   // physical gradient: dref . J^-1 (Ji(r, d) = Ji[r * dim + d])
+                            for (int r = 0; r < dim; r++) v += t.dshape[(qp * nd + a) * dim + r] * Ji[r * dim + d];
+                            G[a * K + 1 + d] = v;
+                        }
+                    }
+                    const int pt = base + qp;
+                    if (with_matrix) build_D(tangent, pt, DJ, C);
+                    if (with_residual)
+                    {
+                        build_D(secant, pt, DS, C);
+                        // w(u) = [u_c, d_b u_c] at the point, q = D_S w
+                        std::fill(w.begin(), w.end(), 0.0);
+                        for (int c = 0; c < vdim; c++)
+                            for (int a = 0; a < nd; a++)
+                            {
+                                const double ua = u[vd[c * nd + a]];
+                                w[c] += G[a * K] * ua;
+                                for (int d = 0; d < dim; d++) w[vdim + dim * c + d] += G[a * K + 1 + d] * ua;
+                            }
+                        for (int i = 0; i < W; i++)
+                        {
+                            double v = 0.0;
+                            for (int j = 0; j < W; j++) v += DS[i * W + j] * w[j];
+                            q[i] = v;
+                        }
+                        for (int c = 0; c < vdim; c++)
+                            for (int a = 0; a < nd; a++)
+                            {
+                                double v = G[a * K] * q[c];
+                                for (int d = 0; d < dim; d++) v += G[a * K + 1 + d] * q[vdim + dim * c + d];
+                                elvec[c * nd + a] += wt * v;
+                            }
+                    }
+                    if (!with_matrix) continue;
+                    auto row = [&](int c, int kk) { return kk == 0 ? c : vdim + dim * c + (kk - 1); };
+                    for (int c = 0; c < vdim; c++)
+                        for (int cp = 0; cp < vdim; cp++)
+                        {
+                            bool nz = false;
+                            for (int a = 0; a < K; a++)
+                                for (int b = 0; b < K; b++)
+                                {
+                                    M[a * K + b] = DJ[row(c, a) * W + row(cp, b)];
+                                    nz = nz || M[a * K + b] != 0.0;
+                                }
+                            if (!nz) continue;
+                            for (int a = 0; a < nd; a++)
+                                for (int b = 0; b < K; b++)
+                                {
+                                    double v = 0.0;
+                                    for (int l = 0; l < K; l++) v += G[a * K + l] * M[l * K + b];
+                                    GM[a * K + b] = v;
+                                }
+                            for (int a = 0; a < nd; a++)
+                                for (int b = 0; b < nd; b++)
+                                {
+                                    double v = 0.0;
+                                    for (int l = 0; l < K; l++) v += GM[a * K + l] * G[b * K + l];
+                                    elmat[(c * nd + a) * n + cp * nd + b] += wt * v;
+                                }
+                        }
+                }
+                const int *pp = pos.data() + (size_t)k * 0;   // positions start: sum of n_i^2 before k
+                (void)pp;
+                const size_t p0 = pos_offset(k);
+                if (with_matrix)
+                    for (int i = 0; i < n * n; i++)
+                    {
+#pragma omp atomic
+                        A[pos[p0 + i]] += elmat[i];
+                    }
+                if (with_residual)
+                    for (int i = 0; i < n; i++)
+                    {
+#pragma omp atomic
+                        R[vd[i]] += elvec[i];
+                    }
+            }
+        }
+    }
+
+    // a copy goes to hypre: MakeSquareBlockDiag wraps the local CSR and reorders it in place (the diagonal entry
+    // first in each row), which would invalidate the precomputed positions of the next assembly
+    mfem::HypreParMatrix *matrix()
+    {
+        mfem::SparseMatrix copy(*mat);
+        return form.ParallelAssemble(&copy);
+    }
+
+    // the residual on the true DOFs
+    mfem::Vector *true_residual()
+    {
+        auto *out = new mfem::Vector(fes->GetTrueVSize());
+        fes->GetProlongationMatrix()->MultTranspose(residual, *out);
+        return out;
+    }
+
+private:
+    struct Term { std::vector<double> Pv, Pt; int nv, nt, rank; };
+    struct Table { int nd = 0, nq = 0; std::vector<double> shape, dshape; };
+
+    size_t pos_offset(int k)
+    {
+        // prefix of n_i^2 over the elements (n_i = offsets[i+1] - offsets[i]); computed once
+        if (pos_prefix.empty())
+        {
+            pos_prefix.resize(elements.size() + 1, 0);
+            for (size_t i = 0; i < elements.size(); i++)
+            {
+                const size_t n = offsets[i + 1] - offsets[i];
+                pos_prefix[i + 1] = pos_prefix[i] + n * n;
+            }
+        }
+        return pos_prefix[k];
+    }
+
+    // D = sum over the terms of P_v^T C P_t at a point (C from the law values of the term)
+    void build_D(const std::vector<const double *> &vals, int pt, std::vector<double> &D, std::vector<double> &C) const
+    {
+        std::fill(D.begin(), D.end(), 0.0);
+        for (size_t t = 0; t < terms.size(); t++)
+        {
+            const Term &tt = terms[t];
+            if (!vals[t]) continue;
+            const int nv = tt.nv, nt = tt.nt;
+            C.assign(nv * nt, 0.0);
+            if (tt.rank == 0)
+                for (int i = 0; i < nv; i++) C[i * nt + i] = vals[t][pt];
+            else
+                for (int i = 0; i < nv * nt; i++) C[i] = vals[t][(size_t)pt * nv * nt + i];
+            for (int i = 0; i < W; i++)
+                for (int a = 0; a < nv; a++)
+                {
+                    const double pva = tt.Pv[a * W + i];
+                    if (pva == 0.0) continue;
+                    for (int b = 0; b < nt; b++)
+                    {
+                        const double cab = pva * C[a * nt + b];
+                        if (cab == 0.0) continue;
+                        for (int j = 0; j < W; j++) D[i * W + j] += cab * tt.Pt[b * W + j];
+                    }
+                }
+        }
+    }
+
+    mfem::ParFiniteElementSpace *fes;
+    mfem::QuadratureSpace *qs;
+    std::vector<int> elements, vdofs, offsets, pos;
+    std::vector<size_t> pos_prefix;
+    std::vector<Term> terms;
+    std::map<int, Table> tables;
+    std::map<int, std::vector<double>> gtables;
+    std::map<int, int> gnodes;
+    std::vector<double> xs;
+    std::vector<int> xoff;
+    int sdim = 3;
+    mfem::ParBilinearForm form;
+    mfem::SparseMatrix *mat = nullptr;
+    mfem::Vector residual;
+    int vdim = 1, dim = 3, W = 4;
+};
+
 static py::array_t<double> quadrature_weights(py::handle qspace)
 {
     auto *qs = borrow<mfem::QuadratureSpace>(qspace, "mfem::QuadratureSpace *");
@@ -453,6 +854,52 @@ PYBIND11_MODULE(_mfem_ext, m)
     m.def("set_attributes", &set_attributes, py::arg("mesh"), py::arg("attributes"));
     m.def("set_bdr_attributes", &set_bdr_attributes, py::arg("mesh"), py::arg("attributes"));
     m.def("quadrature_weights", &quadrature_weights, py::arg("qspace"));
+    py::class_<LawAssembler>(m, "LawAssembler")
+        .def(py::init([](py::handle fes, py::handle qs, py::array_t<int, py::array::c_style | py::array::forcecast> elements,
+                         py::list terms)
+                      {
+                          auto *f = borrow<mfem::ParFiniteElementSpace>(fes, "mfem::ParFiniteElementSpace *");
+                          auto *q = borrow<mfem::QuadratureSpace>(qs, "mfem::QuadratureSpace *");
+                          std::vector<int> el(elements.data(), elements.data() + elements.size());
+                          std::vector<std::tuple<std::vector<double>, int, std::vector<double>, int, int>> tt;
+                          for (auto item : terms)
+                          {
+                              auto tup = item.cast<py::tuple>();
+                              auto Pv = tup[0].cast<py::array_t<double, py::array::c_style | py::array::forcecast>>();
+                              auto Pt = tup[1].cast<py::array_t<double, py::array::c_style | py::array::forcecast>>();
+                              tt.emplace_back(std::vector<double>(Pv.data(), Pv.data() + Pv.size()), (int)Pv.shape(0),
+                                              std::vector<double>(Pt.data(), Pt.data() + Pt.size()), (int)Pt.shape(0),
+                                              tup[2].cast<int>());
+                          }
+                          return new LawAssembler(f, q, std::move(el), std::move(tt));
+                      }),
+             py::arg("fes"), py::arg("qspace"), py::arg("elements"), py::arg("terms"))
+        .def("assemble", [](LawAssembler &a, py::list tangent, py::list secant,
+                            py::array_t<double, py::array::c_style | py::array::forcecast> u, bool with_matrix,
+                            bool with_residual)
+             {
+                 std::vector<py::array_t<double, py::array::c_style | py::array::forcecast>> keep;
+                 std::vector<const double *> T, S;
+                 for (auto x : tangent)
+                 {
+                     if (x.is_none()) { T.push_back(nullptr); continue; }
+                     keep.push_back(x.cast<py::array_t<double, py::array::c_style | py::array::forcecast>>());
+                     T.push_back(keep.back().data());
+                 }
+                 for (auto x : secant)
+                 {
+                     if (x.is_none()) { S.push_back(nullptr); continue; }
+                     keep.push_back(x.cast<py::array_t<double, py::array::c_style | py::array::forcecast>>());
+                     S.push_back(keep.back().data());
+                 }
+                 py::gil_scoped_release nogil;
+                 a.assemble(T, S, u.data(), with_matrix, with_residual);
+             },
+             py::arg("tangent"), py::arg("secant"), py::arg("u"), py::arg("with_matrix") = true,
+             py::arg("with_residual") = true)
+        .def("matrix", [](LawAssembler &a) { return to_pymfem(a.matrix(), "mfem::HypreParMatrix *", true); })
+        .def("true_residual", [](LawAssembler &a) { return to_pymfem(a.true_residual(), "mfem::Vector *", true); });
+    m.def("newton_step_controller", &newton_step_controller, py::arg("pmesh"), py::arg("rel_tol"));
     m.def("matrix_qf_coefficient", &matrix_qf_coefficient, py::arg("qf"), py::arg("height"), py::arg("width"));
     m.def("vector_h1_tensor_integrator", &vector_h1_tensor_integrator, py::arg("qf"), py::arg("vdim"),
           py::arg("vdim_trial") = -1);

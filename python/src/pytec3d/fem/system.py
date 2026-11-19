@@ -126,6 +126,8 @@ class DofSystem:
         #: "mfem": MFEM's NewtonSolver in residual form (systems without circuit scalars, laws in K terms), else the
         #: own iteration (the change of the solution in the energy norm)
         self.newton_solver = "mfem"
+        #: MFEM Newton: also converged when the relative step is below this (None: the residual test only)
+        self.newton_step_tolerance = 1e-8
         self.newton_jacobian = "tangent"   # "secant": fixed-point (Picard) iterations, the same residual
         self._law_terms: list[tuple] = []
         self._law_inputs: dict[tuple, Any] = {}
@@ -158,6 +160,8 @@ class DofSystem:
         self.law_quadrature, self.law_quadrature_order = True, None
         #: law terms of one vector H1 field assembled in one element pass (the extension's tensor integrator)
         self.law_fused = True
+        #: the law terms of a vector H1 field in one threaded pass of the extension (Jacobian and residual together)
+        self.law_threaded = True
         #: linear terms with vector H1 fields assembled in one element pass (the tensor integrator) instead of
         #: blocks of scalar integrators joined
         self.fused_assembly = True
@@ -823,6 +827,16 @@ class DofSystem:
         self._law_products = {}
         for (m, fname, attrs), items in fused.items():
             k = (m, fname, fname)
+            if self.law_threaded and m == "K":
+                # one threaded pass of the extension per iterate: the Jacobian and the residual together
+                A, v = self._threaded_law(fname, attrs, items)
+                if products:
+                    if k in self._law_products:
+                        v.GetDataArray()[:] += self._law_products[k].GetDataArray()
+                    self._law_products[k] = v
+                else:
+                    out[k] = mfem.Add(1.0, out[k], 1.0, A) if k in out else A
+                continue
             if products and m == "K" and self._law_qs[1] is not None:
                 # the secant is needed only through S u_k (the Newton right-hand side): its residual vector at the
                 # current iterate, no matrix (the solution grid functions hold u_k)
@@ -834,6 +848,54 @@ class DofSystem:
             A = self._fused_law_matrix(fname, attrs, items)
             out[k] = mfem.Add(1.0, out[k], 1.0, A) if k in out else A
         return out
+
+    def _threaded_law(self, fname: str, attrs: tuple, items: list) -> tuple[Any, Any]:
+        """(Jacobian matrix, residual true DOF vector S u) of the law terms of a vector H1 field at the current iterate,
+        from ONE threaded element pass of the extension's LawAssembler (cached for the iterate: the residual and the
+        gradient of a Newton iteration share it). The law values (tangent and secant) at the points, by MFEM's
+        vectorised input projection and laws.evaluate; D built in the kernel."""
+        f = self.fields[fname]
+        gf = self.solution[fname]
+        u = gf.GetDataArray()
+        key = (fname, attrs, hash(u.tobytes()))
+        cache = self.__dict__.setdefault("_threaded_cache", {})
+        if key in cache:
+            return cache[key]
+        qs = self._law_qs[0]
+        store = self._law_qs[3]
+        akey = ("assembler", fname, attrs)
+        if akey not in store:
+            elements = np.nonzero(np.isin(self.model.attributes, np.asarray(attrs)))[0].astype(np.int32)
+            terms = []
+            for term, sel, regions, which in items:
+                Pt = vh1.operand_map(True, term.trial.operator, self.dim)
+                Pv = vh1.operand_map(True, term.test.operator, self.dim)
+                _, rank = self._law_coefficient(term, regions, (sel, "secant"), None, 0, self._length, pointwise=False)
+                terms.append((np.ascontiguousarray(Pv), np.ascontiguousarray(Pt), int(rank)))
+            store[akey] = _ext().LawAssembler(f.fes, qs, elements, terms)
+        assembler = store[akey]
+        prof = self.__dict__.setdefault("law_profile", {})
+        t0 = time.perf_counter()
+        tangent, secant = [], []
+        for term, sel, regions, _which in items:
+            # the Jacobian's coefficient whatever the caller asked (the residual and the gradient share the pass)
+            which = "secant" if self.newton_jacobian == "secant" else (
+                "tangent" if self._tangent(term, sel, regions[0]) else "secant")
+            law_t, _ = self._law_coefficient(term, regions, (sel, which), None, 0, self._length, pointwise=False)
+            law_s, _ = self._law_coefficient(term, regions, (sel, "secant"), None, 0, self._length, pointwise=False)
+            tangent.append(np.ascontiguousarray(self._law_point_values(law_t).reshape(-1)))
+            secant.append(np.ascontiguousarray(self._law_point_values(law_s).reshape(-1)))
+        t1 = time.perf_counter()
+        assembler.assemble(tangent, secant, np.ascontiguousarray(u), True, True)
+        t2 = time.perf_counter()
+        A = assembler.matrix()
+        v = assembler.true_residual()
+        t3 = time.perf_counter()
+        for k, dt in (("law values", t1 - t0), ("threaded element pass", t2 - t1), ("ParallelAssemble", t3 - t2)):
+            prof[k] = prof.get(k, 0.0) + dt
+        cache.clear()
+        cache[key] = (A, v)
+        return A, v
 
     def _fused_law_D(self, items: list) -> np.ndarray:
         """D (points, W, W) of the law terms of a fused group at the current iterate."""
@@ -1338,6 +1400,11 @@ class DofSystem:
         newton.SetAbsTol(0.0)
         newton.SetMaxIter(self.max_newton)
         newton.SetPrintLevel(-1)
+        controller = None
+        if self.newton_step_tolerance:
+            # converged also when the relative step ||u_k - u_k-1|| / ||u_k|| is small (the extension's controller)
+            controller = _ext().newton_step_controller(self.mesh, self.newton_step_tolerance)
+            newton.SetController(controller)
         x = mfem.Vector(n)
         x.Assign(X)
         b = mfem.Vector()
