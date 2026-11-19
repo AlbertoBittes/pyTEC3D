@@ -384,14 +384,14 @@ def _conductors(model: Model, field: str, location: str) -> list[int]:
 def set_load(model: Any, name: str, value: Any, component: int | None = None, location: str | None = None) -> None:
     """Sets a load on the selection.
 
-    * Element loads (``me.`` parameters of the element types, e.g. Js; location 'elem'): the element array @p name
+    * Element loads (``element_loads`` of the element types, e.g. Js; location 'elem'): the element array @p name
       (created at zero) on the selected elements, @p component or all of them; one value / vector or one per element.
     * Circuit loads (CURR of a stranded coil, AMPS of a conductor; location 'node' or 'elem'): the load of the circuit
       scalar of each conductor with a selected node / element (its terminal).
     * Any other array of the model at @p location (default 'elem'; Model.add_array): its values on the selection."""
     model = _model(model)
     p = _load_parameter(model, name)
-    if p is not None and p.source == "me":
+    if p is not None and p.source == "element":
         location = location or "elem"
         if location != "elem":
             raise ModelError(f"{name} is an element load: location='elem'")

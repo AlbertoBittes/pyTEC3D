@@ -126,13 +126,12 @@ class FieldCoefficients:
         """The kernels of the derived field @p name in a region: its element kernels if the element type has an
         element field of that name, else its nodal kernels."""
         etype = region.element_type
-        kind = "element" if ("element", name) in etype.fields else "nodal"
-        if (kind, name) not in etype.fields:
+        if ("output", name) not in etype.fields:
             raise ModelError(f"{etype.name} has no field {name}")
-        fdef = etype.fields[(kind, name)]
+        fdef = etype.fields[("output", name)]
         if region.domain not in fdef.domains:
             return []
-        return [t for t in etype.terms if t.group == f"{kind}:{name}" and region.domain in t.domains]
+        return [t for t in etype.terms if t.group == f"output:{name}" and region.domain in t.domains]
 
     def coefficient(self, name: str, regions: list[Region] | None = None) -> tuple[Any, int]:
         """The field @p name over @p regions (all by default; zero where it does not exist): (coefficient, rank).
@@ -169,7 +168,7 @@ class FieldCoefficients:
 
     def _definition(self, name: str, region: Region):
         etype = region.element_type
-        return etype.fields.get(("element", name)) or etype.fields.get(("nodal", name))
+        return etype.fields.get(("output", name))
 
     def _kernel(self, trial: library.Operand | None, cname: str | None, sign: float, regions: list[Region],
                 oop: bool = False) -> tuple[Any, int]:

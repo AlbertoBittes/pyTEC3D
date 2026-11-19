@@ -3,7 +3,7 @@
 A term of the element library names a coefficient (parameter or expression) with a sign. Over the regions where
 the term is active, the coefficient is a constant of each region (a material property, an expression of them), in
 the element coordinate system: rotated to global with the region's rotation (tensor R T R^T, vector R v). Element
-loads (``me.``) are values per element (an L2 order-0 grid function).
+loads (``element_loads``) are values per element (an L2 order-0 grid function).
 
 PyMFEM does not keep the objects a coefficient refers to alive: the :class:`Coefficients` holder keeps them.
 """
@@ -51,7 +51,7 @@ class Coefficients:
 
     def is_element_load(self, name: str, regions: list[Region]) -> bool:
         p = regions[0].element_type.parameters.get(name)
-        return p is not None and p.source == "me"
+        return p is not None and p.source == "element"
 
     def build(self, name: str | None, sign: float, regions: list[Region], dim: int,
               transform: Callable[[Any, int], Any] | None = None, factor: Callable[[Region], float] | None = None,

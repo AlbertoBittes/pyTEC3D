@@ -158,10 +158,10 @@ class Model:
         self._add_element_loads()
 
     def _add_element_loads(self) -> None:
-        """Zero element arrays for the element loads (``me.`` parameters) of the element types that have none."""
+        """Zero element arrays for the element loads (``element_loads``) of the element types that have none."""
         for r in self.regions:
             for name, p in r.element_type.parameters.items():
-                if p.source == "me" and r.domain in p.domains and ("elem", name) not in self.arrays:
+                if p.source == "element" and r.domain in p.domains and ("elem", name) not in self.arrays:
                     self.add_array("elem", name, ncomp=self._load_components(r, name, p))
 
     def _load_components(self, region: Region, name: str, p: Any) -> int:
@@ -288,7 +288,7 @@ class Model:
 
     @property
     def element_loads(self) -> dict[str, np.ndarray]:
-        """The element arrays (views): the element loads (``me.`` parameters) are looked up here."""
+        """The element arrays (views): the element loads (``element_loads``) are looked up here."""
         return {name: self.array(loc, name) for (loc, name) in self.arrays if loc == "elem"}
 
     # ---- fields of the element types and their spaces ------------------------------------------------------------
@@ -550,10 +550,13 @@ class Model:
         material = self.data.get("materials", {}).get(str(region.material), {})
         constants = self.data.get("constants", {}).get(str(region.constant), {})
         for name, p in etype.parameters.items():
-            if region.domain not in p.domains or p.source in ("me", "mn"):
+            if region.domain not in p.domains or p.source != "region":
                 continue
-            source = material if p.source == "mat" else constants
-            value = source.get(name, p.default)
+            # a region value: the material of the region, then its real constants (not both), else the default
+            if name in material and name in constants:
+                raise ModelError(f"{name} of TYPE {region.type_id}: given both in materials[{region.material}] and "
+                                 f"in constants[{region.constant}]")
+            value = material.get(name, constants.get(name, p.default))
             if value is None:
                 continue  # undefined: an error only if a term of the region needs it
             scope[name] = _shaped(value, p.rank, name)

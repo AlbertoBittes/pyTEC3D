@@ -2,13 +2,15 @@
 
 An element type (``element_types.json``, after ``inherits`` is resolved) gives:
 
-* its DOF, nodal and element fields (fields.json says scalar or vector), each with the domains where it exists, its
-  active components and, for DOF fields, its finite element family (``LAGRANGE`` by default, ``NEDELEC_ONE``);
-* its parameters (``mat.`` material properties, ``rc.`` real constants, ``me.`` element loads, ``mn.`` nodal loads),
-  constants and expressions (expressions.py);
-* its kernels as :class:`Term` objects: ``K`` / ``F`` of the DOF system, and the kernels of the nodal and element
-  fields (post-processing).
+* its DOF fields and output fields (fields.json says scalar or vector), each with the domains where it exists, its
+  active components and, for DOF fields, its finite element family (``LAGRANGE`` by default, ``NEDELEC_ONE``); the
+  output fields are derived (coefficients of the solution, written on L2 spaces);
+* its ``parameters`` (values by region: the material of the region, then its real constants), ``element_loads``
+  (element arrays) and ``nodal_loads`` (circuit / nodal loads), constants and expressions (expressions.py);
+* its kernels as :class:`Term` objects: ``K`` / ``F`` of the DOF system, and ``output_kernels`` of the output fields.
 
+The old format (prefixes ``mat.`` / ``rc.`` / ``me.`` / ``mn.``, ``nodal_fields`` / ``element_fields`` and their
+kernels) is still read (the element definition of a field first).
 The semantics are those documented in ``solver/tools/generate_registries.py`` (the reference of the library format).
 """
 
@@ -112,7 +114,7 @@ class Term:
 
 @dataclass(frozen=True)
 class Parameter:
-    source: str                  # mat | rc | me | mn
+    source: str                  # region (a material or real constant value) | element (load) | node (load)
     name: str
     rank: int                    # 0 scalar, 1 vector, 2 tensor
     domains: frozenset[str]
@@ -122,9 +124,9 @@ class Parameter:
 @dataclass(frozen=True)
 class FieldDef:
     name: str
-    kind: str                    # dof | nodal | element
+    kind: str                    # dof | output
     vector: bool
-    family: str                  # LAGRANGE | NEDELEC_ONE (dof), L2 (nodal / element)
+    family: str                  # LAGRANGE | NEDELEC_ONE (dof), L2 (output)
     components: tuple[int, ...]  # active components
     domains: frozenset[str]
     nodal_load: str | None = None
@@ -215,39 +217,56 @@ def _element_type(name: str, d: dict[str, Any]) -> ElementTypeDef:
     )
     for key, value in d.get("constants", {}).items():
         t.constants[_key(key)[0]] = value
-    for key, spec in d.get("parameters", {}).items():
-        source, rest = key.split(".", 1)
-        pname, rank = _key(rest)
-        t.parameters[pname] = Parameter(source, pname, rank, _domain_set(spec, all_domains), (spec or {}).get("default"))
+    # parameters: region values (looked up in the material, then the real constants of the region), element loads
+    # (element arrays) and nodal loads (circuit / nodal loads); the old prefixes (mat. rc. me. mn.) still accepted
+    legacy = {"mat": "region", "rc": "region", "me": "element", "mn": "node"}
+    for section, source in (("parameters", "region"), ("element_loads", "element"), ("nodal_loads", "node")):
+        for key, spec in d.get(section, {}).items():
+            src = source
+            if "." in key:
+                prefix, key = key.split(".", 1)
+                src = legacy.get(prefix, source)
+            pname, rank = _key(key)
+            t.parameters[pname] = Parameter(src, pname, rank, _domain_set(spec, all_domains),
+                                            (spec or {}).get("default"))
     for key, spec in d.get("expressions", {}).items():
         ename, rank = _key(key)
         text = spec if isinstance(spec, str) else spec["value"]
         t.expressions[ename] = (text, _domain_set(spec if isinstance(spec, dict) else None, all_domains), rank)
 
     kinds = field_kinds()
-    families = {"dof": "LAGRANGE", "nodal": "L2", "element": "L2"}
-    for kind in ("dof", "nodal", "element"):
-        for fname, spec in d.get(f"{kind}_fields", {}).items():
+    # the DOF fields and the output fields (derived: evaluated as coefficients, written on L2 spaces); the old
+    # "element_fields" / "nodal_fields" (and kernels) are read as output fields, the element definition first
+    sections = (("dof", "dof_fields"), ("output", "output_fields"), ("output", "element_fields"),
+                ("output", "nodal_fields"))
+    for kind, section in sections:
+        for fname, spec in d.get(section, {}).items():
             spec = spec or {}
             if fname not in kinds:
                 raise LibraryError(f"{name}: unknown field '{fname}'")
+            key = fname if kind == "dof" else ("output", fname)
+            if key in t.fields:
+                continue
             vector = kinds[fname] == "vector"
             comps = tuple(COMPONENTS[c] for c in spec.get("active_components", "xyz"[: t.dimension]))
-            family = spec.get("finite_elements", families[kind])
-            t.fields[(kind, fname) if kind != "dof" else fname] = FieldDef(
-                fname, kind, vector, family, comps if vector or "active_components" in spec else (),
-                _domain_set(spec, all_domains), spec.get("nodal_loads"))
+            family = spec.get("finite_elements", "LAGRANGE" if kind == "dof" else "L2")
+            t.fields[key] = FieldDef(fname, kind, vector, family, comps if vector or "active_components" in spec else (),
+                                     _domain_set(spec, all_domains), spec.get("nodal_loads"))
 
     for group, terms in d.get("dof_kernels", {}).items():
         for k in terms:
             coeff, sign = _coefficient(k.get("coeff"))
             t.terms.append(Term(group, _operand(k.get("trial")), _operand(k.get("test")), coeff, sign,
                                 _domain_set(k, all_domains)))
-    for kind in ("nodal", "element"):
-        for group, terms in d.get(f"{kind}_kernels", {}).items():
+    done = set()
+    for section in ("output_kernels", "element_kernels", "nodal_kernels"):
+        for group, terms in d.get(section, {}).items():
+            if group in done:
+                continue
+            done.add(group)
             for k in terms:
                 coeff, sign = _coefficient(k.get("coeff"))
-                t.terms.append(Term(f"{kind}:{group}", _operand(k.get("trial")), _operand(k.get("test")), coeff, sign,
+                t.terms.append(Term(f"output:{group}", _operand(k.get("trial")), _operand(k.get("test")), coeff, sign,
                                     _domain_set(k, all_domains)))
     return t
 

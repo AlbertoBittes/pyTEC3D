@@ -290,6 +290,13 @@ Verification (all orders 1-2, 2-8 ranks):
   - Open: nodal loads on DOF fields (point loads), boundary loads by selection (the "bdr" location: pending, the user
     wants to discuss it); ids "ID" of nodes.
 
+- Element library format (2026-11-19, user): ``parameters`` without source prefixes (a value by region: the
+  material of the region, then its real constants; an error if both give it), loads in their own sections
+  ``element_loads`` (element arrays, set_load) and ``nodal_loads`` (circuit / nodal loads), one ``output_fields`` /
+  ``output_kernels`` instead of ``nodal_*`` / ``element_*`` (the derived fields are coefficients, written on L2;
+  their nodal and element definitions were identical). fem/library.py still reads the old format (identical parse
+  checked). The retired C++ solver and the VTK package of this branch read the old format only; main keeps it.
+
 - Speed study (2026-11-19), the old C++ / libMesh solver vs this one, the simple benchmark cases on 1 rank (whole
   process, imports included; the old solver: tree gauge, periodic DOF collapse, MUMPS direct):
 
