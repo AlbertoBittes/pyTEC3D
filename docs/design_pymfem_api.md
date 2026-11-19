@@ -396,9 +396,24 @@ Verification (all orders 1-2, 2-8 ranks):
       job): old 537 / 201 / 193 s (11 / 4 / 4 Newton), C++ MFEM branch 550 / 196 / 197 s, new (own Newton)
       645 s (13 Newton) - MUMPS 46 s per iteration in all three (97 %); assembly per iteration old ~1.6 s, new
       ~2.5 s (ParallelAssemble 0.8 s of it). Fields vs old: 4e-6 (A), 5e-5 (B) at step 1, 2e-9 at steps 2-3.
-    - Threads / GSLIB: MFEM 4.10 was built without OpenMP and GSLIB, the env's hypre without OpenMP; GSLIB 1.0.9
-      built into .deps/gslib; next: MFEM with OpenMP + GSLIB (separate prefix) and PyMFEM against it, the
-      extension's assembly loop with OpenMP and a precomputed CSR scatter.
+    - Threads / GSLIB (done): MFEM 4.10 with OpenMP + GSLIB in .deps/mfem-4.10-omp, PyMFEM against it; the law
+      terms in one threaded pass of the extension (LawAssembler: Jacobian + residual, shape tables and geometry in
+      the kernel, precomputed CSR positions; 3.9x on 4 threads); GSLIB find_points / probe; AMR (refine, off by
+      default).
+    - Newton iteration counts vs the old solver: libMesh's relative residual is relative to the LARGEST residual
+      seen (kept across the steps): a looser test (step 1 of the iron case stopped at ||R|| / ||R_0|| = 7e-6). With
+      newton_residual_reference = "max" (option of the extension's controller) the new solver takes exactly the old
+      iterations (11 / 4 / 3 small, 11 / 4 / 4 1M) and the fields agree to 1e-13. Default: MFEM's ||R_0|| reference
+      (stricter: one more iteration in step 1). A Brent / golden-section line search (line_search_newton) is
+      available but off: the old solver's never engages (require_residual_reduction False), and on the iron case it
+      costs iterations.
+    - Final comparison (quiet machine, same criterion, same MUMPS, iterations and solutions identical):
+      small, 4 ranks: steps 2 / 3 old 1.48 / 1.13 s, new 1.32 / 0.98 s (1 thread), 0.95 / 0.71 s (4 threads);
+      step 1 new +6 s of numba compilation (fixed: law kernels; a disk cache of the generated laws would remove it).
+      1M, 16 ranks: old 522 / 188 / 188 s (898 s), new 513 / 211 / 175 s (899 s) on 1 thread - MUMPS 95 % of each
+      step, its factorization time varies 41-50 s between runs -, new on 2 threads 300 / 96 / 96 s (491 s, 1.83x:
+      MUMPS's OpenMP threads mostly; the old solver would gain from them too). Assembly per iteration: new 1.0-1.3 s
+      (ParallelAssemble 0.8 s of it: next, a fixed-pattern parallel assembly), old 1.6 s.
 
 
 - Phase 6b (2026-11-18): **vector H1 fields** (AVA3D_nodal back; the space of displacements for elasticity).

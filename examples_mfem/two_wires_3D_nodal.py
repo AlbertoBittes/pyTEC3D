@@ -82,6 +82,7 @@ system = DofSystem(model)
 system.mumps_print_level = int(os.environ.get("MUMPS_PRINT", "0"))
 system.mumps_ordering = os.environ.get("MUMPS_ORDERING", system.mumps_ordering)
 system.law_fused = os.environ.get("LAW_FUSED", "1") != "0"
+system.newton_residual_reference = os.environ.get("NEWTON_REFERENCE", system.newton_residual_reference)
 if os.environ.get("LAW_ORDER"):
     system.law_quadrature_order = int(os.environ["LAW_ORDER"])
 t = tick("DofSystem", t)
@@ -118,7 +119,8 @@ for i in range(STEPS):
     Bg[num] = np.concatenate([p[3] for p in parts]); Jg[num] = np.concatenate([p[4] for p in parts])
     line = (f"step {i + 1} t={times[i]:.4f} dt={dts[i]:.2e} {rep['solver'][:34]:34s} it={rep['iterations']} "
             f"true={rep['true_residual']:.0e} wall {t_step:6.2f} s"
-            + (f" newton {len(rep['newton'])}" if "newton" in rep else ""))
+            + (f" newton {rep.get('newton_iterations', len(rep['newton']))}" if "newton" in rep else "")
+            + (f" (R evals {rep['residual_evaluations']})" if "residual_evaluations" in rep else ""))
     if SOLVER == "mumps" and system.mumps_stats:
         m = system.mumps_stats
         line += (f" [MUMPS N={m['unknowns']} RAP {m['rap']:.2f} s analysis+factorization {m['factorization']:.2f} s"
@@ -139,7 +141,7 @@ for i in range(STEPS):
     prev = getattr(system, "_profile_prev", {})
     phases = {k: v - prev.get(k, 0.0) for k, v in getattr(system, "law_profile", {}).items()}
     system._profile_prev = dict(getattr(system, "law_profile", {}))
-    record.append({"step": i + 1, "wall": t_step, "newton": len(rep.get("newton", [])) or None, "phases": phases})
+    record.append({"step": i + 1, "wall": t_step, "newton": rep.get("newton_iterations", len(rep.get("newton", []))) or None, "phases": phases})
     if os.environ.get("LAW_PROFILE") and phases:
         line += " | " + ", ".join(f"{k} {v:.2f}" for k, v in phases.items())
     print(line, flush=True)

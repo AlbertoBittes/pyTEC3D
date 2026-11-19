@@ -128,6 +128,15 @@ class DofSystem:
         self.newton_solver = "mfem"
         #: MFEM Newton: also converged when the relative step is below this (None: the residual test only)
         self.newton_step_tolerance = 1e-8
+        #: MFEM Newton: also converged when ||u_k - u_k-1|| is below this (None: no absolute step test; the old
+        #: solver used 1e-8 - in the units of the unknowns, so model dependent: off by default)
+        self.newton_absolute_step_tolerance = None
+        #: MFEM Newton: residual evaluations of a line search when the full step does not reduce ||R|| (0: none; on
+        #: the iron case it costs more iterations than it saves: off by default)
+        self.newton_line_search = 0
+        #: MFEM Newton: the reference of the relative residual test, "initial" (||R_0|| of the step, MFEM's) or
+        #: "max" (the largest ||R|| seen, across the steps: the old solver's, libMesh's - a looser test)
+        self.newton_residual_reference = "initial"
         self.newton_jacobian = "tangent"   # "secant": fixed-point (Picard) iterations, the same residual
         self._law_terms: list[tuple] = []
         self._law_inputs: dict[tuple, Any] = {}
@@ -830,6 +839,8 @@ class DofSystem:
             if self.law_threaded and m == "K":
                 # one threaded pass of the extension per iterate: the Jacobian and the residual together
                 A, v = self._threaded_law(fname, attrs, items)
+                if not products:
+                    A = A.get()
                 if products:
                     if k in self._law_products:
                         v.GetDataArray()[:] += self._law_products[k].GetDataArray()
@@ -888,14 +899,13 @@ class DofSystem:
         t1 = time.perf_counter()
         assembler.assemble(tangent, secant, np.ascontiguousarray(u), True, True)
         t2 = time.perf_counter()
-        A = assembler.matrix()
         v = assembler.true_residual()
-        t3 = time.perf_counter()
-        for k, dt in (("law values", t1 - t0), ("threaded element pass", t2 - t1), ("ParallelAssemble", t3 - t2)):
+        for k, dt in (("law values", t1 - t0), ("threaded element pass", t2 - t1)):
             prof[k] = prof.get(k, 0.0) + dt
+        lazy = _LazyMatrix(assembler, prof)   # the true DOF matrix only if a gradient is asked at this iterate
         cache.clear()
-        cache[key] = (A, v)
-        return A, v
+        cache[key] = (lazy, v)
+        return lazy, v
 
     def _fused_law_D(self, items: list) -> np.ndarray:
         """D (points, W, W) of the law terms of a fused group at the current iterate."""
@@ -1293,7 +1303,8 @@ class DofSystem:
         ess, X = self._essential_state()
         hist = self._history(scheme)
         offsets = self.offsets
-        state = {"x": None, "system": None, "norms": [], "solves": 0, "iterations": 0, "refinements": 0}
+        state = {"x": None, "system": None, "norms": [], "gradients": [], "solves": 0, "iterations": 0,
+                 "refinements": 0}
         system_ref = self
 
         def set_iterate(x):
@@ -1367,6 +1378,7 @@ class DofSystem:
                                       else float(np.linalg.norm(r)))
 
             def GetGradient(self, x):
+                state["gradients"].append(state["norms"][-1] if state["norms"] else 0.0)
                 gradient_system(x)
                 return self
 
@@ -1392,7 +1404,9 @@ class DofSystem:
 
         n = int(offsets[len(names)])
         F, Jinv = _NewtonResidual(n), _JacobianSolve(n)
-        newton = mfem.NewtonSolver(comm)
+        # MFEM's NewtonSolver, with the extension's line search (full step when ||R|| decreases, else golden section)
+        newton = _ext().line_search_newton(self.mesh, self.newton_line_search) if self.newton_line_search \
+            else mfem.NewtonSolver(comm)
         newton.iterative_mode = True
         newton.SetSolver(Jinv)
         newton.SetOperator(F)
@@ -1401,9 +1415,16 @@ class DofSystem:
         newton.SetMaxIter(self.max_newton)
         newton.SetPrintLevel(-1)
         controller = None
-        if self.newton_step_tolerance:
-            # converged also when the relative step ||u_k - u_k-1|| / ||u_k|| is small (the extension's controller)
-            controller = _ext().newton_step_controller(self.mesh, self.newton_step_tolerance)
+        max_ref = self.newton_residual_reference == "max"
+        if self.newton_step_tolerance or self.newton_absolute_step_tolerance or max_ref:
+            # converged also when the step ||u_k - u_k-1|| is small, relative to ||u_k|| or absolute, or (option
+            # "max") when ||R|| <= tol * the largest ||R|| seen, kept across the steps (libMesh's relative residual)
+            controller = self.__dict__.get("_newton_controller")
+            if controller is None:
+                controller = _ext().newton_step_controller(self.mesh, self.newton_step_tolerance or 0.0,
+                                                           self.newton_absolute_step_tolerance or 0.0,
+                                                           self.newton_tolerance if max_ref else 0.0)
+                self._newton_controller = controller
             newton.SetController(controller)
         x = mfem.Vector(n)
         x.Assign(X)
@@ -1422,8 +1443,11 @@ class DofSystem:
                 "refinements": state["refinements"], "scalars": {},
                 "true_residual": norms[-1] / norms[0] if norms and norms[0] > 0 else 0.0,
                 "converged": bool(newton.GetConverged()),
-                "newton": [v / norms[0] if norms[0] > 0 else 0.0 for v in norms[1:]],
-                "newton_solver": "MFEM NewtonSolver", "linear_solves": state["solves"]}
+                # the residual after each Newton iteration (relative), one per iteration
+                "newton": [v / norms[0] if norms[0] > 0 else 0.0 for v in (state["gradients"][1:] + [norms[-1]])],
+                "newton_iterations": int(newton.GetNumIterations()),
+                "newton_solver": "MFEM NewtonSolver" + (" + line search" if self.newton_line_search else ""),
+                "residual_evaluations": len(norms), "linear_solves": state["solves"]}
 
     def _newton(self, time: float, scheme: TimeScheme, solver: str) -> dict:
         """Newton iterations of a step with nonlinear laws: each iteration is a linear step with the Jacobian
@@ -2209,6 +2233,7 @@ class DofSystem:
 
     #: the settings a refined system inherits (DofSystem.refine)
     _SETTINGS = ("newton_tolerance", "max_newton", "newton_solver", "newton_step_tolerance", "newton_jacobian",
+                 "newton_absolute_step_tolerance", "newton_line_search", "newton_residual_reference",
                  "tolerance", "max_iterations", "print_level", "max_refinements", "ams_interior_nodes",
                  "ams_projection_frequency", "transform_tolerance", "mumps_reduced", "mumps_ordering", "mumps_reuse",
                  "mumps_print_level", "law_quadrature", "law_quadrature_order", "law_fused", "law_threaded",
@@ -2455,6 +2480,20 @@ class _IndicatorCoefficient(mfem.PyCoefficient):
 
     def EvalValue(self, x):
         return 1.0 if bool(np.asarray(self.predicate(np.asarray(x, dtype=float)[None, : self.dim])).reshape(-1)[0]) else 0.0
+
+
+class _LazyMatrix:
+    """The true DOF matrix of a LawAssembler pass, assembled (ParallelAssemble) on first request."""
+
+    def __init__(self, assembler: Any, prof: dict):
+        self.assembler, self.prof, self.A = assembler, prof, None
+
+    def get(self) -> Any:
+        if self.A is None:
+            t = time.perf_counter()
+            self.A = self.assembler.matrix()
+            self.prof["ParallelAssemble"] = self.prof.get("ParallelAssemble", 0.0) + time.perf_counter() - t
+        return self.A
 
 
 class _TransformedPreconditioner(mfem.PyIterativeSolver):

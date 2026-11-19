@@ -24,12 +24,15 @@
 //    QuadratureFunction @p qf (vdim W * W), on the rule of its QuadratureSpace: all the components in one pass.
 //  - vector_h1_tensor_lf_integrator(qf, vdim): the linear form of q . w(v) on the same vector H1 space, q (W values per
 //    point) from @p qf: the residual S u = int w(v)^T D w(u) of a tensor term without its matrix (q = D w(u)).
-//  - newton_step_controller(pmesh, rel_tol): an IterativeSolverController for MFEM's NewtonSolver declaring
-//    convergence when the relative step ||x_k - x_{k-1}|| / ||x_k|| (global norms) is below @p rel_tol.
+//  - newton_step_controller(pmesh, rel_tol, abs_tol=0): an IterativeSolverController for MFEM's NewtonSolver
+//    declaring convergence when the step ||x_k - x_{k-1}|| (global norm) is below @p abs_tol or, relative to
+//    ||x_k||, below @p rel_tol.
 //  - LawAssembler(fes, qspace, elements, terms): the law terms of a vector H1 field in ONE threaded element pass
 //    (OpenMP): the Jacobian matrix (D_T = sum P_v^T C_T P_t) and the residual vector (D_S w(u)) together, shape
 //    tables precomputed per geometry (MFEM's elements are not thread safe in CalcShape), the element matrices added
 //    at precomputed CSR positions (atomics, no row search), the true DOF matrix by ParBilinearForm::ParallelAssemble.
+//  - line_search_newton(pmesh, max_evaluations): MFEM's NewtonSolver with a line search (ComputeScalingFactor):
+//    the full step when it reduces ||R||, else a golden-section search of min ||R(x - s c)|| on (0, 1].
 //  - quadrature_weights(qspace): the physical weights (ip.weight * det J) of all the points of a QuadratureSpace,
 //    element by element (QuadratureSpace::GetWeights crashes in GeometricFactors on L2 mesh nodes, periodic meshes).
 #include <Python.h>
@@ -428,8 +431,17 @@ static py::object vector_h1_tensor_lf_integrator(py::handle qf, int vdim)
 class StepController : public mfem::IterativeSolverController
 {
 public:
-    StepController(MPI_Comm comm, double rel_tol) : comm(comm), tol(rel_tol) {}
+    StepController(MPI_Comm comm, double rel_tol, double abs_tol, double res_tol)
+        : comm(comm), tol(rel_tol), atol(abs_tol), rtol_max(res_tol) {}
     void Reset() override { converged = false; prev.SetSize(0); last_step = -1.0; }
+    // libMesh's relative residual: ||R|| / (the largest ||R|| seen, kept across the steps)
+    void MonitorResidual(int it, mfem::real_t norm, const mfem::Vector &, bool final) override
+    {
+        if (rtol_max <= 0.0 || final) return;
+        max_norm = std::max(max_norm, (double)norm);
+        if (it > 0 && norm <= rtol_max * max_norm) converged = true;
+    }
+    double max_norm = 0.0;
     bool RequiresUpdatedSolution() const override { return true; }
     void MonitorSolution(int it, mfem::real_t, const mfem::Vector &x, bool final) override
     {
@@ -446,7 +458,7 @@ public:
             }
             MPI_Allreduce(local, global, 2, MPI_DOUBLE, MPI_SUM, comm);
             last_step = global[1] > 0.0 ? std::sqrt(global[0] / global[1]) : 0.0;
-            if (last_step <= tol)
+            if (last_step <= tol || (atol > 0.0 && std::sqrt(global[0]) <= atol))
                 converged = true;
         }
         prev = x;
@@ -455,14 +467,15 @@ public:
 
 private:
     MPI_Comm comm;
-    double tol;
+    double tol, atol, rtol_max;
     mfem::Vector prev;
 };
 
-static py::object newton_step_controller(py::handle pmesh, double rel_tol)
+static py::object newton_step_controller(py::handle pmesh, double rel_tol, double abs_tol, double max_rel_tol)
 {
     auto *m = borrow<mfem::ParMesh>(pmesh, "mfem::ParMesh *");
-    return to_pymfem(static_cast<mfem::IterativeSolverController *>(new StepController(m->GetComm(), rel_tol)),
+    return to_pymfem(static_cast<mfem::IterativeSolverController *>(
+                         new StepController(m->GetComm(), rel_tol, abs_tol, max_rel_tol)),
                      "mfem::IterativeSolverController *", true);
 }
 
@@ -816,6 +829,55 @@ private:
     int vdim = 1, dim = 3, W = 4;
 };
 
+class LineSearchNewton : public mfem::NewtonSolver
+{
+public:
+    LineSearchNewton(MPI_Comm comm, int max_evaluations) : mfem::NewtonSolver(comm), max_eval(max_evaluations) {}
+    int line_searches = 0, evaluations = 0;
+
+protected:
+    mfem::real_t ComputeScalingFactor(const mfem::Vector &x, const mfem::Vector &b) const override
+    {
+        const double n0 = Norm(r);
+        mfem::Vector xs(x.Size()), rs(x.Size());
+        auto phi = [&](double sc)
+        {
+            add(x, -sc, c, xs);
+            oper->Mult(xs, rs);
+            if (b.Size() == rs.Size()) rs -= b;
+            const_cast<LineSearchNewton *>(this)->evaluations++;
+            return (double)Norm(rs);
+        };
+        const double n1 = phi(1.0);
+        if (n1 < n0 || max_eval <= 0)
+            return 1.0;
+        const_cast<LineSearchNewton *>(this)->line_searches++;
+        // golden section on (0, 1]: the bracket [a, b1] with the inner points p, q
+        const double g = 0.5 * (std::sqrt(5.0) - 1.0);
+        double a = 0.0, b1 = 1.0, p = b1 - g * (b1 - a), q = a + g * (b1 - a);
+        double fp = phi(p), fq = phi(q);
+        double best = n1 < fp && n1 < fq ? 1.0 : (fp < fq ? p : q), fbest = std::min(n1, std::min(fp, fq));
+        for (int k = 2; k < max_eval; k++)
+        {
+            if (fp < fq) { b1 = q; q = p; fq = fp; p = b1 - g * (b1 - a); fp = phi(p); }
+            else { a = p; p = q; fp = fq; q = a + g * (b1 - a); fq = phi(q); }
+            if (fp < fbest) { fbest = fp; best = p; }
+            if (fq < fbest) { fbest = fq; best = q; }
+        }
+        return best;
+    }
+
+private:
+    int max_eval;
+};
+
+static py::object line_search_newton(py::handle pmesh, int max_evaluations)
+{
+    auto *m = borrow<mfem::ParMesh>(pmesh, "mfem::ParMesh *");
+    return to_pymfem(static_cast<mfem::NewtonSolver *>(new LineSearchNewton(m->GetComm(), max_evaluations)),
+                     "mfem::NewtonSolver *", true);
+}
+
 static py::array_t<double> quadrature_weights(py::handle qspace)
 {
     auto *qs = borrow<mfem::QuadratureSpace>(qspace, "mfem::QuadratureSpace *");
@@ -854,6 +916,7 @@ PYBIND11_MODULE(_mfem_ext, m)
     m.def("set_attributes", &set_attributes, py::arg("mesh"), py::arg("attributes"));
     m.def("set_bdr_attributes", &set_bdr_attributes, py::arg("mesh"), py::arg("attributes"));
     m.def("quadrature_weights", &quadrature_weights, py::arg("qspace"));
+    m.def("line_search_newton", &line_search_newton, py::arg("pmesh"), py::arg("max_evaluations") = 10);
     py::class_<LawAssembler>(m, "LawAssembler")
         .def(py::init([](py::handle fes, py::handle qs, py::array_t<int, py::array::c_style | py::array::forcecast> elements,
                          py::list terms)
@@ -899,7 +962,8 @@ PYBIND11_MODULE(_mfem_ext, m)
              py::arg("with_residual") = true)
         .def("matrix", [](LawAssembler &a) { return to_pymfem(a.matrix(), "mfem::HypreParMatrix *", true); })
         .def("true_residual", [](LawAssembler &a) { return to_pymfem(a.true_residual(), "mfem::Vector *", true); });
-    m.def("newton_step_controller", &newton_step_controller, py::arg("pmesh"), py::arg("rel_tol"));
+    m.def("newton_step_controller", &newton_step_controller, py::arg("pmesh"), py::arg("rel_tol"),
+          py::arg("abs_tol") = 0.0, py::arg("max_rel_tol") = 0.0);
     m.def("matrix_qf_coefficient", &matrix_qf_coefficient, py::arg("qf"), py::arg("height"), py::arg("width"));
     m.def("vector_h1_tensor_integrator", &vector_h1_tensor_integrator, py::arg("qf"), py::arg("vdim"),
           py::arg("vdim_trial") = -1);
