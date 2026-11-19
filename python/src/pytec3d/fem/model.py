@@ -349,7 +349,7 @@ class Model:
 
     @classmethod
     def read(cls, mesh_path: str | os.PathLike, data: str | os.PathLike | Mapping[str, Any] | None = None,
-             comm: Any = None) -> "Model":
+             comm: Any = None, nonconforming: bool = False) -> "Model":
         """The model of an MFEM mesh file (serial: attributes with the id attribute sets, curved geometry, periodic
         identification) and its model data JSON (default: the mesh path with .json), distributed over @p comm. The
         arrays, boundary conditions and circuit drives listed in the JSON (``"arrays"``, ``"constraints"``,
@@ -367,6 +367,8 @@ class Model:
         circuit = data.pop("circuit", [])
         constraints = data.pop("constraints", {})
         serial = mfem.Mesh(str(mesh_path))
+        if nonconforming:   # adaptive refinement (Model.refine) of hexahedra / quads needs a non-conforming mesh
+            serial.EnsureNCMesh(True)
         ids_serial = ids_from_attribute_sets(serial)
         pmesh, glob = convert.distribute(serial, comm)
         model = cls(pmesh, {k: v[glob] for k, v in ids_serial.items()}, data, element_numbers=glob)
@@ -455,6 +457,80 @@ class Model:
             cs = coordinate_system_from_dict(systems[str(int(cs_id))])
             rotations[rows] = cs.local_to_global_matrices(centres[rows])
         return rotations
+
+    # ---- adaptive refinement ---------------------------------------------------------------------------------------
+
+    def refine(self, elements: np.ndarray | None = None, nonconforming: bool = True,
+               gridfunctions: tuple = ()) -> None:
+        """Refines the local @p elements (indices; None: all) of the mesh (ParMesh::GeneralRefinement, non-conforming
+        by default) and carries the model onto the refined mesh by MFEM's own transfer operators: every space is
+        updated, every grid function too (the arrays, the boundary conditions - values, and the fixed mask as a 0 / 1
+        grid function, re-thresholded -, the element numbers and rotations as L2_0 grid functions: the children
+        inherit their parent's), and @p gridfunctions (e.g. a system's state). Element attributes (the regions) are
+        inherited by MFEM. The selection is cleared; a DofSystem must be rebuilt (DofSystem.refine). Collective."""
+        topo = self.topology
+        carried = []
+        # the element numbers and rotations, and the constraint masks, as grid functions (transferred by Update)
+        l2 = topo.space("l2", 0)
+        num = None
+        if self.element_numbers is not None:
+            num = topo.gridfunction(l2)
+            num.GetDataArray()[:] = self.element_numbers
+            carried.append(num)
+        rot = None
+        if self.element_rotations is not None and not self._auto_rotations:
+            rot = topo.gridfunction(topo.space("l2", 0, 9))
+            rot.GetDataArray()[:] = np.asarray(self.element_rotations, float).reshape(-1)
+            carried.append(rot)
+        masks = {}
+        for name, bc in self.constraints.items():
+            m = mfem.ParGridFunction(bc.fes)
+            m.GetDataArray()[:] = bc.fixed != 0
+            masks[name] = m
+        if nonconforming and not self.mesh.Nonconforming():
+            nonconforming = False   # a conforming ParMesh cannot become non-conforming (Model.read(nonconforming=True))
+        marked = mfem.intArray()
+        if elements is None:
+            self.mesh.UniformRefinement()
+        else:
+            from ._mfem import int_array
+            marked = int_array(np.asarray(elements, dtype=np.int32))
+            self.mesh.GeneralRefinement(marked, 1 if nonconforming else 0, 0)
+        # every space first, then every grid function (each Update uses its space's update operator)
+        spaces = [fes for fes in topo._spaces.values()]
+        for fec, fes, sfes in self._spaces.values():
+            spaces += [fes] if fes is sfes else [fes, sfes]
+        seen = set()
+        for fes in spaces:
+            if id(fes) not in seen:
+                seen.add(id(fes))
+                fes.Update()   # with its transfer operator (the grid functions below)
+        gfs = list(self.arrays.values()) + carried + list(masks.values()) + list(gridfunctions)
+        for bc in self.constraints.values():
+            gfs.append(bc.gf)
+        for gf in gfs:
+            gf.Update()
+        for name, bc in self.constraints.items():
+            n = bc.fes.GetVSize()
+            bc.marker = mfem.intArray(n)
+            bc.marker.Assign(0)
+            if n:
+                bc.fixed[:] = (masks[name].GetDataArray() > 0.5).astype(np.int32)
+        # the topology (tables, caches) of the new mesh; its spaces are the updated ones
+        new = entities.Topology(self.mesh)
+        new._spaces = topo._spaces
+        new._keep = topo._keep
+        self.topology = new
+        self._attributes = None
+        for key, shape in self._shapes.items():   # the rows follow the refined mesh
+            self._shapes[key] = (self._count(key[0]), *shape[1:])
+        if num is not None:
+            self.element_numbers = np.rint(num.GetDataArray()).astype(np.int64)
+        if rot is not None:
+            self.element_rotations = rot.GetDataArray().reshape(-1, 3, 3).copy()
+        elif self._auto_rotations:
+            self.element_rotations = self._rotations()
+        self.selection = {}
 
     def marker(self, regions: list[Region] | set[int]) -> Any:
         """An attribute marker (mfem.intArray) of the given regions (or attribute numbers)."""

@@ -2205,6 +2205,78 @@ class DofSystem:
         t = topo.ldof_to_ltdof(f.sfes)[np.nonzero(d <= 1e-9 * scale)[0]]
         return np.unique(t[t >= 0]).astype(np.int32)
 
+    # ---- adaptive refinement -------------------------------------------------------------------------------------
+
+    #: the settings a refined system inherits (DofSystem.refine)
+    _SETTINGS = ("newton_tolerance", "max_newton", "newton_solver", "newton_step_tolerance", "newton_jacobian",
+                 "tolerance", "max_iterations", "print_level", "max_refinements", "ams_interior_nodes",
+                 "ams_projection_frequency", "transform_tolerance", "mumps_reduced", "mumps_ordering", "mumps_reuse",
+                 "mumps_print_level", "law_quadrature", "law_quadrature_order", "law_fused", "law_threaded",
+                 "fused_assembly")
+
+    def error_indicators(self, field: str | None = None) -> np.ndarray:
+        """Per local element, a recovery error indicator of the derived field of @p field (default: the first
+        field): B = curl A of an edge / vector H1 field, grad u of a scalar one - the field averaged at the nodes of
+        a continuous space (ProjectDiscCoefficient, arithmetic mean) against the discontinuous one, per element in L2
+        (GridFunction::ComputeElementL2Errors). Collective."""
+        name = field or self.names[0]
+        f = self.fields[name]
+        gf = self.solution[name]
+        if f.nedelec or f.kind == "vh1":
+            c = mfem.CurlGridFunctionCoefficient(gf)
+        else:
+            c = mfem.GradientGridFunctionCoefficient(gf)
+        vdim = c.GetVDim()
+        fec = mfem.H1_FECollection(max(f.order, 1), self.dim)
+        fes = mfem.ParFiniteElementSpace(self.mesh, fec, vdim)
+        avg = mfem.ParGridFunction(fes)
+        avg.ProjectDiscCoefficient(c, mfem.GridFunction.ARITHMETIC)
+        err = mfem.Vector(self.mesh.GetNE())
+        avg.ComputeElementL2Errors(c, err)
+        self.keep.extend([fec, fes])
+        return np.array(err.GetDataArray())
+
+    def refine(self, elements: np.ndarray | None = None, fraction: float | None = None, field: str | None = None,
+               nonconforming: bool = True) -> "DofSystem":
+        """Adaptive refinement: refines the @p elements (local indices), or those whose error indicator
+        (error_indicators) exceeds @p fraction of its largest value, carries the model and the state (u, v, a of
+        every field: MFEM's transfer operators; circuit scalars, time) onto the refined mesh and returns a NEW
+        DofSystem there with the same settings and conditions (essential and boundary conditions by attribute; the
+        model's constraints are carried by the model). Off unless called. Collective."""
+        if elements is None and fraction is not None:
+            eta = self.error_indicators(field)
+            from ._mfem import MPI
+            comm = self.model.comm if hasattr(self.model.comm, "allreduce") else MPI.COMM_WORLD
+            top = comm.allreduce(float(eta.max()) if eta.size else 0.0, op=MPI.MAX)
+            elements = np.nonzero(eta > fraction * top)[0]
+        state = {}
+        for n, f in self.fields.items():
+            for which, store in (("u", self.u), ("v", self.v), ("a", self.a)):
+                gf = mfem.ParGridFunction(f.fes)
+                gf.SetFromTrueDofs(store[n])
+                state[(which, n)] = gf
+        self.model.refine(elements, nonconforming, tuple(state.values()))
+        new = DofSystem(self.model)
+        for name in self._SETTINGS:
+            if hasattr(self, name):
+                setattr(new, name, getattr(self, name))
+        if self.rotation_axis is not None:
+            new.set_rotation_axis(*self.rotation_axis)
+        for name, conds in self.essential.items():
+            new.essential[name] = list(conds)
+        new.boundary_loads = list(self.boundary_loads)
+        new.time = self.time
+        for (which, n), gf in state.items():
+            store = {"u": new.u, "v": new.v, "a": new.a}[which]
+            t = gf.GetTrueDofs()
+            store[n].GetDataArray()[:] = t.GetDataArray()
+            new.solution[n].SetFromTrueDofs(new.u[n]) if which == "u" else None
+        for old_sc, new_sc in zip(self.scalars, new.scalars):
+            new_sc.value, new_sc.fixed = old_sc.value, old_sc.fixed
+        for n in new.fields:
+            new.field_coefficients.set_velocity(n, new.v[n].GetDataArray())
+        return new
+
     def _rotation_interpolations(self, f: FieldSpace) -> tuple:
         """The interpolations of (phi e_r, phi e_theta, phi e_axis), phi in the H1 space of the order of @p f, into the
         edge space of @p f (zero on the axis, where e_r and e_theta are undefined)."""

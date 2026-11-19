@@ -12,7 +12,7 @@ They work on serial and parallel meshes (each rank its own entities; attributes 
 
 from __future__ import annotations
 
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
@@ -124,6 +124,50 @@ def cylindrical(axis: str = "y", origin=(0.0, 0.0, 0.0), r: tuple | None = None,
     return pred
 
 
+def _gslib():
+    """PyMFEM's gslib module when MFEM was built with GSLIB, else None."""
+    try:
+        import mfem._par.gslib as gslib
+        return gslib if hasattr(gslib, "FindPointsGSLIB") else None
+    except ImportError:
+        return None
+
+
+def _gslib_locator(mesh) -> Any:
+    """A FindPointsGSLIB set up on @p mesh (cached on the mesh object)."""
+    fp = getattr(mesh, "_pytec3d_gslib", None)
+    if fp is None:
+        gslib = _gslib()
+        fp = gslib.FindPointsGSLIB(mesh.GetComm()) if hasattr(mesh, "GetComm") else gslib.FindPointsGSLIB()
+        if mesh.GetNodes() is None:   # GSLIB works on the mesh nodes (order 1 for a straight mesh: no change)
+            mesh.EnsureNodes()
+        fp.Setup(mesh)
+        mesh._pytec3d_gslib = fp
+    return fp
+
+
+def probe(gf, points: np.ndarray) -> np.ndarray:
+    """Values of a (Par)GridFunction at physical @p points (n, sdim) by GSLIB (FindPointsGSLIB::Interpolate: robust,
+    parallel - any rank may give any points); NaN where a point is in no element. (n,) or (n, vdim). Collective."""
+    gslib = _gslib()
+    if gslib is None:
+        raise RuntimeError("probe needs MFEM / PyMFEM built with GSLIB")
+    mesh = gf.ParFESpace().GetParMesh() if hasattr(gf, "ParFESpace") else gf.FESpace().GetMesh()
+    fp = _gslib_locator(mesh)
+    pts = np.ascontiguousarray(points, dtype=float)
+    n, sdim = pts.shape
+    xyz = mfem.Vector(np.ascontiguousarray(pts.T.reshape(-1)))     # byNODES: all x, then all y, ...
+    vdim = gf.FESpace().GetVDim()
+    out = mfem.Vector(n * vdim)
+    fp.Interpolate(xyz, gf, out, mfem.Ordering.byNODES)
+    vals = np.array(out.GetDataArray())
+    vals = vals.reshape(-1, n).T if vdim > 1 else vals
+    codes = np.array(fp.GetCode().GetDataArray(), dtype=np.int64) if n else np.zeros(0, np.int64)
+    vals = vals.astype(float)
+    vals[codes == 2] = np.nan
+    return vals
+
+
 def find_points(mesh, points: np.ndarray, tolerance: float = 1e-6) -> tuple[list[int], list]:
     """The local element and reference point of each of @p points (n, sdim): element -1 where another rank (or no
     rank) has it; each point is given to one rank. Collective on a ParMesh.
@@ -133,6 +177,25 @@ def find_points(mesh, points: np.ndarray, tolerance: float = 1e-6) -> tuple[list
     searched in the elements around their 8 nearest vertices, accepting points up to
     @p tolerance outside an element in reference coordinates (rounded coordinates of points on the boundary)."""
     pts = np.ascontiguousarray(points, dtype=float)
+    if _gslib() is not None and len(pts) and hasattr(mesh, "GetComm"):
+        # GSLIB: every point is found (or reported missing) by its owning rank, in reference coordinates
+        fp = _gslib_locator(mesh)
+        n, sdim = pts.shape
+        fp.FindPoints(mfem.Vector(np.ascontiguousarray(pts.T.reshape(-1))), mfem.Ordering.byNODES)
+        code = np.array(fp.GetCode().GetDataArray(), dtype=np.int64)   # unsigned in GSLIB
+        proc = np.array(fp.GetProc().GetDataArray(), dtype=np.int64)
+        elem = np.array(fp.GetElem().GetDataArray(), dtype=np.int64)
+        ref = np.array(fp.GetReferencePosition().GetDataArray()).reshape(n, -1)   # byVDIM: per point
+        rank = mesh.GetMyRank()
+        mine = (code < 2) & (proc == rank)
+        elems = np.where(mine, elem, -1).astype(int).tolist()
+        ips = []
+        for i in range(n):   # IntegrationPoint objects for the API (one per point)
+            ip = mfem.IntegrationPoint()
+            r = ref[i]
+            ip.Set(float(r[0]), float(r[1]) if r.size > 1 else 0.0, float(r[2]) if r.size > 2 else 0.0, 1.0)
+            ips.append(ip)
+        return elems, ips
     _, elems, found_ips = mesh.FindPoints(pts, warn=False)
     elems, ips = [int(e) for e in elems], [_copy(ip) for ip in found_ips]   # copies: the array is freed with it
     lost = np.array([e < 0 for e in elems], dtype=np.int32)
