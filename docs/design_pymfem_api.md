@@ -240,6 +240,126 @@ Verification (all orders 1-2, 2-8 ranks):
    setup and solve) plus numba. To check: the OpenMP speed-up of hypre AMS; the wheel build (cibuildwheel,
    scikit-build-core) with bundled MPICH.
 
+- Phase 6c (2026-11-18): **the model and the selection commands** (user decisions: the old usability - select +
+  set values on selections - kept; the model is the mesh with its arrays + the model data JSON; ids are integers;
+  everything in MFEM objects, no duplicate copies).
+  - Model (`fem/model.py`): ids = the integer element attribute (one per id combination, the region) + named
+    attribute sets `"TYPE:106"`, `"MATERIAL:2"`, ... (saved in the mesh file, v1.3); `ids` / `attributes` read them
+    back. Arrays = grid functions with zero-copy NumPy views: `"elem"` (L2_0, element loads such as Js, created zero
+    for the `me.` parameters), `"node"` (scalar H1 of the mesh order). The model owns the field spaces (the DofSystem
+    uses them). Boundary conditions = `model.constraints["A"]` (`Constraint`, apart from the arrays: no `"_A"`
+    name, no clash with a field or an array): the values (a grid function of the field's space) and the fixed mask
+    (MFEM's local DOF marker, an `intArray`, zero-copy int view). The DofSystem fixes them by MFEM's essential path:
+    `Synchronize` (bitwise OR over the copies of shared DOFs), restriction `BooleanMult`, `MarkerToList` (as
+    `GetEssentialTrueDofs`); the true values = the mean over the ranks that fixed a shared DOF (`ParallelAssemble` of
+    values and mask). Saved as `<stem>.bc.<field>.values.gf` / `.fixed.gf` (0 / 1), listed in the JSON
+    (`"constraints"`). Circuit drives `model.circuit[(field, CONSTANT)] = {fixed, load}`.
+    Element rotations from COORDINATE_SYSTEM and the coordinate systems of the model data (recomputed on
+    set_attribute).
+  - Model files: the input is always an MFEM mesh (serial) + the model data JSON (`Model.read`; arrays as serial
+    `.gf` files, the boundary conditions and the circuit drives listed in the JSON); `model.write` (GetSerialMesh / GetSerialGridFunction:
+    `ParMesh.SaveAsOne` duplicates the vertices of the partition interfaces, a non-conforming mesh; it also drops the
+    attribute sets). `convert.to_mfem` converts VTU / Gmsh (+ a periodic identification) to the model files. Outputs
+    (`output.py`): ParaView, VisIt (the model data in its JSON root, key "pytec3d"; MFEM's reader skips unknown
+    keys), MFEM (GLVis). Round trip: written on 2 ranks, read on 1 / 3: the same solution (1.8e-15 / 4e-14).
+  - Selections (`fem/selection.py`, the old commands on the model): masks on nodes (all the geometric nodes),
+    edges, faces, elements; `select`, `select_pos` (cylindrical systems), `select_where`, `select_all`,
+    `unselect_all`, `inv`, `nsle`, `esln`, `nsel_ext`, `select_ext` (edges / faces / nodes on the outside of the
+    selected elements), `select_from` (between locations), `select_one` (lowest global number, a vertex first);
+    `set_attribute`, `set_boundary_condition` (on the entities holding the DOFs: edges / faces for edge fields, nodes
+    for nodal ones; an entity is covered when selected or when all its sub-entities of the location are; circuit
+    scalars VOLT / EMF / V fixed or freed per conductor), `set_load` (element loads; CURR / AMPS per conductor),
+    or any other array of the model), `get_values` (views); no `set_value_on_selection` (2026-11-19, user: the three
+    setters only),
+    `get_selection_values` (arrays, ids, and with a DofSystem solution and derived fields at the nodes or element
+    means, circuit scalars). Shared entities consistent across the ranks through H1 spaces (sums over copies, no
+    orientation signs); internal layer `fem/entities.py`. The DofSystem reads the constraint grid functions and the
+    circuit drives at every step; the H1 DOFs on fixed entities enter the kernel analysis of the edge fields.
+  - Examples rewritten in the style of the old macros (`examples_mfem/simple_2D.py`, `coil_3D_avoltemf_edge.py`,
+    `coil_3D_avoltemf.py`; benchmark helpers `_bench.py`): the same errors as before on 1, 2 and 4 ranks.
+  - Pitfalls: on a periodic mesh a node shared by the cuts has the coordinates of one copy (match both images);
+    `V` is a circuit scalar only in 2D circuit-coupled conductors (a nodal field in 3D A-V); a node selection may hold
+    no DOF of a lower-order field (mid-edge nodes): an error; edge / face centres from their own transformations (the
+    mean of the nodes of a curved edge is off the surface); PyMFEM `GeneratePartitioning` returns a raw pointer of
+    another SWIG runtime (unusable): the owners of the serial elements are rebuilt from the local element numbers.
+  - Vectorised (2026-11-18): no Python loop over entities - MFEM tables as CSR arrays (ctypes on GetI / GetJ),
+    closures and all / any by `np.bincount`, coordinates and centres by MFEM projections, local true DOFs from the
+    restriction matrix; the converter 15-20x faster. Components (`cm`, `cmsel`) as int arrays of the model.
+  - Open: nodal loads on DOF fields (point loads), boundary loads by selection (the "bdr" location: pending, the user
+    wants to discuss it); ids "ID" of nodes.
+
+- Speed study (2026-11-19), the old C++ / libMesh solver vs this one, the simple benchmark cases on 1 rank (whole
+  process, imports included; the old solver: tree gauge, periodic DOF collapse, MUMPS direct):
+
+  | case | old C++ (whole run) | new: model + solve, before -> after | new whole run after | DOFs old / new |
+  |---|---|---|---|---|
+  | coil_3D_avoltemf_edge (4000 hex, Q2 geometry, ND1) | 2.5 s | 18.0 s -> 5.1 s | 9.7 s | 8152 / 16381 (no gauge) |
+  | coil_3D_avoltemf (nodal, vector H1 cylindrical) | 3.6 s | 42.0 s -> 15.9 s | 18.4 s | 11280 / 16564 |
+  | coil_2D_avoltemf (800 quad8) | 2.6 s | 0.16 s | 2.5 s | 2283 / 3321 |
+
+  (the whole runs include ~2.3 s of imports - PyMFEM, numba - and the benchmark helpers: VTU / reference reading,
+  field matching.)
+
+  Where the time was (and the fixes):
+  - element means of derived fields (outputs): an order-8 rule (125 points per hex), one integral per component +
+    the volume, coefficients rebuilt per call (and kept: a leak): 11.8 s of 18 -> **QuadratureSpace** of order
+    p + 2 m (exact for the operands times piecewise constants), the coefficient evaluated by MFEM at all the points
+    (`Coefficient::Project`), summed with numpy (`np.add.reduceat` with the physical weights); coefficients and
+    operands cached per field: 0.9 s. `QuadratureSpace::GetWeights` segfaults in GeometricFactors on the L2 nodes of
+    periodic meshes: the weights from the extension (`quadrature_weights`, one element loop in C++).
+  - numba: `mfem.jit` compiles at every call (~0.6 s), 63 calls in the nodal case (31 s): **`fem/jit.py`** keeps the
+    compiled callback per (function or key, kind, shape, dependency layout) and makes the next coefficients with
+    PyMFEM's own constructors (11 compiles left: ~7 s fixed, independent of the mesh). Laws keyed by their generated
+    text and constants. The frame coefficient of the AMS interpolations (rotational periodicity) was a Python
+    callback (142 000 calls, 2.2 s): one numba matrix Q(x) times constant columns.
+  - `intArray` <-> Python lists (`ToList`, `intArray(list)`: 74 ms per 2e5 entries, also inside the PCG): zero-copy
+    views (`_np`, `_ia`); the unit masses assembled once per field.
+  - MFEM's assembly is fast: 0.10 s for all the operators of the edge case (the old solver 1.09 s); element fields
+    are MFEM per-point evaluations (~1 us per point), the old solver's element fields 0.014 s per step.
+  - Remaining (edge case, 3.7 s in the steps): the iterative solve structure - AMS + CG per field solve, the
+    circuit bordering (one solve per scalar column), the kernel compatibility projections (44 H1 CG solves,
+    0.95 s), the AMS regularizations per new constraint set; MUMPS on the regularized monolithic system: 0.7 s per
+    factorization (16381 DOFs without gauge vs 8152 with the old tree gauge: 0.1 s). On large 3D models the
+    iterative path is the one that scales; on small ones a direct solve or fewer projections would win.
+  - Large case (`examples_mfem/two_wires_3D_nodal.py`: the two-wires case of suites/krylov_mor, AVA3D_nodal_timint,
+    HEX8, dt -10 % per step: the old solver refactorizes MUMPS Cholesky every step), 16 ranks, 10 steps, vs the old
+    solver's stored fields (workspace/krylov_mor/runs/scaling/<size>/np16/fom_variable):
+
+    | mesh | elements | DOFs new (old unconstrained) | old: step 1 / later steps / 10 steps | new: step 1 / later / 10 steps | fields vs old |
+    |---|---:|---:|---|---|---|
+    | 1M | 348 480 | 1 454 436 (1 013 646) | 52.7 / 44.0 / 449 s | 11.2 / 6.4-8.0 / 75.8 s (5.9x) | A, B, Jt <= 2.2e-12 |
+    | 2M | 774 400 | 3 200 084 (2 271 150) | 204 / 184 / 1864 s | 29.5 / 13.9-17.9 / 174 s (10.7x) | <= 1.7e-12 |
+
+    CG + BoomerAMG (35-53 iterations, growing as dt shrinks), conversion of the VTU 3.0 / 6.7 s once, read and
+    distribution 1.4 / 3.0 s, element means and nodal fields 0.26 / 0.56 s per step. Fixed for this case:
+    `Model._add_element_loads` made the 3D `me.Js` (declared rank 0) a scalar array: in 3D a load of a vector test
+    operand has 3 components (as the old arrays).
+  - The same case with the same direct solver (solver="mumps", 1M, 16 ranks): MUMPS 5.8.2 and OpenBLAS are the same
+    libraries of the env for both. The eliminated MFEM matrix keeps the constrained rows (identity rows of
+    EliminateRowsCols: Dirichlet A and the inactive V outside the passive bar, 1 454 436 rows); the new
+    `ReducedMUMPS` (extension) factorizes P^T A P on the free DOFs only - N = 1 013 646, the old solver's exact size -
+    with MUMPS LDL^T (SYM 2), MUMPS's default (automatic) ordering - METIS here, as for the old solver - the symbolic
+    analysis kept while the free set is unchanged (the old solver's numeric refactorizations). Fields vs the old solver 5.7e-14 (machine precision: the identical discrete problem).
+
+    | | old (libMesh + PETSc) | new (MFEM + ReducedMUMPS) |
+    |---|---|---|
+    | graph edges / factor entries / flops | 78.9 M / 2.282e9 / 2.02e13 | 75.0 M / 2.247e9 / 1.99e13 |
+    | analysis (METIS) | 6.5 s (5.8) | 20.4 s (19.5; also with 1 OpenMP thread) |
+    | factorization per step | 42.7 s | 42.1 s (38.5 s with OMP_NUM_THREADS=1) |
+    | step 1 / later steps / 10 steps | 52.7 / 44.0 / 449 s | 69.0 / 43.2 / 458 s |
+    | MUMPS memory used (total) | 35.5 GB (ICNTL(14) 30) | 40.6 GB (ICNTL(14) 20) |
+
+    No speed-up on the identical problem: 97 % of a step is the MUMPS factorization; the rest (assembly, right-hand
+    side, solve, fields) is ~1 s per step in both. METIS is 3x slower on the new ordering (probably the byNODES
+    numbering of vector H1 - all A_x, then A_y, A_z, V - against libMesh's node-interleaved one; a one-time cost).
+    Checked, not the cause: OpenMP threads (19.4 s with 1 thread), the numbering (the free DOFs node-interleaved:
+    17.4 s), forcing METIS vs MUMPS's automatic choice (17.6 s), machine load (the old solver rerun on the same cores
+    just before: 5.9 s), METIS vertex compression (no two DOFs share a sparsity pattern in either matrix). Open: the
+    graphs differ (old 78.9 M edges, new 75.0 M); ~12 s once per analysis (constant free set: once per run).
+    The 6-11x of the iterative runs is the algorithm (CG + AMG instead of a refactorization per step), not MFEM vs
+    libMesh: PETSc offers hypre BoomerAMG / GAMG too (not tried with the old solver).
+
+
 - Phase 6b (2026-11-18): **vector H1 fields** (AVA3D_nodal back; the space of displacements for elasticity).
   - `vector_h1.py`: a nodal vector field is an `H1^dim` space byNODES; every operand is a linear map of
     w = [u, grad u] (value, grad, curl = eps grad, div), a term w_v^T D w_t with D = P_v^T C P_t, split per
@@ -280,3 +400,18 @@ Verification (all orders 1-2, 2-8 ranks):
     Jt 1.8e-3 (2e-2); the same on 1 and 4 ranks (the C++ solver: 1.83e-3, 2.74e-3, 1.83e-3). Point values on a
     periodic mesh: FindPoints misses the slave cut (its vertex coordinates are the master copies) - evaluated at the
     master image, A(R x) = R A(x). The MAPDL nodal reference has no terminal VOLT / EMF (not compared).
+  - The 2D cases of the simple suite: `examples_mfem/simple_2D.py <case>` (coil_2D_js / avolt / avoltemf, their
+    _timint and _ferr variants, two_wires_2D, sphere_coil_2D): all 9 within the manifest tolerances on 1-3 ranks.
+    Worst errors: A_z 1e-4 - 4e-4 (iron 3.5e-3 - 4.1e-3), B 3e-4 - 4.7e-3 (iron 1.3e-2 - 1.8e-2), Jt <= 7.5e-3,
+    terminals <= 1.1e-2. Quadratic cells: MFEM's Q2 (9 nodes) vs MAPDL's serendipity QUAD8, the C++ solver (libMesh
+    QUAD8) was closer (A_z 6e-5 - 3e-4); orders 3 and 4 stay ~3.5e-3 from MAPDL in the iron case (the QUAD8
+    solution's own error; MFEM's H1Ser_FECollection would reproduce it if needed). Linear cells (sphere_coil_2D):
+    3.7e-4 (C++ 3.6e-4).
+    Added for them: 2D derived fields with out-of-plane kernels (Js z component, -sigma grad V / L), laws on the
+    axisymmetric curl-curl cross terms (`_axi_q1`, `_axi_q2` in laws.TRANSFORMS; straight-line law == linear iron
+    exactly), a 2D orientation fix in `convert.from_grid`, `select.find_points` (FindPoints + fallback).
+  - Pitfalls: Mesh::FindPoints tries only the element of the closest centre and its vertex neighbours (misses
+    vertices on a coarse curved boundary), and its projecting Newton rejects points just outside (MAPDL coordinates
+    rounded to 8 digits) whatever the tolerance; PyMFEM `GetElementTransformation(e)` returns a new object (keep it
+    alive while an InverseElementTransformation uses it); the IntegrationPoint list of FindPoints points into an
+    array freed with it (copy the points).

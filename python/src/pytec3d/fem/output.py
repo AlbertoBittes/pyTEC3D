@@ -5,8 +5,10 @@ fields (B, H, E, Jt, ... from the element library kernels) projected on disconti
 (exact for curl / grad of the solution; or the order asked). Each call of :meth:`Output.write` saves a cycle (the step) at its time.
 
 * ``paraview``: ``mfem.ParaViewDataCollection`` (VTU of high-order Lagrange cells, a .pvd series), read by ParaView.
-* ``visit``:    ``mfem.VisItDataCollection`` (MFEM's own mesh / grid function format + a .mfem_root), read by VisIt and
-  by GLVis (``glvis -m <dir>/<name>_<cycle>/mesh.<rank> -g ...`` or ``glvis -run`` scripts).
+* ``visit``:    ``mfem.VisItDataCollection`` (MFEM's own mesh / grid function format + a .mfem_root, JSON, which also
+  holds the model data under the key "pytec3d"), read by VisIt and by GLVis (``glvis -m <dir>/<name>_<cycle>/mesh.<rank>
+  -g ...`` or ``glvis -run`` scripts).
+* ``mfem``:     ``mfem.DataCollection`` (the mesh and grid function files per cycle and rank), read by GLVis.
 """
 
 from __future__ import annotations
@@ -34,9 +36,14 @@ class Output:
         elif format == "visit":
             dc = mfem.VisItDataCollection(name, system.mesh)
             dc.SetPrefixPath(str(directory))
+        elif format == "mfem":
+            # MFEM's own format (mesh and grid function files per cycle and rank), read by GLVis
+            dc = mfem.DataCollection(name, system.mesh)
+            dc.SetPrefixPath(str(directory))
         else:
             raise ValueError(f"unknown output format {format}")
         self.dc = dc
+        self.format, self.name, self.directory = format, name, Path(directory)
         self.keep: list[Any] = []
         self.cycle = 0
 
@@ -58,4 +65,18 @@ class Output:
         self.dc.SetCycle(self.cycle)
         self.dc.SetTime(self.system.time)
         self.dc.Save()
+        if self.format == "visit":
+            self._embed_model_data()
         self.cycle += 1
+
+    def _embed_model_data(self) -> None:
+        """The model data in the JSON root file of the VisIt collection (key "pytec3d"; MFEM's reader skips it)."""
+        import json
+        from .model import _comm
+        comm = _comm(self.system.mesh.GetComm())
+        if comm.Get_rank() == 0:
+            root = self.directory / f"{self.name}_{self.cycle:06d}.mfem_root"
+            top = json.loads(root.read_text())
+            top["pytec3d"] = {"model_data": self.system.model.data}
+            root.write_text(json.dumps(top, indent=1))
+        comm.Barrier()

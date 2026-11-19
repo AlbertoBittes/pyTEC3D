@@ -106,3 +106,6 @@ docs/figure_scripts/
 
 # The libMesh checkout of the libMesh branches (main, libmesh-global-assembly): not a submodule of the MFEM solver.
 /libmesh/
+
+# MFEM example work files
+examples_mfem/output/

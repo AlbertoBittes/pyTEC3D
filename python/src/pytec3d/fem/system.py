@@ -45,10 +45,11 @@ from typing import Any
 import numpy as np
 
 from . import library
+from . import entities
 from . import vector_h1 as vh1
 from ._mfem import mfem
 from .coefficients import Coefficients
-from .model import Model, ModelError, Region
+from .model import Model, ModelError, Region, field_kind
 from .time_scheme import TimeScheme
 from . import laws as _laws
 from .fields import FieldCoefficients
@@ -129,7 +130,7 @@ class DofSystem:
         self._build_scalars()
         self.names = [n for n in self.fields if n not in self.carriers]
         sizes = [self.fields[n].fes.GetTrueVSize() for n in self.names]
-        self.offsets = mfem.intArray(np.concatenate([[0], np.cumsum(sizes)]).astype(np.int32).tolist())
+        self.offsets = _ia(np.concatenate([[0], np.cumsum(sizes)]).astype(np.int32))
         self.global_true_size = sum(self.fields[n].fes.GlobalTrueVSize() for n in self.names)
         self.solution = {name: self._new_gf(f) for name, f in self.fields.items()}
         # state at the end of the last step (true DOFs): u, v = du/dt, a = d2u/dt2
@@ -144,6 +145,10 @@ class DofSystem:
         self.transform_report: dict[tuple[str, str], tuple[float, float]] = {}
         self.rotation_axis: tuple | None = None   # (axis, centre) of a rotational periodicity: set_rotation_axis()
         self._rotation_pis: dict[str, tuple] = {}
+        #: solver "mumps": MUMPS on the free DOFs only (P^T A P), its ordering ("metis", "parmetis", "scotch",
+        #: "ptscotch", "amd", "pord", "auto"), the symbolic analysis reused across steps, MUMPS's own print level
+        self.mumps_reduced, self.mumps_ordering, self.mumps_reuse, self.mumps_print_level = True, "auto", True, 0
+        self.mumps_stats: dict = {}
         self.ams_regularization = 1e-4   # relative mass added to the zero-conductivity regions in the AMS matrix
         self._matrices: dict | None = None
         self._load_forms: dict | None = None
@@ -158,13 +163,9 @@ class DofSystem:
         by_field: dict[str, FieldSpace] = {}
         for region in self.model.regions:
             for fdef in region.element_type.dof_fields(region.domain):
-                if fdef.family not in ("LAGRANGE", "NEDELEC_ONE"):
-                    raise ModelError(f"field {fdef.name}: family {fdef.family} not supported")
-                kind = "nd" if fdef.family == "NEDELEC_ONE" else "h1"
-                if self.dim == 2 and fdef.family == "LAGRANGE" and fdef.components == (2,):
-                    kind = "oop"   # 2D: the out-of-plane component (vector A_z, the scalar V of a z voltage drop)
-                elif fdef.vector and fdef.family == "LAGRANGE":
-                    kind = "vh1"   # nodal vector field: dim components (3D nodal A, displacements)
+                # h1 | nd | oop (2D: the out-of-plane component, vector A_z, the scalar V of a z voltage drop) | vh1
+                # (nodal vector field: dim components, 3D nodal A, displacements)
+                kind = field_kind(fdef, self.dim)
                 f = by_field.setdefault(fdef.name, FieldSpace(fdef.name, fdef.family, region.order, [], kind=kind,
                                                               ncomp=self.dim if kind == "vh1" else 1))
                 if f.family != fdef.family or f.order != region.order:
@@ -172,18 +173,9 @@ class DofSystem:
                 f.regions.append(region)
         self.fields = by_field
         for f in self.fields.values():
-            if f.nedelec:
-                f.fec = mfem.ND_FECollection(f.order, self.dim)
-            else:
-                f.fec = mfem.H1_FECollection(f.order, self.dim)
-            if f.kind == "vh1":
-                # byNODES: the true DOFs are those of the scalar space per component, one block after the other (on
-                # each rank), the order of HypreParMatrixFromBlocks over the component blocks assembled on sfes
-                f.fes = mfem.ParFiniteElementSpace(self.mesh, f.fec, f.ncomp, mfem.Ordering.byNODES)
-                f.sfes = mfem.ParFiniteElementSpace(self.mesh, f.fec)
-            else:
-                f.fes = mfem.ParFiniteElementSpace(self.mesh, f.fec)
-                f.sfes = f.fes
+            # the model's spaces (its constraint grid functions are on them); vector H1: byNODES, the true DOFs those
+            # of the scalar space per component, the order of HypreParMatrixFromBlocks over the component blocks
+            f.fec, f.fes, f.sfes = self.model.space(f.family, f.order, f.kind, f.ncomp)
             f.inactive_tdofs = self._inactive_tdofs(f)
 
     def _build_scalars(self) -> None:
@@ -264,7 +256,7 @@ class DofSystem:
         # The diagonal of a mass matrix on the active regions only: nonzero exactly on the DOFs of active elements
         # (all in MFEM: no loop over the elements in Python).
         inactive = np.nonzero(~self._mass_diag(f, set(r.attribute for r in f.regions)))[0]
-        return mfem.intArray(inactive.astype(np.int32).tolist())
+        return _ia(inactive.astype(np.int32))
 
     @staticmethod
     def _new_gf(f: FieldSpace) -> Any:
@@ -353,7 +345,7 @@ class DofSystem:
         gf = self.solution[f.name]
         by_component: dict[int | None, np.ndarray] = {}
         for marker, value, component in self.essential[f.name]:
-            m = np.asarray(marker.ToList(), dtype=np.int32)
+            m = _np(marker, np.int32)
             if component is None:
                 union |= m
             else:
@@ -369,22 +361,23 @@ class DofSystem:
                     tmp.ProjectBdrCoefficient(self._component_values(f, value, component), marker)
                     vdofs = mfem.intArray()
                     f.fes.GetEssentialVDofs(marker, vdofs, component)
-                    sel = np.asarray(vdofs.ToList()) != 0
+                    sel = _np(vdofs) != 0
                     gf.GetDataArray()[sel] = tmp.GetDataArray()[sel]
                 else:
                     gf.ProjectBdrCoefficient(value, marker)
-        bdr = mfem.intArray(union.tolist())
+        bdr = _ia(union)
         tdofs = mfem.intArray()
         if n:
             f.fes.GetEssentialTrueDofs(bdr, tdofs)
-        parts = [np.asarray(tdofs.ToList(), dtype=np.int32)]
+        parts = [_np(tdofs, np.int32)]
         for component, m in sorted(by_component.items()):
-            cb, ct = mfem.intArray(m.tolist()), mfem.intArray()
+            cb, ct = _ia(m), mfem.intArray()
             f.fes.GetEssentialTrueDofs(cb, ct, component)
-            parts.append(np.asarray(ct.ToList(), dtype=np.int32))
+            parts.append(_np(ct, np.int32))
             self.keep.append(cb)
             union |= m   # the boundary of essential DOFs (kernel analysis of the edge fields: not vector H1)
-        all_tdofs = np.union1d(np.concatenate(parts), np.asarray(f.inactive_tdofs.ToList(), dtype=np.int32))
+        parts.append(self._model_constraints(f))
+        all_tdofs = np.union1d(np.concatenate(parts), _np(f.inactive_tdofs, np.int32))
         extra = self.essential_tdofs.get(f.name)
         if extra is not None:  # the same on all the ranks (collective below), whatever the local size
             all_tdofs = np.union1d(all_tdofs, extra)
@@ -393,7 +386,52 @@ class DofSystem:
             t.GetDataArray()[extra] = 0.0
             gf.SetFromTrueDofs(t)
         self.keep.append(bdr)
-        return mfem.intArray(all_tdofs.astype(np.int32).tolist()), bdr
+        return _ia(all_tdofs.astype(np.int32)), bdr
+
+    # ---- the model's constraints and circuit drives -------------------------------------------------------------------
+
+    def _model_constraints(self, f: FieldSpace) -> np.ndarray:
+        """The true DOFs fixed by the model's boundary conditions of @p f (``model.constraints``: the fixed marker
+        to true DOFs by MFEM's path), their values set in the solution grid function."""
+        if not self.model.has_constraints(f.name):
+            return np.zeros(0, dtype=np.int32)
+        bc = self.model.constraint(f.name)
+        tdofs = bc.true_dofs()   # collective (as true_values): has_constraints is the same on every rank
+        gf = self.solution[f.name]
+        t = gf.GetTrueDofs()
+        t.GetDataArray()[tdofs] = bc.true_values()[tdofs]
+        gf.SetFromTrueDofs(t)
+        return tdofs
+
+    def _fixed_entity_tdofs(self, f: FieldSpace, h1: Any) -> np.ndarray:
+        """The true DOFs of the H1 space @p h1 on the mesh entities whose DOFs of @p f are all fixed by the model's
+        boundary conditions (and their closure): the potentials vanishing there (kernel of an edge field)."""
+        if not self.model.has_constraints(f.name):
+            return np.zeros(0, dtype=np.int32)
+        dof_fixed = self.model.constraint(f.name).synchronized().GetDataArray() != 0
+        key = (f.name, id(h1), _local_key(np.nonzero(dof_fixed)[0]))
+        cache = self.__dict__.setdefault("_entity_tdofs", {})
+        if key in cache:
+            return cache[key]
+        topo = self.model.topology
+        # the entities all of whose DOFs of f are fixed (vector H1: of the scalar space, all the components), closed
+        if f.kind == "vh1":
+            dof_fixed = dof_fixed.reshape(f.ncomp, -1).all(axis=0)
+        masks = entities.closure(topo, topo.covered(f.sfes, dof_fixed))
+        t = topo.ldof_to_ltdof(h1)[topo.entity_dofs(h1, masks)]
+        cache[key] = np.unique(t[t >= 0]).astype(np.int32)
+        return cache[key]
+
+    def _apply_circuit(self) -> None:
+        """The circuit drives of the model (``model.circuit``) on the scalar unknowns."""
+        for sc in self.scalars:
+            if "[" not in sc.name:
+                continue
+            constant = int(sc.name.split("[", 1)[1].rstrip("]"))
+            spec = self.model.circuit.get((sc.field, constant))
+            if spec is not None:
+                sc.fixed = spec.get("fixed")
+                sc.load = float(spec.get("load") or 0.0)
 
     # ---- assembly ------------------------------------------------------------------------------------------------
 
@@ -619,7 +657,8 @@ class DofSystem:
     def _law_coefficient(self, term: library.Term, regions: list[Region], law: tuple, transform: Any, r_power: int,
                          factor: Any) -> tuple[Any, int]:
         sel, kind = law
-        names = {None: None if self.dim == 3 else "_first2", _zz: "_zz", _rt_c_r: "_rt_c_r", _c22: "_c22"}
+        names = {None: None if self.dim == 3 else "_first2", _zz: "_zz", _rt_c_r: "_rt_c_r", _c22: "_c22",
+                 _axi_q1: "_axi_q1", _axi_q2: "_axi_q2"}
         if transform not in names:
             raise ModelError(f"law {sel.name}: the term {term} needs a transform not supported with laws")
         factors = {round(float(factor(r)), 14) for r in regions}
@@ -825,6 +864,7 @@ class DofSystem:
         u = S^-1 (b - B s), and the scalar equations C^T u + D s = g a small dense system for s; S^-1 B is reused
         with S."""
         self.tolerance, self.max_iterations, self.print_level = tolerance, max_iterations, print_level
+        self._apply_circuit()
         scheme = TimeScheme.make(time - self.time, self.time_order, transient_effects, theta, beta, gamma)
         self.assemble_matrices()
         if not self._law_terms:
@@ -916,7 +956,7 @@ class DofSystem:
             if groups:
                 idx = np.nonzero(sum((sc.z.GetDataArray() != 0.0) if sc.dofs is None else sc.dofs for sc in groups))[0]
                 X.GetBlock(i).GetDataArray()[idx] = 0.0
-                tdofs = mfem.intArray(np.union1d(np.asarray(tdofs.ToList(), dtype=np.int32), idx).astype(np.int32).tolist())
+                tdofs = _ia(np.union1d(_np(tdofs, np.int32), idx).astype(np.int32))
             ess.append(tdofs)
             self._ess_bdr[name] = bdr
         # history terms h_v, h_a and the full right-hand sides b = F - C h_v - M h_a of all the fields
@@ -1017,7 +1057,7 @@ class DofSystem:
         for name, constrained in system["clean_total"].items():
             self._make_compatible(self.fields[name], Bv.GetBlock(names.index(name)), constrained)
         for i in range(len(names)):
-            idx = np.asarray(ess[i].ToList(), dtype=np.int64)
+            idx = _np(ess[i], np.int64)
             if idx.size:
                 Bv.GetBlock(i).GetDataArray()[idx] = X.GetBlock(i).GetDataArray()[idx] if values else 0.0
         self._project_consistent(system, Bv, ess, clean_loads=not values)
@@ -1035,7 +1075,7 @@ class DofSystem:
         free.Assign(X)
         X.Assign(0.0)
         for i in range(n):
-            idx = np.asarray(ess[i].ToList(), dtype=np.int64)
+            idx = _np(ess[i], np.int64)
             if idx.size:
                 X.GetBlock(i).GetDataArray()[idx] = free.GetBlock(i).GetDataArray()[idx]
         nb = _global_norm(Bv, comm)
@@ -1103,7 +1143,7 @@ class DofSystem:
         Re = mfem.BlockVector(self.offsets)
         Re.Assign(0.0)
         for i in range(len(names)):
-            idx = np.asarray(ess[i].ToList(), dtype=np.int64)
+            idx = _np(ess[i], np.int64)
             if idx.size:
                 Re.GetBlock(i).GetDataArray()[idx] = R.GetBlock(i).GetDataArray()[idx]
                 R.GetBlock(i).GetDataArray()[idx] = 0.0
@@ -1239,8 +1279,8 @@ class DofSystem:
         for i in held:
             f = self.fields[names[i]]
             I = self._unit_mass(f)
-            ess[i] = mfem.intArray(list(range(f.fes.GetTrueVSize())))
-            blocks[(i, i)] = I
+            ess[i] = _ia(np.arange(f.fes.GetTrueVSize()))
+            blocks[(i, i)] = mfem.Add(1.0, I, 0.0, I)   # a copy: scaled and eliminated in place below
         # the scaling of the block rows making the system symmetric, if any; applied except for "gmres" (forced
         # unsymmetric), known anyway: the left kernel of the system solved, for the consistency projections
         sym_scale, symmetrizable = _symmetric_scaling(blocks, n)
@@ -1301,7 +1341,27 @@ class DofSystem:
                 for j in range(n):
                     arr[i, j] = blocks.get((i, j))
             mono = mfem.HypreParMatrixFromBlocks(arr)
-            it = _mumps(mono, symmetric and all(s > 0 for s in scale))
+            sym = symmetric and all(s > 0 for s in scale)
+            if self.mumps_reduced:
+                # MUMPS on the free rows / columns only (P^T A P): the eliminated matrix keeps the constrained rows
+                # (identity rows of EliminateRowsCols); the symbolic analysis kept while the free set is the same
+                off = np.concatenate([[0], np.cumsum([self.fields[nm].fes.GetTrueVSize() for nm in names])])
+                fixed = np.concatenate([_np(ess[i]) + off[i] for i in range(n)]) if n else np.zeros(0, np.int32)
+                free = np.setdiff1d(np.arange(off[-1], dtype=np.int32), fixed).astype(np.int32)
+                mkey = (tuple(_signature(e, comm) for e in ess), sym, self.mumps_ordering)
+                cached = getattr(self, "_mumps_cache", None)
+                if cached is not None and cached[0] == mkey:
+                    it = cached[1]
+                    it.SetOperator(mono)
+                else:
+                    it = _ext().reduced_mumps(mono, free, symmetric=sym, ordering=self.mumps_ordering,
+                                              reuse=self.mumps_reuse, print_level=self.mumps_print_level)
+                    self._mumps_cache = (mkey, it)
+                rap, fact, size = _ext().reduced_mumps_stats(it)
+                self.mumps_stats = {"rap": rap, "factorization": fact, "unknowns": size,
+                                    "reused_analysis": cached is not None and cached[0] == mkey}
+            else:
+                it = _mumps(mono, sym)
             prec = None
             op = mfem.BlockOperator(self.offsets)  # the exact (unregularized) operator, for the residual
             for (i, j), A in exact.items():
@@ -1443,8 +1503,8 @@ class DofSystem:
                 touch = mfem.Vector(G.Width())
                 G.AbsMultTranspose(1.0, ind, 0.0, touch)
                 keep_cols = touch.GetDataArray() == 0.0
-                keep_cols[np.asarray(ess[iv].ToList(), dtype=np.int64)] = False
-                drop = mfem.intArray(np.nonzero(~keep_cols)[0].astype(np.int32).tolist())
+                keep_cols[_np(ess[iv], np.int64)] = False
+                drop = _ia(np.nonzero(~keep_cols)[0].astype(np.int32))
                 G.EliminateRows(ess[ia])
                 Ge = G.EliminateCols(drop)
                 if _global_dot_bool(keep_cols, comm) == 0:
@@ -1488,7 +1548,7 @@ class DofSystem:
         tdofs = mfem.intArray()
         if ess_bdr.Size():
             h1.GetEssentialTrueDofs(ess_bdr, tdofs)
-        out = np.asarray(tdofs.ToList(), dtype=np.int32)
+        out = np.union1d(_np(tdofs, np.int32), self._fixed_entity_tdofs(f, h1))
         if free != {r.attribute for r in self.model.regions}:
             one = mfem.ConstantCoefficient(1.0)
             mass = mfem.ParBilinearForm(h1)
@@ -1500,7 +1560,7 @@ class DofSystem:
             diag = mfem.Vector(h1.GetTrueVSize())
             M.GetDiag(diag)
             out = np.union1d(out, np.nonzero(diag.GetDataArray() == 0.0)[0].astype(np.int32))
-        return mfem.intArray(out.astype(np.int32).tolist())
+        return _ia(out.astype(np.int32))
 
     def _regularized(self, f: FieldSpace, A: Any, regions: set[int], ess: Any) -> Any:
         """A + delta M_regions: the unit Nedelec mass of @p regions, delta = ams_regularization |A| / |M|."""
@@ -1522,8 +1582,9 @@ class DofSystem:
         if ess_bdr.Size():
             h1.GetEssentialTrueDofs(ess_bdr, tdofs)
         touched = self._touched(FieldSpace("h1", "LAGRANGE", f.order, [], fes=h1), mass)
-        out = np.union1d(np.asarray(tdofs.ToList(), dtype=np.int32), np.nonzero(touched)[0].astype(np.int32))
-        return mfem.intArray(out.astype(np.int32).tolist())
+        out = np.union1d(_np(tdofs, np.int32), np.nonzero(touched)[0].astype(np.int32))
+        out = np.union1d(out, self._fixed_entity_tdofs(f, h1))
+        return _ia(out.astype(np.int32))
 
     def set_rotation_axis(self, axis, center=(0.0, 0.0, 0.0)) -> None:
         """Declares a rotational periodicity (Mesh::MakePeriodic with a rotation about @p axis through @p center).
@@ -1551,33 +1612,20 @@ class DofSystem:
                                                           tdofs).astype(np.int32)
 
     def _axis_dofs(self, f: FieldSpace) -> np.ndarray:
-        """The local true DOFs of the scalar space of @p f whose nodes are on the rotation axis (by the element
-        transformations: the physical node of each element DOF)."""
+        """The local true DOFs of the scalar space of @p f whose nodes are on the rotation axis (the node positions:
+        the geometry projected on the space, per element)."""
         axis, center = self.rotation_axis
-        mesh = self.mesh
-        nodes = []
-        size = []
-        for e in range(mesh.GetNE()):
-            fe = f.sfes.GetFE(e)
-            T = mesh.GetElementTransformation(e)
-            ir = fe.GetNodes()
-            dofs = f.sfes.GetElementDofs(e)
-            for k in range(ir.GetNPoints()):
-                ip = ir.IntPoint(k)
-                T.SetIntPoint(ip)
-                p = np.asarray(T.Transform(ip))[:3] - center
-                d = np.linalg.norm(p - (p @ axis) * axis)
-                size.append(np.linalg.norm(p))
-                nodes.append((dofs[k], d))
-        scale = max(size) if size else 1.0
-        scale = mesh.GetComm().allreduce(scale, op=_mpi_max()) if hasattr(mesh.GetComm(), "allreduce") else scale
-        out = set()
-        for ldof, d in nodes:
-            if d <= 1e-9 * scale:
-                t = f.sfes.GetLocalTDofNumber(int(ldof))
-                if t >= 0:
-                    out.add(t)
-        return np.array(sorted(out), dtype=np.int32)
+        topo = self.model.topology
+        x = topo._project_coordinates("h1", f.order)
+        p = np.zeros((len(x), 3))
+        p[:, : x.shape[1]] = x
+        p -= center
+        d = np.linalg.norm(p - np.outer(p @ axis, axis), axis=1)
+        scale = float(np.linalg.norm(p, axis=1).max()) if len(p) else 1.0
+        comm = self.mesh.GetComm()
+        scale = comm.allreduce(scale, op=_mpi_max()) if hasattr(comm, "allreduce") else scale
+        t = topo.ldof_to_ltdof(f.sfes)[np.nonzero(d <= 1e-9 * scale)[0]]
+        return np.unique(t[t >= 0]).astype(np.int32)
 
     def _rotation_interpolations(self, f: FieldSpace) -> tuple:
         """The interpolations of (phi e_r, phi e_theta, phi e_axis), phi in the H1 space of the order of @p f, into the
@@ -1586,9 +1634,9 @@ class DofSystem:
             return self._rotation_pis[f.name][:3]
         axis, c0 = self.rotation_axis
         h1 = self._h1_space(f.order)
-        out, keep = [], []
+        out, keep, frame = [], [], {}
         for which in ("r", "theta", "axis"):
-            coeff = _FrameCoefficient(axis, c0, which)
+            coeff = _frame_coefficient(axis, c0, which, keep, frame)
             op = mfem.ParDiscreteLinearOperator(h1, f.fes)
             op.AddDomainInterpolator(mfem.VectorScalarProductInterpolator(coeff))
             op.Assemble()
@@ -1616,6 +1664,13 @@ class DofSystem:
         return nodes
 
     def _unit_mass(self, f: FieldSpace) -> Any:
+        """The mass matrix of @p f with coefficient 1 (assembled once per field; callers must not modify it)."""
+        cache = self.__dict__.setdefault("_unit_masses", {})
+        if f.name not in cache:
+            cache[f.name] = self._assemble_unit_mass(f)
+        return cache[f.name]
+
+    def _assemble_unit_mass(self, f: FieldSpace) -> Any:
         one = mfem.ConstantCoefficient(1.0)
         form = mfem.ParBilinearForm(f.fes)
         form.AddDomainIntegrator(mfem.VectorFEMassIntegrator(one) if f.nedelec else
@@ -1703,23 +1758,42 @@ class DofSystem:
         return b
 
 
-class _FrameCoefficient(mfem.VectorPyCoefficient):
-    """A unit vector field of the cylindrical frame about an axis: e_r, e_theta or e_axis (zero on the axis)."""
+_FRAME_FN: dict[str, Any] = {}
 
-    def __init__(self, axis: np.ndarray, center: np.ndarray, which: str):
-        mfem.VectorPyCoefficient.__init__(self, 3)
-        self.axis, self.center, self.which = axis, center, which
 
-    def EvalValue(self, x):
-        if self.which == "axis":
-            return list(self.axis)
-        d = np.asarray(x, dtype=float) - self.center
-        rv = d - np.dot(d, self.axis) * self.axis
-        r = np.linalg.norm(rv)
-        if r < 1e-12:
-            return [0.0, 0.0, 0.0]
-        er = rv / r
-        return list(er if self.which == "r" else np.cross(self.axis, er))
+def _frame_coefficient(axis: np.ndarray, center: np.ndarray, which: str, keep: list[Any],
+                       cache: dict[str, Any] | None = None) -> Any:
+    """A unit vector field of the cylindrical frame about an axis: e_r, e_theta or e_axis (zero on the axis): the
+    column of the frame Q(x) = [e_r e_theta e_axis], one numba matrix coefficient (compiled once per @p cache, the
+    axis / centre passed as a constant vector) times a constant unit vector (MFEM product coefficient)."""
+    cache = {} if cache is None else cache
+    if "Q" not in cache:
+        def frame(x, P):
+            Q = np.zeros((3, 3))
+            a = P[0:3]
+            Q[0, 2] = a[0]; Q[1, 2] = a[1]; Q[2, 2] = a[2]
+            d = x - P[3:6]
+            t = d[0] * a[0] + d[1] * a[1] + d[2] * a[2]
+            rv = d - t * a
+            r = np.sqrt(rv[0] ** 2 + rv[1] ** 2 + rv[2] ** 2)
+            if r < 1e-12:   # on the axis: e_r = e_theta = 0
+                return Q
+            er = rv / r
+            for i in range(3):
+                Q[i, 0] = er[i]
+            Q[0, 1] = a[1] * er[2] - a[2] * er[1]
+            Q[1, 1] = a[2] * er[0] - a[0] * er[2]
+            Q[2, 1] = a[0] * er[1] - a[1] * er[0]
+            return Q
+
+        packed = mfem.VectorConstantCoefficient(mfem.Vector(np.r_[np.asarray(axis, float), np.asarray(center, float)]))
+        from . import jit
+        cache["Q"] = jit.coefficient("matrix", _FRAME_FN.setdefault("Q", frame), (packed,), (3, 3))
+        keep.extend([cache["Q"], packed])
+    column = mfem.VectorConstantCoefficient(mfem.Vector(np.eye(3)[{"r": 0, "theta": 1, "axis": 2}[which]]))
+    c = mfem.MatrixVectorProductCoefficient(cache["Q"], column)
+    keep.extend([column, c])
+    return c
 
 
 class _IndicatorCoefficient(mfem.PyCoefficient):
@@ -1902,9 +1976,9 @@ class _BlockSubstitution(mfem.PyIterativeSolver):
                     A.AddMult(xb.GetBlock(j), ti, -1.0)
             if i in self.compat:
                 f, constrained = self.compat[i]
-                saved = ti.GetDataArray()[np.asarray(self.ess[i].ToList(), dtype=np.int64)].copy()
+                saved = ti.GetDataArray()[_np(self.ess[i], np.int64)].copy()
                 self.make_compatible(f, ti, constrained)
-                ti.GetDataArray()[np.asarray(self.ess[i].ToList(), dtype=np.int64)] = saved
+                ti.GetDataArray()[_np(self.ess[i], np.int64)] = saved
             xi = xb.GetBlock(i)
             xi.Assign(0.0)
             xi.SetSubVector(self.ess[i], 0.0)
@@ -1942,7 +2016,7 @@ def _ess_dot(a: Any, b: Any, ess: list[Any]) -> float:
     """Local dot product of two block vectors on the essential DOFs only."""
     out = 0.0
     for i, e in enumerate(ess):
-        idx = np.asarray(e.ToList(), dtype=np.int64)
+        idx = _np(e, np.int64)
         if idx.size:
             out += float(a.GetBlock(i).GetDataArray()[idx] @ b.GetBlock(i).GetDataArray()[idx])
     return out
@@ -1981,11 +2055,17 @@ def _term_of(key: tuple) -> library.Term:
     return library.Term(group, trial, test, coefficient, sign, frozenset())
 
 
+def _local_key(v: np.ndarray) -> tuple[int, int]:
+    """A hashable summary of local DOF indices (this rank only: for local caches)."""
+    v = np.asarray(v, dtype=np.int64)
+    return int(v.size), int((v * 2654435761 % 4294967291).sum() % 1000000007) if v.size else 0
+
+
 def _signature(a: Any, comm: Any) -> tuple:
     """A hashable summary of an intArray of local DOFs (essential DOFs), the same on all the ranks (cache keys must
     agree: a rank building a cached operator collectively while another reuses it deadlocks)."""
     from ._mfem import MPI
-    v = np.asarray(a.ToList(), dtype=np.int64)
+    v = _np(a, np.int64)
     local = np.array([v.size, int((v * 2654435761 % 4294967291).sum() % 1000000007) if v.size else 0], dtype=np.int64)
     c = comm if hasattr(comm, "allgather") else MPI.COMM_WORLD
     return tuple(int(x) for row in c.allgather(local) for x in row)
@@ -2023,12 +2103,24 @@ def _symmetric_scaling(blocks: dict[tuple[int, int], Any], n: int, tolerance: fl
 
 def _ext() -> Any:
     """The compiled extension (python/ext/mfem_ext.cpp)."""
-    try:
-        from pytec3d import _mfem_ext as ext
-    except ImportError:
-        import _mfem_ext as ext  # development build outside the package
-    return ext
+    from ._mfem import ext
+    return ext()
 
+
+
+def _np(a: Any, dtype: Any = np.int32) -> np.ndarray:
+    """A NumPy copy of an mfem.intArray (from its zero-copy view: no Python list)."""
+    n = a.Size()
+    return np.array(a.GetDataArray(), dtype=dtype) if n else np.zeros(0, dtype=dtype)
+
+
+def _ia(values: Any) -> Any:
+    """An mfem.intArray of integer values (filled through its zero-copy view: no Python list)."""
+    v = np.asarray(values).reshape(-1)
+    out = mfem.intArray(int(v.size))
+    if v.size:
+        out.GetDataArray()[:] = v
+    return out
 
 def _mumps(A: Any, symmetric: bool) -> Any:
     """MFEM's MUMPSSolver on @p A."""

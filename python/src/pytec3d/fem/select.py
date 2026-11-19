@@ -3,7 +3,8 @@
 * boundary faces -> a boundary attribute (``boundary(mesh, predicate)``): the essential conditions and boundary loads
   of the DofSystem take attributes;
 * elements -> masks over the local elements (``elements(model, ...)``) for loads and ids;
-* points -> the true DOFs of an H1 field at the vertices (``vertex_tdofs``), e.g. to fix a floating potential.
+* points -> the true DOFs of an H1 field at the vertices (``vertex_tdofs``), e.g. to fix a floating potential;
+  the element and reference point of physical points (``find_points``: probes, field matching).
 
 Predicates are functions of coordinates (n, sdim) -> bool; ``cylindrical()`` builds one in cylindrical coordinates.
 They work on serial and parallel meshes (each rank its own entities; attributes are made global by SetAttributes()).
@@ -20,41 +21,40 @@ from ._mfem import mfem
 Predicate = Callable[[np.ndarray], np.ndarray]
 
 
-def _element_points(mesh, kind: str, i: int) -> np.ndarray:
-    """The physical corners of a boundary element / element, through its transformation: the vertex array of a mesh
-    is not its geometry on curved and periodic meshes (with discontinuous nodes a vertex shared through a periodic
-    cut has the coordinates of one of its copies)."""
-    if kind == "bdr":
-        T = mesh.GetBdrElementTransformation(i)
-        geom = mesh.GetBdrElementGeometry(i)
-    else:
-        T = mesh.GetElementTransformation(i)
-        geom = mesh.GetElementGeometry(i)
-    ref = mfem.Geometries.GetVertices(geom)
-    sdim = mesh.SpaceDimension()
-    out = np.zeros((ref.GetNPoints(), sdim))
-    for k in range(ref.GetNPoints()):
-        ip = ref.IntPoint(k)
-        T.SetIntPoint(ip)
-        out[k] = np.asarray(T.Transform(ip))[:sdim]   # PyMFEM returns the point (the output argument is not filled)
-    return out
+def _topology(mesh):
+    from .entities import Topology
+    return Topology(mesh)
+
+
+def _bdr_vertices(mesh):
+    """(boundary element -> vertices CSR, vertex coordinates): the order 1 H1 DOFs are the vertices; the coordinates
+    from the geometry (right on curved and periodic meshes, one copy for a vertex shared through a cut)."""
+    from .entities import CSR
+    topo = _topology(mesh)
+    table = CSR.of_table(topo.space("h1", 1).GetBdrElementToDofTable())
+    return table, topo.centres("vertex")
 
 
 def boundary(mesh, predicate: Predicate, attribute: int | None = None, all_vertices: bool = True) -> int:
     """Gives the boundary elements whose vertices (all, or their centre when @p all_vertices is False) satisfy
     @p predicate the boundary attribute @p attribute (a new one by default); returns it. Collective on a ParMesh."""
-    nbe = mesh.GetNBE()
+    from ._mfem import ext
     current = mesh.bdr_attributes.Max() if mesh.bdr_attributes.Size() else 0
     if hasattr(mesh, "GetComm"):
         comm = mesh.GetComm()
         current = comm.allreduce(current, op=_max()) if hasattr(comm, "allreduce") else current
     attribute = current + 1 if attribute is None else int(attribute)
-    for b in range(nbe):
-        x = _element_points(mesh, "bdr", b)
-        ok = np.asarray(predicate(x), dtype=bool)
-        if (ok.all() if all_vertices else bool(np.asarray(predicate(x.mean(axis=0)[None, :])).reshape(-1)[0])):
-            mesh.SetBdrAttribute(b, attribute)
-    mesh.SetAttributes()
+    table, x = _bdr_vertices(mesh)
+    if all_vertices:
+        hit = table.all(np.asarray(predicate(x), dtype=bool))
+    else:
+        centre = np.zeros((table.n, x.shape[1]))
+        for k in range(x.shape[1]):
+            centre[:, k] = np.bincount(table.rows, weights=x[table.J, k], minlength=table.n) / np.maximum(table.sizes, 1)
+        hit = np.asarray(predicate(centre), dtype=bool)
+    attrs = np.asarray(mesh.GetBdrAttributeArray(), dtype=np.int32).reshape(-1).copy()
+    attrs[hit] = attribute
+    ext().set_bdr_attributes(mesh, attrs)
     return attribute
 
 
@@ -69,31 +69,25 @@ def elements(model, predicate: Predicate | None = None, **ids: int | list[int]) 
     for name, values in ids.items():
         mask &= np.isin(model.ids[name], np.atleast_1d(values))
     if predicate is not None:
-        mesh = model.mesh
-        mask &= np.array([bool(np.asarray(predicate(_element_points(mesh, "el", e))).all()) for e in range(mesh.GetNE())])
+        topo = model.topology
+        mask &= topo.sub("vertex", "elem").all(np.asarray(predicate(topo.centres("vertex")), dtype=bool))
     return mask
 
 
 def vertices(mesh, predicate: Predicate) -> np.ndarray:
-    """The local vertices satisfying @p predicate (by the vertex array: not for periodic meshes, whose vertex
-    coordinates are those of one copy)."""
-    sdim = mesh.SpaceDimension()
-    x = np.array([mesh.GetVertexArray(v)[:sdim] for v in range(mesh.GetNV())])
-    return np.nonzero(np.asarray(predicate(x), dtype=bool))[0]
+    """The local vertices satisfying @p predicate (coordinates from the geometry)."""
+    return np.nonzero(np.asarray(predicate(_topology(mesh).centres("vertex")), dtype=bool))[0]
 
 
 def vertex_tdofs(fes, mesh, predicate: Predicate, first_only: bool = False) -> np.ndarray:
     """The local true DOFs of an H1 field at the vertices satisfying @p predicate (owned by this rank). With
     @p first_only, only the vertex of lowest global true DOF over all ranks (one point: a floating potential)."""
-    out = []
-    for v in vertices(mesh, predicate):
-        dofs = mfem.intArray()
-        fes.GetVertexDofs(int(v), dofs)
-        for d in dofs.ToList():
-            t = fes.GetLocalTDofNumber(d)
-            if t >= 0:
-                out.append(t)
-    out = np.unique(np.array(out, dtype=np.int32))
+    topo = _topology(mesh)
+    I = topo.layout(fes)["vertex"]
+    v = vertices(mesh, predicate)
+    from .entities import _ranges
+    t = topo.ldof_to_ltdof(fes)[_ranges(I[:-1][v], np.diff(I)[v])]
+    out = np.unique(t[t >= 0]).astype(np.int32)
     if first_only:
         comm = mesh.GetComm() if hasattr(mesh, "GetComm") else None
         offset = fes.GetMyTDofOffset() if hasattr(fes, "GetMyTDofOffset") else 0
@@ -128,3 +122,73 @@ def cylindrical(axis: str = "y", origin=(0.0, 0.0, 0.0), r: tuple | None = None,
         return ok
 
     return pred
+
+
+def find_points(mesh, points: np.ndarray, tolerance: float = 1e-6) -> tuple[list[int], list]:
+    """The local element and reference point of each of @p points (n, sdim): element -1 where another rank (or no
+    rank) has it; each point is given to one rank. Collective on a ParMesh.
+
+    Mesh::FindPoints tries the element of the closest centre and its vertex neighbours only: it misses points next
+    to larger elements (coarse boundary layers, e.g. vertices on a curved outer boundary). The points it misses are
+    searched in the elements around their 8 nearest vertices, accepting points up to
+    @p tolerance outside an element in reference coordinates (rounded coordinates of points on the boundary)."""
+    pts = np.ascontiguousarray(points, dtype=float)
+    _, elems, found_ips = mesh.FindPoints(pts, warn=False)
+    elems, ips = [int(e) for e in elems], [_copy(ip) for ip in found_ips]   # copies: the array is freed with it
+    lost = np.array([e < 0 for e in elems], dtype=np.int32)
+    comm = mesh.GetComm() if hasattr(mesh, "GetComm") else None
+    parallel = comm is not None and hasattr(comm, "Allreduce")
+    if parallel:
+        from ._mfem import MPI
+        comm.Allreduce(MPI.IN_PLACE, lost, op=MPI.MIN)   # found by no rank
+    idx = np.nonzero(lost)[0]
+    if not idx.size:
+        return elems, ips
+    from .entities import CSR
+    topo = _topology(mesh)
+    x = topo.centres("vertex")
+    # the 8 nearest vertices of each lost point (in chunks: a few points against all the vertices)
+    k_near = min(8, len(x))
+    near = np.concatenate([np.argsort(((x[None, :, :] - pts[idx[k:k + 16]][:, None, :]) ** 2).sum(axis=2),
+                                      axis=1)[:, :k_near] for k in range(0, len(idx), 16)]) \
+        if len(x) else np.zeros((0, 0), dtype=np.int64)
+    ev = topo.sub("vertex", "elem")
+    ve = CSR.of_pairs(ev.J, ev.rows, topo.n["vertex"])     # vertex -> elements
+    around = [np.unique(np.concatenate([ve.J[ve.I[v]:ve.I[v + 1]] for v in row])).tolist() for row in near]
+    inv = mfem.InverseElementTransformation()
+    inv.SetElementTol(tolerance)
+    inv.SetSolverType(mfem.InverseElementTransformation.Newton)   # unprojected: the tolerance decides (the
+    # projecting solvers stop "stuck on the boundary" for points just outside)
+    inside = mfem.InverseElementTransformation.Inside
+
+    def locate(p, candidates):
+        for e in candidates:
+            T = mesh.GetElementTransformation(e)   # PyMFEM: a new object, kept alive while inv uses it
+            inv.SetTransformation(T)
+            ip = mfem.IntegrationPoint()
+            if inv.Transform(mfem.Vector(p), ip) == inside:
+                return e, ip
+        return -1, None
+
+    found = {}
+    for i, cand in zip(idx, around):   # the lost points only (few)
+        e, ip = locate(pts[i], cand)
+        if e >= 0:
+            found[int(i)] = (e, ip)
+    # one owner per point: the lowest rank that found it
+    if parallel:
+        from ._mfem import MPI
+        rank = comm.Get_rank()
+        owner = np.array([rank if int(i) in found else np.iinfo(np.int32).max for i in idx], dtype=np.int32)
+        comm.Allreduce(MPI.IN_PLACE, owner, op=MPI.MIN)
+        found = {int(i): found[int(i)] for i, o in zip(idx, owner) if o == rank}
+    for i, (e, ip) in found.items():
+        elems[i], ips[i] = e, ip
+    return elems, ips
+
+
+def _copy(ip):
+    out = mfem.IntegrationPoint()
+    out.Set(ip.x, ip.y, ip.z, ip.weight)
+    return out
+

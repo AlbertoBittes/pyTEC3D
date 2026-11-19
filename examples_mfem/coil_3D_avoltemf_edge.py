@@ -1,132 +1,87 @@
 """coil_3D_avoltemf_edge on the MFEM solver: the benchmark case (30 degree sector, stranded coil with VOLT / EMF
-circuit unknowns, passive ring, cyclic symmetry), compared with the MAPDL references by field matching.
+circuit scalars, passive ring, cyclic symmetry), compared with the MAPDL references by field matching.
 
-The API in use, end to end:
-  1. convert the pyTEC3D VTU (HEX20 / WEDGE15) to a curved MFEM mesh;
-  2. cyclic symmetry: MakePeriodic with the 30 degree rotation about y (selections by coordinates);
-  3. Model (ids, model data) + DofSystem; boundary conditions on selections; the coil circuit as scalar unknowns
-     (CURR loads / VOLT fixed per step), no gauge, no CP arrays;
-  4. per step: element means of B and Jt and the terminal VOLT / EMF vs the MAPDL result sets (relative L2 errors).
+The model is set up with the selection commands, as the pyTEC3D macro of the case (macros/pytec3d/<case>.py):
+
+  1. the case's VTU converted to the model files (an MFEM mesh + the model data JSON), with the cyclic symmetry as a
+     periodic mesh (Mesh::MakePeriodic, the 30 degree rotation about y), then read;
+  2. the coil elements in the cylindrical coordinate system 1 (set_attribute);
+  3. A = 0 on the edges of the far surfaces r = 1, y = +-1 (no gauge: AMS + Krylov; no periodic couplings);
+  4. per step the CURR / VOLT drive of the coil (any of its nodes selects its circuit scalars); B, Jt element means
+     and the terminal VOLT / EMF vs the MAPDL result sets (relative L2 errors).
 
 Run (from the repository): mpiexec -n 4 python examples_mfem/coil_3D_avoltemf_edge.py [order]
 """
-import faulthandler
-import json
 import os
 import sys
-import types
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-if "pytec3d" not in sys.modules:   # the MFEM API without the VTK-based package __init__ (transition)
-    pkg = types.ModuleType("pytec3d")
-    pkg.__path__ = [os.path.join(ROOT, "python", "src", "pytec3d")]
-    sys.modules["pytec3d"] = pkg
-from pytec3d.fem._mfem import MPI, mfem                                     # noqa: E402
-from pytec3d.fem import convert, periodic, select, vtu                      # noqa: E402
-from pytec3d.fem.model import Model                                         # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _bench as bench                                                      # noqa: E402
+from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem      # noqa: E402
+from pytec3d.fem import periodic                                            # noqa: E402
+from pytec3d.fem import selection as sel                                    # noqa: E402
 from pytec3d.fem.system import DofSystem                                    # noqa: E402
 
-comm = MPI.COMM_WORLD
-if os.environ.get("PYTEC3D_DEBUG_HANG"):
-    faulthandler.dump_traceback_later(float(os.environ["PYTEC3D_DEBUG_HANG"]), exit=True)
+comm = bench.comm
 ORDER = int(sys.argv[1]) if len(sys.argv) > 1 else 1
-BENCH = os.environ.get("PYTEC3D_BENCHMARKS", os.path.join(os.path.dirname(os.path.dirname(ROOT)), "pyTEC3D_APDL_benchmarks"))
 CASE = "coil_3D_avoltemf_edge"
-CASE_DIR = os.path.join(BENCH, "suites", "simple", "cases", CASE)
-REF_DIR = os.path.join(BENCH, "references", "simple", "standard", CASE, "mapdl")
-SECTOR = np.radians(30.0)
-data = json.load(open(os.path.join(BENCH, "suites", "simple", "inputs", "standard", "model_data.json")))
-history = json.load(open(os.path.join(BENCH, "suites", "simple", "inputs", "standard", "time_history.json")))["steps"]
-for row in data["element_types"].values():
-    row["option2"] = ORDER                      # the order of the finite elements (all the fields)
+CYL = YAxisCylindricalCoordinateSystem()
+SIZE, TOL, SECTOR = 1.0, 1e-5, np.radians(30.0)
+ACTIVE = 2
+case = bench.Case(CASE, order=ORDER)
 
-# 1. mesh: VTU -> curved MFEM mesh (the coil cells in the cylindrical system 1)
-grid = vtu.read(os.path.join(CASE_DIR, "models", "pytec3d", CASE + ".vtu"))
-grid.cell_data["COORDINATE_SYSTEM"] = np.where(grid.cell_data["MATERIAL"] == 2, 1, 0).astype(np.int32)
-parent = np.arange(len(grid.types))     # MFEM element -> cell of the grid (the same order)
-conv = convert.from_grid(grid, data)
-serial = conv.mesh
 
-# 2. cyclic symmetry: the sector spans atan2(z, x) in [-30, 0] deg; the cut at 0 (z = 0) is the master, the cut at
-#    -30 deg its image by the rotation of +30 deg about y; both cuts by coordinates
-angle = lambda p: np.arctan2(p[:, 2], p[:, 0])
-x = periodic.vertices(serial)
-a = angle(x[np.hypot(x[:, 0], x[:, 2]) > 1e-9])
-assert abs(a.max()) < 1e-9 and abs(a.min() + SECTOR) < 1e-9, (np.degrees(a.min()), np.degrees(a.max()))
-cut0 = lambda p: np.abs(angle(p)) < 1e-9
-cut1 = lambda p: (np.abs(angle(p) + SECTOR) < 1e-9) | (np.hypot(p[:, 0], p[:, 2]) < 1e-9)
-v2v = periodic.vertex_map(serial, cut0, cut1, periodic.rotation([0, 1, 0], SECTOR))
-mesh_p = periodic.make_periodic(serial, v2v) if not os.environ.get("NOPERIODIC") else serial
-pmesh, glob = convert.distribute(mesh_p, comm)
+def cyclic(mesh):
+    """The sector spans atan2(z, x) in [-30, 0] deg: the cut at 0 (z = 0) is the master, the cut at -30 deg its image
+    by the rotation of +30 deg about y (the axis belongs to the image cut)."""
+    angle = lambda p: np.arctan2(p[:, 2], p[:, 0])
+    cut0 = lambda p: np.abs(angle(p)) < 1e-9
+    cut1 = lambda p: (np.abs(angle(p) + SECTOR) < 1e-9) | (np.hypot(p[:, 0], p[:, 2]) < 1e-9)
+    return periodic.make_periodic(mesh, periodic.vertex_map(mesh, cut0, cut1, periodic.rotation([0, 1, 0], SECTOR)))
 
-# 3. model, system; boundary: tangential A = 0 on r = 1 and y = +-1
-ne = pmesh.GetNE()
-# the local elements of the ParMesh: their serial indices (distribute) give the ids and rotations
-ids = {k: v[glob] for k, v in conv.ids.items()}
-rot = conv.element_rotations[glob] if conv.element_rotations is not None else None
-model = Model(pmesh, ids, data, element_rotations=rot)
+
+# ---- 1. the model ------------------------------------------------------------------------------------------------------
+model = case.model(periodic=None if os.environ.get("NOPERIODIC") else cyclic)
+
+# ---- 2. the coil in the cylindrical coordinate system 1 ---------------------------------------------------------------
+sel.select(model, "MATERIAL", ACTIVE, location="elem")
+sel.set_attribute(model, "COORDINATE_SYSTEM", 1)
+
+# ---- 3. A = 0 on the far surfaces (the edges there) -------------------------------------------------------------------
+sel.select_pos(model, 0, (SIZE - TOL, SIZE + TOL), coordinate_system=CYL, location="edge")
+sel.select_pos(model, 2, (SIZE - TOL, SIZE + TOL), mode="a", coordinate_system=CYL, location="edge")
+sel.select_pos(model, 2, (-SIZE - TOL, -SIZE + TOL), mode="a", coordinate_system=CYL, location="edge")
+sel.set_boundary_condition(model, "A", 0.0, location="edge")
+
+# ---- 4. the solver and the time history -------------------------------------------------------------------------------
 system = DofSystem(model)
-if not os.environ.get("NOPERIODIC") and not os.environ.get("NOROTAMS"):
+if not os.environ.get("NOPERIODIC"):
     system.set_rotation_axis([0, 1, 0])
-far = select.boundary(pmesh, lambda p: (np.hypot(p[:, 0], p[:, 2]) > 1 - 1e-6) | (np.abs(np.abs(p[:, 1]) - 1) < 1e-6))
-system.add_essential_boundary("A", [far])
-coil_constant = int(np.unique(conv.ids["CONSTANT"][conv.ids["MATERIAL"] == 2])[0])
-volt, emf = system.scalar("VOLT", coil_constant), system.scalar("EMF", coil_constant)
-
-# element means of a derived field, and the reference cell matching
-def element_means(name):
-    c, _ = system.field_coefficients.coefficient(name)
-    system.field_coefficients.refresh()
-    out = np.zeros((ne, 3))
-    vol = np.zeros(ne)
-    v = mfem.Vector(3)
-    for e in range(ne):
-        T = pmesh.GetElementTransformation(e)
-        ir = mfem.IntRules.Get(pmesh.GetElementGeometry(e), 2 * ORDER + 2)
-        for q in range(ir.GetNPoints()):
-            ip = ir.IntPoint(q)
-            T.SetIntPoint(ip)
-            c.Eval(v, T, ip)
-            w = ip.weight * T.Weight()
-            out[e] += w * v.GetDataArray()
-            vol[e] += w
-    # gather to rank 0 by global element number, then sum the children per parent cell
-    allv = comm.gather((glob, out, vol), root=0)
-    if comm.rank:
-        return None
-    G = np.concatenate([a[0] for a in allv]); O = np.concatenate([a[1] for a in allv]); V = np.concatenate([a[2] for a in allv])
-    P = parent[G]
-    s = np.zeros((len(grid.types), 3)); w = np.zeros(len(grid.types))
-    np.add.at(s, P, O); np.add.at(w, P, V)
-    return s / w[:, None]
-
-def cell_keys(g):
-    return np.round(np.array([g.points[g.cell(i)[:8 if g.types[i] == 25 else 6]].mean(axis=0) for i in range(len(g.types))]), 7)
-
-ref_rows = None
-rows = []
-for k, step in enumerate(history, start=1):
+for k, step in enumerate(case.history, start=1):
+    sel.select(model, "MATERIAL", ACTIVE, location="elem")
+    sel.nsle(model)
     if step["CURR"] is not None:
-        volt.fixed, volt.load = None, step["CURR"]
+        sel.set_load(model, "CURR", step["CURR"])
+        sel.set_boundary_condition(model, "VOLT", None)
     else:
-        volt.fixed, volt.load = step["VOLT"], 0.0
+        sel.set_load(model, "CURR", 0.0)
+        sel.set_boundary_condition(model, "VOLT", step["VOLT"])
     rep = system.step(step["time"], transient_effects=step["transient_effects"], theta=step["theta"], tolerance=1e-10)
-    B = element_means("B")
-    Jt = element_means("Jt")
-    if comm.rank == 0:
-        ref = vtu.read(os.path.join(REF_DIR, f"{CASE}_ref_{k}.vtu"))
-        if ref_rows is None:
-            ours = {tuple(c): i for i, c in enumerate(cell_keys(grid))}
-            ref_rows = np.array([ours[tuple(c)] for c in cell_keys(ref)])
-        eB = np.linalg.norm(B[ref_rows] - ref.cell_data["B"]) / np.linalg.norm(ref.cell_data["B"])
-        eJ = np.linalg.norm(Jt[ref_rows] - ref.cell_data["Jt"]) / np.linalg.norm(ref.cell_data["Jt"])
-        coil_pts = np.unique(np.concatenate([ref.cell(i) for i in np.nonzero(ref.cell_data["MATERIAL"] == 2)[0]]))
-        rV = float(np.mean(ref.point_data["VOLT"][coil_pts])); rE = float(np.mean(ref.point_data["EMF"][coil_pts]))
-        print(f"step {k} t={step['time']:.2f} {rep['solver'][:46]:46s} it={rep['iterations']} ref={rep.get('refinements')} true={rep['true_residual']:.0e} | "
-              f"B err {eB:.2e}  Jt err {eJ:.2e} | VOLT {volt.value:.6e} (MAPDL {rV:.6e}, {abs(volt.value - rV) / max(abs(rV), 1e-30):.1e})  "
-              f"EMF {emf.value:.6e} (MAPDL {rE:.6e}, {abs(emf.value - rE) / max(abs(rE), 1e-30):.1e})", flush=True)
+    B, Jt = case.element_field(system, "B"), case.element_field(system, "Jt")
+    volt, emf = case.terminal(system, "VOLT"), case.terminal(system, "EMF")
+    if comm.rank:
+        continue
+    ref = case.reference(k)
+    rows = case.ref_rows(ref)
+    eB, eJ = bench.rel(B[rows], ref.cell_data["B"]), bench.rel(Jt[rows], ref.cell_data["Jt"])
+    coil_pts = np.unique(np.concatenate([ref.cell(i) for i in np.nonzero(ref.cell_data["MATERIAL"] == ACTIVE)[0]]))
+    rV, rE = float(np.mean(ref.point_data["VOLT"][coil_pts])), float(np.mean(ref.point_data["EMF"][coil_pts]))
+    eV, eE = abs(volt - rV) / max(abs(rV), 1e-30), abs(emf - rE) / max(abs(rE), 1e-30)
+    case.compare(k, {"B": eB, "Jt": eJ, "VOLT terminal": eV, "EMF terminal": eE})
+    print(f"step {k} t={step['time']:.2f} {rep['solver'][:46]:46s} it={rep['iterations']} ref={rep.get('refinements')} "
+          f"true={rep['true_residual']:.0e} | B err {eB:.2e}  Jt err {eJ:.2e} | VOLT {volt:.6e} (MAPDL {rV:.6e}, "
+          f"{eV:.1e})  EMF {emf:.6e} (MAPDL {rE:.6e}, {eE:.1e})", flush=True)
 if comm.rank == 0:
-    print(f"order {ORDER}: {rep['dofs']} DOFs, {serial.GetNE()} elements, {comm.size} ranks")
+    print(case.summary(f" order {ORDER}: {rep['dofs']} DOFs, {case.n_cells} elements, {comm.size} ranks"))

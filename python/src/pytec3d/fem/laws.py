@@ -176,7 +176,12 @@ TRANSFORMS = {
     "_zz": ("scalar", "v[2, 2]"),
     "_c22": ("scalar", "v[1, 1]"),
     "_rt_c_r": ("matrix2", "np.array([[v[1, 1], -v[1, 0]], [-v[0, 1], v[0, 0]]])"),
+    # the axisymmetric curl-curl cross terms (system._axi_q1 / _axi_q2): s R^T c^T e_2, s R^T c e_2 (s = -1)
+    "_axi_q1": ("vector2", "np.array([v[1, 1], -v[1, 0]])"),
+    "_axi_q2": ("vector2", "np.array([v[1, 1], -v[0, 1]])"),
 }
+#: the same on a scalar law value (c = v I)
+SCALAR_TRANSFORMS = {"_axi_q1": "np.array([v, 0.0])", "_axi_q2": "np.array([v, 0.0])"}
 
 
 def build_coefficient(selection: LawSelection, coefficient: str, kind: str, scope: dict[str, Any], input_coeff: Any,
@@ -214,7 +219,7 @@ def build_coefficient(selection: LawSelection, coefficient: str, kind: str, scop
     rank = int(np.ndim(_sample(selection, d, text, scope, inp, curves)))
     out_kind, tcode = TRANSFORMS[transform]
     if rank == 0:
-        out_kind, tcode = "scalar", None
+        out_kind, tcode = ("vector2", SCALAR_TRANSFORMS[transform]) if transform in SCALAR_TRANSFORMS else ("scalar", None)
     if tcode is not None:
         lines.append(f"    v = {tcode}")
     scale = float(sign) * float(factor)
@@ -234,18 +239,24 @@ def build_coefficient(selection: LawSelection, coefficient: str, kind: str, scop
         glb[f"{cname}_y"] = np.ascontiguousarray(selection.entry[y], dtype=float)
     for k, v in consts.items():
         glb[k] = float(v) if np.ndim(v) == 0 else np.ascontiguousarray(v, dtype=float)
-    exec("\n".join(body), glb)
+    from . import jit
+    source = "\n".join(body)
+    n = 3 if out_kind == "full" and input_dim == 3 else 2
+    if out_kind == "full" and n == 2:
+        source = "\n".join(body[:-1] + ["    v = v[:2, :2].copy()", body[-1]])
+    exec(source, glb)
     fn = glb["_law"]
+    # compiled once per generated text and constants (the same law on several regions / steps)
+    key = ("law", source, tuple(sorted((k, np.asarray(v).tobytes()) for k, v in consts.items())),
+           tuple(sorted((k, glb[f"{k}_x"].tobytes(), glb[f"{k}_y"].tobytes()) for k in curves)))
     if out_kind == "scalar":
-        c = mfem.jit.scalar(fn, dependency=(input_coeff,), complex=False)
+        c = jit.coefficient("scalar", fn, (input_coeff,), key=key)
         rk = 0
+    elif out_kind == "vector2":
+        c = jit.coefficient("vector", fn, (input_coeff,), (2,), key=key)
+        rk = 1
     else:
-        n = 3 if out_kind == "full" and input_dim == 3 else 2
-        if out_kind == "full" and n == 2:
-            fn_src = "\n".join(body[:-1] + ["    v = v[:2, :2].copy()", body[-1]])
-            exec(fn_src, glb)
-            fn = glb["_law"]
-        c = mfem.jit.matrix(fn, shape=(n, n), dependency=(input_coeff,), complex=False)
+        c = jit.coefficient("matrix", fn, (input_coeff,), (n, n), key=key)
         rk = 2
     keep.extend([c, input_coeff])
     return c, rk

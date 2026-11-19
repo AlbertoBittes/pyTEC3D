@@ -61,7 +61,14 @@ class FieldCoefficients:
     # ---- operands --------------------------------------------------------------------------------------------
 
     def operand(self, op: library.Operand) -> tuple[Any, int]:
-        """The MFEM coefficient of an operand: (coefficient, rank 0 | 1)."""
+        """The MFEM coefficient of an operand: (coefficient, rank 0 | 1); built once (it reads the grid functions in
+        place)."""
+        cache = self.__dict__.setdefault("_operands", {})
+        if op not in cache:
+            cache[op] = self._operand(op)
+        return cache[op]
+
+    def _operand(self, op: library.Operand) -> tuple[Any, int]:
         f = self.system.fields[op.field]
         if op.dt > 1:
             raise ModelError(f"operand {op}: second time derivatives are not supported in derived fields")
@@ -108,7 +115,8 @@ class FieldCoefficients:
             if kind == "h1":
                 return self._k(mfem.GradientGridFunctionCoefficient(gf)), 1
             if kind == "oop":
-                # the out-of-plane gradient of a 2D potential: -u / L e_z (a scalar here: its z component)
+                # the out-of-plane gradient of a 2D potential: -u / L e_z (a scalar here: its z component; the 1 / L
+                # with the coefficient, _kernel)
                 return self._k(mfem.ProductCoefficient(-1.0, self._k(mfem.GridFunctionCoefficient(gf)))), 0
         raise ModelError(f"operand {op}: no MFEM coefficient for {op.operator} of a {kind} field")
 
@@ -127,16 +135,27 @@ class FieldCoefficients:
         return [t for t in etype.terms if t.group == f"{kind}:{name}" and region.domain in t.domains]
 
     def coefficient(self, name: str, regions: list[Region] | None = None) -> tuple[Any, int]:
-        """The field @p name over @p regions (all by default; zero where it does not exist): (coefficient, rank)."""
+        """The field @p name over @p regions (all by default; zero where it does not exist): (coefficient, rank).
+        Built once per (field, regions): it reads the solution / rate grid functions and the load arrays in place."""
         system = self.system
         regions = system.model.regions if regions is None else regions
+        key = (name, tuple(r.attribute for r in regions))
+        cache = self.__dict__.setdefault("_coefficients", {})
+        if key not in cache:
+            cache[key] = self._build(name, regions)
+        return cache[key]
+
+    def _build(self, name: str, regions: list[Region]) -> tuple[Any, int]:
         groups: dict[tuple, list[Region]] = {}
         for r in regions:
             for t in self.terms(name, r):
                 groups.setdefault((t.trial, t.coefficient, t.sign), []).append(r)
+        # 2D: a field with only its z component (E, Jt of AVA2D) is a scalar
+        oop = self.dim == 2 and any(self._definition(name, r).components == (2,) for r in regions
+                                    if self._definition(name, r) is not None)
         parts: list[tuple[Any, int]] = []
         for (trial, cname, sign), regs in groups.items():
-            parts.append(self._kernel(trial, cname, sign, regs))
+            parts.append(self._kernel(trial, cname, sign, regs, oop))
         if not parts:
             raise ModelError(f"the field {name} exists in none of the regions")
         rank = max(p[1] for p in parts)
@@ -148,17 +167,28 @@ class FieldCoefficients:
                 mfem.SumCoefficient(total, c) if rank == 0 else mfem.VectorSumCoefficient(total, c))
         return total, rank
 
-    def _kernel(self, trial: library.Operand | None, cname: str | None, sign: float, regions: list[Region]) -> tuple[Any, int]:
+    def _definition(self, name: str, region: Region):
+        etype = region.element_type
+        return etype.fields.get(("element", name)) or etype.fields.get(("nodal", name))
+
+    def _kernel(self, trial: library.Operand | None, cname: str | None, sign: float, regions: list[Region],
+                oop: bool = False) -> tuple[Any, int]:
+        from .system import _zz
         coeffs = self.system.coefficients
         dim = self.dim
         if trial is None:
-            c, rank = coeffs.build(cname, sign, regions, dim)
+            c, rank = coeffs.build(cname, sign, regions, dim, _zz if oop else None)
             return (c, rank) if rank <= 1 else self._fail(cname)
         op, op_rank = self.operand(trial)
-        if dim == 2 and self.system.fields[trial.field].kind == "oop" and trial.operator == "value":
-            # an out-of-plane value: the z component of the coefficient times the scalar
-            from .system import _zz
-            c, rank = coeffs.build(cname, sign, regions, dim, _zz)
+        if dim == 2 and self.system.fields[trial.field].kind == "oop" and trial.operator in ("value", "grad"):
+            # an out-of-plane value: the z component of the coefficient times the scalar; the out-of-plane gradient
+            # -u / L e_z: also divided by the out-of-plane length L (2 pi r t axisymmetric)
+            if trial.operator == "value":
+                c, rank = coeffs.build(cname, sign, regions, dim, _zz)
+            else:
+                axi = regions[0].axisymmetric
+                c, rank = coeffs.build(cname, sign, regions, dim, _zz, lambda r: 1.0 / self.system._length(r),
+                                       -1 if axi else 0)
             return self._k(mfem.ProductCoefficient(c, op)), 0
         c, rank = coeffs.build(cname, sign, regions, dim)
         if op_rank == 1 and rank == 0:

@@ -283,13 +283,14 @@ def _numba():
 
 def frame_coefficient(kind: str, packed: Any, keep: list[Any]) -> Any:
     """The numba coefficient of a block in cylindrical components, from its packed data (a vector coefficient)."""
+    from . import jit
     fns = _numba()
     if kind == "vv":
-        c = mfem.jit.scalar(fns["vv"], dependency=(packed,), complex=False)
+        c = jit.coefficient("scalar", fns["vv"], (packed,))
     elif kind == "gg":
-        c = mfem.jit.matrix(fns["gg"], shape=(3, 3), dependency=(packed,), complex=False)
+        c = jit.coefficient("matrix", fns["gg"], (packed,), (3, 3))
     else:
-        c = mfem.jit.vector(fns[kind], shape=(3,), dependency=(packed,), complex=False)
+        c = jit.coefficient("vector", fns[kind], (packed,), (3,))
     keep.extend([c, packed])
     return c
 
@@ -343,23 +344,25 @@ def frame_operand(op: str, value: Any, grads: list[Any], axis, center, keep: lis
                 G[cc, b] += et[cc] * et[b] / r * ut[0] - er[cc] * et[b] / r * ut[1]
         return G
 
+    from . import jit
+    key = ("frame_operand", a.tobytes(), o.tobytes())   # the functions depend on the axis and centre only
     if op == "value":
         def fv(ptx, ut):
             Q, er, et, r = fr(ptx)
             return Q @ ut
-        c = mfem.jit.vector(fv, shape=(3,), dependency=(value,), complex=False)
+        c = jit.coefficient("vector", fv, (value,), (3,), key=key + ("value",))
         rank = 1
     elif op == "curl":
         def fc(ptx, ut, g0, g1, g2):
             G = gradu(ptx, ut, g0, g1, g2)
             return np.array([G[2, 1] - G[1, 2], G[0, 2] - G[2, 0], G[1, 0] - G[0, 1]])
-        c = mfem.jit.vector(fc, shape=(3,), dependency=(value, *grads), complex=False)
+        c = jit.coefficient("vector", fc, (value, *grads), (3,), key=key + ("curl",))
         rank = 1
     elif op == "div":
         def fd(ptx, ut, g0, g1, g2):
             G = gradu(ptx, ut, g0, g1, g2)
             return G[0, 0] + G[1, 1] + G[2, 2]
-        c = mfem.jit.scalar(fd, dependency=(value, *grads), complex=False)
+        c = jit.coefficient("scalar", fd, (value, *grads), key=key + ("div",))
         rank = 0
     else:
         raise ValueError(f"operator {op} of a vector H1 field in cylindrical components")

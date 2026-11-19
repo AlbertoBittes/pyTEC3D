@@ -27,24 +27,28 @@ from .model import ModelError
 
 def vertices(mesh) -> np.ndarray:
     """The vertex coordinates of a serial mesh, (nv, sdim)."""
-    nv, sdim = mesh.GetNV(), mesh.SpaceDimension()
-    return np.array([mesh.GetVertexArray(i)[:sdim] for i in range(nv)], dtype=float)
+    return np.asarray(mesh.GetVertexArray(), dtype=float).reshape(mesh.GetNV(), -1)[:, : mesh.SpaceDimension()].copy()
+
+
+def _boundary_vertex_table(mesh):
+    """(boundary element -> vertices CSR, boundary attributes): from the order 1 H1 space (its DOFs are the
+    vertices)."""
+    from .entities import CSR
+    fec = mfem.H1_FECollection(1, mesh.Dimension())
+    fes = mfem.FiniteElementSpace(mesh, fec)
+    t = CSR.of_table(fes.GetBdrElementToDofTable())
+    return t, np.asarray(mesh.GetBdrAttributeArray(), dtype=np.int64).reshape(-1)
 
 
 def boundary_vertices(mesh, cut) -> np.ndarray:
     """The vertices of a cut: of the boundary elements of the given attributes, or, @p cut a function of the
     coordinates (nv, sdim) -> bool, the boundary vertices where it is true (a part of a boundary attribute)."""
-    out: set[int] = set()
+    table, attrs = _boundary_vertex_table(mesh)
     if callable(cut):
-        for b in range(mesh.GetNBE()):
-            out.update(int(v) for v in mesh.GetBdrElementVertices(b))
-        idx = np.array(sorted(out), dtype=np.int64)
+        idx = np.unique(table.J)
         return idx[np.asarray(cut(vertices(mesh)[idx]), dtype=bool)]
-    wanted = set(int(a) for a in cut)
-    for b in range(mesh.GetNBE()):
-        if mesh.GetBdrAttribute(b) in wanted:
-            out.update(int(v) for v in mesh.GetBdrElementVertices(b))
-    return np.array(sorted(out), dtype=np.int64)
+    wanted = np.isin(attrs, np.asarray(list(cut), dtype=np.int64))
+    return np.unique(table.entries(wanted))
 
 
 def translation(offset: Iterable[float]) -> Callable[[np.ndarray], np.ndarray]:
@@ -85,42 +89,39 @@ def vertex_map(mesh, master, slave, transform: Callable[[np.ndarray], np.ndarray
         raise ModelError("a periodic cut has no boundary vertex (check its attributes)")
     images = transform(x[m])
     scale = max(float(np.ptp(x, axis=0).max()), 1e-300)
-    # match the images of the master vertices with the slave vertices: sorted keys, then exact distances
+    # match the images of the master vertices with the slave vertices: integer keys on a grid of 10 tolerances,
+    # the neighbouring cells searched in the sorted slave keys, then the exact distances
     tol = tolerance * scale
-    key = lambda p: np.round(p / (10 * tol)).astype(np.int64)
-    table: dict[tuple, list[int]] = {}
-    for j, p in zip(s, key(x[s])):
-        table.setdefault(tuple(p), []).append(int(j))
-    matched = 0
-    for i, p, q in zip(m, images, key(images)):
-        best, dist = None, np.inf
-        for dq in np.ndindex(*(3,) * len(q)):   # the neighbouring cells of the key grid
-            for j in table.get(tuple(q + np.array(dq) - 1), ()):
-                d = float(np.linalg.norm(x[j] - p))
-                if d < dist:
-                    best, dist = j, d
-        if best is None or dist > tol:
-            continue
-        matched += 1
-        if best != i:
-            v2v[best] = int(i)
-    unmatched = len(s) - matched
+    d = x.shape[1]
+    cell = lambda p: np.round(p / (10 * tol)).astype(np.int64)
+    as_key = lambda k: np.ascontiguousarray(k).view(np.dtype((np.void, 8 * d))).reshape(-1)
+    ks = as_key(cell(x[s]))
+    order = np.argsort(ks)
+    sorted_keys = ks[order]
+    q = cell(images)
+    best = np.full(len(m), -1, dtype=np.int64)
+    dist = np.full(len(m), np.inf)
+    for dq in np.ndindex(*(3,) * d):
+        kq = as_key(q + np.asarray(dq, dtype=np.int64) - 1)
+        pos = np.clip(np.searchsorted(sorted_keys, kq), 0, len(sorted_keys) - 1)
+        hit = sorted_keys[pos] == kq
+        cand = s[order[pos]]
+        dd = np.where(hit, np.linalg.norm(x[cand] - images, axis=1), np.inf)
+        better = dd < dist
+        best[better], dist[better] = cand[better], dd[better]
+    ok = dist <= tol
+    unmatched = len(s) - int(ok.sum())
     if unmatched > 0:
         raise ModelError(f"periodic condition: {unmatched} slave vertices have no master image (tolerance {tolerance})")
+    v2v = np.asarray(v2v, dtype=np.int64)
+    moved = ok & (best != m)
+    v2v[best[moved]] = m[moved]
     # compose: every vertex points to its final master
-    for v in range(nv):
-        w = v
-        for _ in range(8):
-            if v2v[w] == w:
-                break
-            w = v2v[w]
-        v2v[v] = w
-    return v2v
+    for _ in range(8):
+        v2v = v2v[v2v]
+    return v2v.tolist()
 
 
 def make_periodic(mesh, v2v: list[int]):
     """The periodic mesh of a serial mesh and a vertex map (``Mesh::MakePeriodic``)."""
-    vec = mfem.vector_int()
-    for v in v2v:
-        vec.append(int(v))
-    return mfem.Mesh.MakePeriodic(mesh, vec)
+    return mfem.Mesh.MakePeriodic(mesh, mfem.vector_int(np.asarray(v2v, dtype=np.int64).tolist()))

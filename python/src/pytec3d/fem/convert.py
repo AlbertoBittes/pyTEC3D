@@ -14,6 +14,7 @@ element rotations of the coordinate systems of the model data (at the element ce
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Any
@@ -166,7 +167,7 @@ def from_grid(grid: vtu.UnstructuredGrid, data: dict | None = None, dim: int | N
     split = getattr(grid, "_split", None)
     if split is not None:
         return _from_split(grid, split, data)
-    types = grid.types
+    types = np.asarray(grid.types, dtype=np.int64)
     unknown = set(np.unique(types).tolist()) - set(CELLS)
     if unknown:
         raise ModelError(f"cell types {sorted(unknown)} are not supported")
@@ -174,70 +175,78 @@ def from_grid(grid: vtu.UnstructuredGrid, data: dict | None = None, dim: int | N
     dim = dim or (3 if shapes & {"hex", "wedge", "tet", "pyramid"} else 2)
     sdim = dim
     ne = len(types)
-    cells = [grid.cell(i) for i in range(ne)]
-    corners_of = [c[: CELLS[t][1]] for c, t in zip(cells, types)]
-    used = np.unique(np.concatenate(corners_of))
-    vindex = -np.ones(len(grid.points), dtype=np.int64)
+    conn = np.asarray(grid.connectivity, dtype=np.int64)
+    starts = np.concatenate([[0], np.asarray(grid.offsets, dtype=np.int64)[:-1]])
+    pts = np.asarray(grid.points, dtype=float)[:, :sdim]
+    groups = {int(t): np.nonzero(types == t)[0] for t in np.unique(types)}
+    # the nodes and corners of each cell type group: (cells, nodes) index arrays into the points
+    nodes_of = {t: conn[starts[g][:, None] + np.arange(len(CELLS[t][2]))] for t, g in groups.items()}
+    corners_of = {t: nodes_of[t][:, : CELLS[t][1]] for t in groups}
+    used = np.unique(np.concatenate([c.reshape(-1) for c in corners_of.values()]))
+    vindex = -np.ones(len(pts), dtype=np.int64)
     vindex[used] = np.arange(len(used))
-    pts = grid.points[:, :sdim]
-    mesh = mfem.Mesh(dim, len(used), ne, 0, sdim)
-    for p in pts[used]:
-        mesh.AddVertex(*[float(v) for v in p])
     reflected = np.zeros(ne, dtype=bool)
-    for e, (c, t) in enumerate(zip(corners_of, types)):
+    lines = np.empty(ne, dtype=object)
+    geometry = {"tri": 2, "quad": 3, "tet": 4, "hex": 5, "wedge": 6, "pyramid": 7}
+    perm = {"hex": [0, 3, 2, 1, 4, 7, 6, 5], "wedge": [0, 2, 1, 3, 5, 4], "tet": [0, 2, 1, 3],
+            "pyramid": [0, 3, 2, 1, 4], "quad": [0, 3, 2, 1], "tri": [0, 2, 1]}
+    third = {"hex": (3, 4), "pyramid": (3, 4), "wedge": (2, 3), "tet": (2, 3)}
+    for t, g in groups.items():
         kind = CELLS[t][0]
-        v = vindex[c]
+        x = pts[corners_of[t]]
         # orientation: the sign of the Jacobian at the first corner from the corner points
-        x = pts[c]
-        if kind in ("hex", "wedge", "tet", "pyramid"):
-            j = np.linalg.det(np.array([x[1] - x[0], x[3 if kind in ("hex", "pyramid") else 2] - x[0],
-                                        x[{"hex": 4, "wedge": 3, "tet": 3, "pyramid": 4}[kind]] - x[0]]))
+        if kind in third:
+            a, b = third[kind]
+            j = np.linalg.det(np.stack([x[:, 1] - x[:, 0], x[:, a] - x[:, 0], x[:, b] - x[:, 0]], axis=1))
         else:
-            j = np.cross(x[1] - x[0], x[-1] - x[0])
-        if j < 0:
-            reflected[e] = True
-            perm = {"hex": [0, 3, 2, 1, 4, 7, 6, 5], "wedge": [0, 2, 1, 3, 5, 4], "tet": [0, 2, 1, 3],
-                    "pyramid": [0, 3, 2, 1, 4], "quad": [0, 3, 2, 1], "tri": [0, 2, 1]}[kind]
-            v = v[perm]
-        vl = [int(i) for i in v]
-        if kind == "hex":
-            mesh.AddHex(vl, 1)
-        elif kind == "wedge":
-            mesh.AddWedge(vl, 1)
-        elif kind == "tet":
-            mesh.AddTet(vl, 1)
-        elif kind == "pyramid":
-            mesh.AddPyramid(vl, 1)
-        elif kind == "quad":
-            mesh.AddQuad(vl, 1)
-        else:
-            mesh.AddTriangle(vl, 1)
-    mesh.FinalizeTopology()
-    mesh.Finalize(False, True)
+            u, w = x[:, 1] - x[:, 0], x[:, -1] - x[:, 0]
+            j = u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]
+        neg = j < 0
+        reflected[g] = neg
+        v = vindex[corners_of[t]]
+        v[neg] = v[neg][:, perm[kind]]
+        rows = np.hstack([np.ones((len(g), 1), dtype=np.int64), np.full((len(g), 1), geometry[kind]), v])
+        buf = io.StringIO()
+        np.savetxt(buf, rows, fmt="%d")
+        lines[g] = buf.getvalue().splitlines()
+    buf = io.StringIO()
+    np.savetxt(buf, pts[used], fmt="%.17g")
+    text = (f"MFEM mesh v1.0\n\ndimension\n{dim}\n\nelements\n{ne}\n" + "\n".join(lines) +
+            f"\n\nboundary\n0\n\nvertices\n{len(used)}\n{sdim}\n" + buf.getvalue())
+    # MFEM builds the topology and the boundary elements; no refinement marking (it would reorder tetrahedra)
+    mesh = mfem.Mesh(io.StringIO(text), 1, 0, True)
+    if mesh.GetNBE() == 0:   # the loader generates the boundary elements in 2D only
+        mesh.GenerateBoundaryElements()
+        mesh.FinalizeTopology(False)
+        mesh.Finalize(False, True)
     centres = np.zeros((ne, 3))
-    quadratic = any(CELLS[t][3] in ("hex20", "wedge15", "p2", "pyr13", "quad8", "p2_2d") for t in np.unique(types))
+    quadratic = any(CELLS[t][3] in ("hex20", "wedge15", "p2", "pyr13", "quad8", "p2_2d") for t in groups)
     if quadratic:
         mesh.SetCurvature(2, False, sdim, mfem.Ordering.byVDIM)
         nodes = mesh.GetNodes()
         fes = nodes.FESpace()
+        from .entities import CSR
+        e2d = CSR.of_table(fes.GetElementToDofTable())
         data_nodes = nodes.GetDataArray()
-        for e in range(ne):
-            t = types[e]
-            fe = fes.GetFE(e)
+        for t, g in groups.items():
+            fe = fes.GetFE(int(g[0]))
             ir = fe.GetNodes()
             ref = np.array([[ir.IntPoint(k).x, ir.IntPoint(k).y, ir.IntPoint(k).z][:dim] for k in range(ir.GetNPoints())])
-            if reflected[e]:
-                ref = ref[:, [1, 0, 2][:dim]]   # the reflection of the reference cell (x <-> y)
-            N = shape(t, ref)
-            xk = N @ pts[cells[e]]
-            vdofs = np.array(fes.GetElementVDofs(e), dtype=np.int64)
-            nd = len(ref)
-            for d in range(sdim):
-                data_nodes[vdofs[d * nd:(d + 1) * nd]] = xk[:, d]
-            centres[e, :sdim] = (shape(t, np.full((1, dim), 0.25 if CELLS[t][0] in ("tet", "tri") else 0.5)) @ pts[cells[e]])[0]
+            nk = len(ref)
+            dofs = e2d.J[e2d.I[g][:, None] + np.arange(nk)]          # (cells, nk), the element-local order
+            X = pts[nodes_of[t]]                                      # (cells, nodes, sdim)
+            for flip in (False, True):
+                sub = reflected[g] == flip
+                if not sub.any():
+                    continue
+                r = ref[:, [1, 0, 2][:dim]] if flip else ref        # the reflection of the reference cell (x <-> y)
+                Y = np.einsum("kn,gnd->gkd", shape(t, r), X[sub])
+                data_nodes[(dofs[sub] * sdim)[:, :, None] + np.arange(sdim)] = Y
+            c = np.full((1, dim), 0.25 if CELLS[t][0] in ("tet", "tri") else 0.5)
+            centres[g, :sdim] = np.einsum("n,gnd->gd", shape(t, c)[0], X)
     else:
-        for e in range(ne):
-            centres[e, :sdim] = pts[corners_of[e]].mean(axis=0)
+        for t, g in groups.items():
+            centres[g, :sdim] = pts[corners_of[t]].mean(axis=1)
     ids = {}
     for name in ID_NAMES:
         if name in grid.cell_data:
@@ -294,7 +303,7 @@ def ids_from_attributes(mesh, table: dict, default: dict[str, int] | None = None
         attrs = names[key] if isinstance(key, str) else [int(key)]
         for a in attrs:
             by_attr.setdefault(a, {}).update(ids)
-    attr = np.array([mesh.GetAttribute(e) for e in range(mesh.GetNE())], dtype=np.int32)
+    attr = np.asarray(mesh.GetAttributeArray(), dtype=np.int32).reshape(-1)
     out = {}
     for name in ID_NAMES:
         base = {"TYPE": attr, "MATERIAL": attr, "CONSTANT": np.ones_like(attr), "COORDINATE_SYSTEM": np.zeros_like(attr)}[name]
@@ -306,6 +315,59 @@ def ids_from_attributes(mesh, table: dict, default: dict[str, int] | None = None
                 values[attr == a] = ids[name]
         out[name] = values
     return out
+
+
+def to_mfem(source, data: dict, stem, ids: dict[str, np.ndarray] | None = None, periodic=None,
+            cell_arrays: tuple[str, ...] = ()) -> "Path":
+    """Converts a mesh to the model files of the solver (Model.read): ``<stem>.mesh`` (serial MFEM mesh: the ids as
+    attributes and attribute sets, the curved geometry) and ``<stem>.json`` (the model data @p data).
+
+    @p source: a VTU path or grid (ids from its cell data TYPE / MATERIAL / CONSTANT / COORDINATE_SYSTEM), or an
+    MFEM-readable mesh path (Gmsh .msh, MFEM .mesh, ...: ids from @p ids, e.g. ``ids_from_attributes``, else the
+    attributes). @p periodic(mesh) -> mesh: a periodic identification applied to the serial mesh (periodic.py).
+    @p cell_arrays: cell data of the VTU written as element arrays (``<stem>.elem.<name>.gf``). Returns the mesh path."""
+    import json
+    from pathlib import Path
+    from .model import write_attribute_sets
+    stem = Path(stem)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    arrays = {}
+    if isinstance(source, vtu.UnstructuredGrid) or str(source).endswith(".vtu"):
+        grid = source if isinstance(source, vtu.UnstructuredGrid) else vtu.read(str(source))
+        conv = from_grid(grid, data)
+        mesh, element_ids = conv.mesh, conv.ids
+        arrays = {name: np.asarray(grid.cell_data[name], dtype=float) for name in cell_arrays}
+    else:
+        mesh = mfem.Mesh(str(source))
+        element_ids = ids if ids is not None else ids_from_attributes(mesh, {})
+    if ids is not None:
+        element_ids = {**element_ids, **ids}
+    # attributes: one per distinct id combination (the regions of the Model, in the same order)
+    rows = np.stack([np.asarray(element_ids[k], dtype=np.int64) for k in ID_NAMES], axis=1)
+    combos, inverse = np.unique(rows, axis=0, return_inverse=True)
+    inverse = np.asarray(inverse).reshape(-1)
+    from ._mfem import ext
+    ext().set_attributes(mesh, np.ascontiguousarray(inverse + 1, dtype=np.int32))
+    if periodic is not None:
+        mesh = periodic(mesh)
+    write_attribute_sets(mesh, [(i + 1, *map(int, c)) for i, c in enumerate(combos)])
+    mesh_path = stem.with_suffix(".mesh")
+    mesh.Save(str(mesh_path))
+    listed = {}
+    for name, values in arrays.items():
+        a = values.reshape(mesh.GetNE(), -1)
+        fec = mfem.L2_FECollection(0, mesh.Dimension())
+        fes = mfem.FiniteElementSpace(mesh, fec, a.shape[1], mfem.Ordering.byVDIM)
+        gf = mfem.GridFunction(fes)
+        gf.GetDataArray()[:] = a.reshape(-1)
+        fname = f"{stem.name}.elem.{name}.gf"
+        gf.Save(str(stem.parent / fname))
+        listed[f"elem:{name}"] = {"file": fname, "shape": list(values.shape)}
+    out = dict(data)
+    if listed:
+        out["arrays"] = listed
+    stem.with_suffix(".json").write_text(json.dumps(out, indent=1))
+    return mesh_path
 
 
 def _from_split(grid, split, data):
@@ -381,12 +443,8 @@ def _from_split(grid, split, data):
 
 def element_centres(mesh) -> np.ndarray:
     """The centres of the elements of a mesh (the geometry map at the reference centre)."""
-    c = mfem.Vector()
-    out = np.zeros((mesh.GetNE(), mesh.SpaceDimension()))
-    for e in range(mesh.GetNE()):
-        mesh.GetElementCenter(e, c)
-        out[e] = c.GetDataArray()
-    return out
+    from .entities import element_centres as centres
+    return centres(mesh)
 
 
 def distribute(serial, comm):
@@ -396,9 +454,13 @@ def distribute(serial, comm):
     pmesh = mfem.ParMesh(comm, serial)
     cs = element_centres(serial)
     scale = max(float(np.ptp(cs, axis=0).max()), 1e-300)
-    key = lambda x: map(tuple, np.round(x / scale, 9))
-    table = {k: i for i, k in enumerate(key(cs))}
-    local = np.array([table.get(k, -1) for k in key(element_centres(pmesh))], dtype=np.int64)
+    key = lambda x: np.ascontiguousarray(np.round(x / scale * 1e9).astype(np.int64)).view(
+        np.dtype((np.void, 8 * x.shape[1]))).reshape(-1)
+    ks = key(cs)
+    order = np.argsort(ks)
+    kl = key(element_centres(pmesh))
+    pos = np.clip(np.searchsorted(ks[order], kl), 0, max(len(ks) - 1, 0))
+    local = np.where(ks[order][pos] == kl, order[pos], -1).astype(np.int64) if len(ks) else np.zeros(0, np.int64)
     if (local < 0).any():
         raise ModelError(f"distribute: {int((local < 0).sum())} local elements without a serial match")
     return pmesh, local
