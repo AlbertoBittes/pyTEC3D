@@ -358,6 +358,47 @@ Verification (all orders 1-2, 2-8 ranks):
     graphs differ (old 78.9 M edges, new 75.0 M); ~12 s once per analysis (constant free set: once per run).
     The 6-11x of the iterative runs is the algorithm (CG + AMG instead of a refactorization per step), not MFEM vs
     libMesh: PETSc offers hypre BoomerAMG / GAMG too (not tried with the old solver).
+  - Nonlinear (2026-11-19): the two-wires case with B-H iron around the bars (MATERIAL 1 SOFT_MAGNETIC with the
+    bh_curve of the simple suite: workspace/pymfem_compare/model_data_iron.json), backward Euler, Js +10 % per step.
+    - Laws on vector H1 fields (new): each block coefficient of the term is a linear map of the law's tensor / scalar
+      (out = L vec(C)); first as numba coefficients chained on the law (vector_h1.law_block), then vectorised:
+    - the law evaluated once per iterate at all the points of a QuadratureSpace: its input B = s curl A from the
+      gradients of A by MFEM's QuadratureInterpolator (GradientGridFunctionCoefficient::Project, one geometry; else
+      Coefficient::Project), the law in one compiled loop over the points (laws.evaluate, numba), D = P_v^T C P_t
+      per point (numpy matmul - the einsum was 10x slower);
+    - the law terms of a vector H1 field assembled in one element pass by the extension's tensor integrator
+      (w^T D w, D from a QuadratureFunction, the rule of its space: also for mixed geometries; per component pair
+      G M G^T with G = [shape | dshape]) on a kept form: its finalized CSR reused (values zeroed, no new sparsity);
+      zeros kept (skip_zeros 0) so the sparsity is the same at every iterate;
+    - ReducedMUMPS checks the sparsity (hash) before reusing the symbolic analysis (it crashed in the refactorization
+      when MFEM dropped zero entries that later became nonzero).
+    - Quadrature of the law terms: 2 p + 1 (Gauss 2 x 2 x 2 on linear hexahedra), MFEM's standard rule; the fields
+      then match the old solver to 2e-5 (step 1, Newton tolerances) and 1e-9 (steps 2-3); with 3 x 3 x 3 they
+      differ by 1e-2 (the law at other points: a different discrete nonlinear problem, not an error).
+    - Small mesh, 4 ranks, steady state per Newton iteration: law assembly ~0.19 s (2 assemblies: the Jacobian and
+      the secant - law values + D 26 ms, element assembly 44 ms, ParallelAssemble 24 ms each) vs the old solver's
+      ~0.13 s (Jacobian + residual); MUMPS the same. Step 1 carries ~10 s of numba compilation (fixed).
+    - Done next (2026-11-19, user: "if there is a more mfem-oriented way of doing something, do it"):
+      - the secant only through S u_k: a residual vector (the extension's linear form integrator of q . w(v),
+        q = D_S w(u_k) at the points, w(u) from MFEM's vectorised QuadratureInterpolator) instead of a matrix;
+      - the law forms kept (finalized CSR reused, values zeroed); D by matmul;
+      - all the vector H1 terms (linear too) in one element pass: the tensor integrator, mixed form for a scalar
+        side (A-V couplings), the coefficient projected on the points (Coefficient::Project, order 2 p + 2 m) - no
+        blocks of scalar integrators, no HypreParMatrixFromBlocks (the cylindrical frame keeps the block path);
+      - MFEM's NewtonSolver in residual form (R = A u + L(u) - b, zero on the essential DOFs; GetGradient assembles
+        the law Jacobians; the step's solver - MUMPS or Krylov, scaling, consistency - as its linear solver):
+        systems without circuit scalars and without block substitution (PHI3D converged to a wrong solution in
+        residual form: open); the own iteration otherwise. Two-wires small: 12 / 4 / 4 iterations (own: 13 / 5 / 5,
+        old solver with Brent line search: 11 / 4 / 3);
+      - the laws on QuadratureFunctions on every path (edge / scalar fields too: scalar / vector / matrix QF
+        coefficients, the integrators on the rule of the space; meshes of one geometry, else per point).
+    - Large nonlinear run (1M, 16 ranks, MUMPS; the step 1 timing clean, steps 2-3 disturbed by another user's
+      job): old 537 / 201 / 193 s (11 / 4 / 4 Newton), C++ MFEM branch 550 / 196 / 197 s, new (own Newton)
+      645 s (13 Newton) - MUMPS 46 s per iteration in all three (97 %); assembly per iteration old ~1.6 s, new
+      ~2.5 s (ParallelAssemble 0.8 s of it). Fields vs old: 4e-6 (A), 5e-5 (B) at step 1, 2e-9 at steps 2-3.
+    - Threads / GSLIB: MFEM 4.10 was built without OpenMP and GSLIB, the env's hypre without OpenMP; GSLIB 1.0.9
+      built into .deps/gslib; next: MFEM with OpenMP + GSLIB (separate prefix) and PyMFEM against it, the
+      extension's assembly loop with OpenMP and a precomputed CSR scatter.
 
 
 - Phase 6b (2026-11-18): **vector H1 fields** (AVA3D_nodal back; the space of displacements for elasticity).

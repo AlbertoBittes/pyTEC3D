@@ -35,7 +35,11 @@ REF_NP = sys.argv[3] if len(sys.argv) > 3 else "16"
 SOLVER = sys.argv[4] if len(sys.argv) > 4 else "auto"      # "mumps": the old solver's direct solve (free DOFs only)
 ACTIVE, PASSIVE, TOL = 2, 3, 1e-6
 SUITE = os.path.join(bench.BENCH, "suites", "krylov_mor", "cases", "two_wires_3D_nodal", "models", "pytec3d")
-REF = os.path.join(bench.BENCH, "workspace", "krylov_mor", "runs", "scaling", SIZE, f"np{REF_NP}", "fom_variable")
+REF = os.environ.get("REF_DIR") or os.path.join(bench.BENCH, "workspace", "krylov_mor", "runs", "scaling", SIZE,
+                                                f"np{REF_NP}", "fom_variable")
+# another model data (e.g. a nonlinear variant: MODEL_DATA=.../model_data_iron.json), its own model files
+DATA = os.environ.get("MODEL_DATA") or os.path.join(SUITE, "model_data.json")
+TAG = "" if "MODEL_DATA" not in os.environ else "_" + os.path.splitext(os.path.basename(DATA))[0]
 clock = {}
 
 
@@ -47,8 +51,8 @@ def tick(name, t0):
 
 # ---- 1. the model ------------------------------------------------------------------------------------------------------
 t = time.perf_counter()
-stem = os.path.join(bench.WORK, f"two_wires_3D_nodal_{SIZE}", "model")
-data = json.load(open(os.path.join(SUITE, "model_data.json")))
+stem = os.path.join(bench.WORK, f"two_wires_3D_nodal_{SIZE}{TAG}", "model")
+data = json.load(open(DATA))
 grid = None
 if comm.rank == 0:
     grid = vtu.read(os.path.join(SUITE, f"two_wires_3D_nodal_{SIZE}.vtu"))
@@ -77,6 +81,9 @@ t = tick("selections + BCs", t)
 system = DofSystem(model)
 system.mumps_print_level = int(os.environ.get("MUMPS_PRINT", "0"))
 system.mumps_ordering = os.environ.get("MUMPS_ORDERING", system.mumps_ordering)
+system.law_fused = os.environ.get("LAW_FUSED", "1") != "0"
+if os.environ.get("LAW_ORDER"):
+    system.law_quadrature_order = int(os.environ["LAW_ORDER"])
 t = tick("DofSystem", t)
 
 # ---- 3. the time history -----------------------------------------------------------------------------------------------
@@ -87,6 +94,7 @@ ref = np.load(os.path.join(REF, "fields.npz")) if comm.rank == 0 and os.path.exi
 old_steps = json.load(open(os.path.join(REF, "steps.json")))["steps"] if comm.rank == 0 and ref is not None else None
 match = None
 worst = {}
+record = []
 for i in range(STEPS):
     t = time.perf_counter()
     sel.select(model, "MATERIAL", ACTIVE, location="elem")
@@ -109,7 +117,8 @@ for i in range(STEPS):
     Bg, Jg = np.zeros((len(grid.types), 3)), np.zeros((len(grid.types), 3))
     Bg[num] = np.concatenate([p[3] for p in parts]); Jg[num] = np.concatenate([p[4] for p in parts])
     line = (f"step {i + 1} t={times[i]:.4f} dt={dts[i]:.2e} {rep['solver'][:34]:34s} it={rep['iterations']} "
-            f"true={rep['true_residual']:.0e} wall {t_step:6.2f} s")
+            f"true={rep['true_residual']:.0e} wall {t_step:6.2f} s"
+            + (f" newton {len(rep['newton'])}" if "newton" in rep else ""))
     if SOLVER == "mumps" and system.mumps_stats:
         m = system.mumps_stats
         line += (f" [MUMPS N={m['unknowns']} RAP {m['rap']:.2f} s analysis+factorization {m['factorization']:.2f} s"
@@ -127,8 +136,19 @@ for i in range(STEPS):
         for name, e in (("A", eA), ("B", eB), ("Jt", eJ)):
             worst[name] = max(worst.get(name, 0.0), e)
         line += f" (old {old_steps[i]['wall']:6.2f} s) | A {eA:.1e} B {eB:.1e} Jt {eJ:.1e}"
+    prev = getattr(system, "_profile_prev", {})
+    phases = {k: v - prev.get(k, 0.0) for k, v in getattr(system, "law_profile", {}).items()}
+    system._profile_prev = dict(getattr(system, "law_profile", {}))
+    record.append({"step": i + 1, "wall": t_step, "newton": len(rep.get("newton", [])) or None, "phases": phases})
+    if os.environ.get("LAW_PROFILE") and phases:
+        line += " | " + ", ".join(f"{k} {v:.2f}" for k, v in phases.items())
     print(line, flush=True)
 if comm.rank == 0:
     print(f"two_wires_3D_nodal {SIZE}: {rep['dofs']} DOFs, {len(grid.types)} elements, {comm.size} ranks; "
           f"worst vs old solver {', '.join(f'{k} {v:.1e}' for k, v in worst.items())}")
     print("time per phase: " + ", ".join(f"{k} {v:.1f} s" for k, v in clock.items()))
+    if os.environ.get("OUT_JSON"):
+        json.dump({"clock": clock, "steps": record, "worst": worst, "ranks": comm.size}, open(os.environ["OUT_JSON"], "w"),
+                  indent=1)
+    if getattr(system, "law_profile", None):
+        print("law assembly (rank 0): " + ", ".join(f"{k} {v:.2f} s" for k, v in system.law_profile.items()))

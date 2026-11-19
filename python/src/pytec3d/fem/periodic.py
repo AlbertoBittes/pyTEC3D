@@ -119,9 +119,9 @@ def vertex_map(mesh, master, slave, transform: Callable[[np.ndarray], np.ndarray
     # compose: every vertex points to its final master
     for _ in range(8):
         v2v = v2v[v2v]
-    return v2v.tolist()
+    return v2v
 
 
-def make_periodic(mesh, v2v: list[int]):
-    """The periodic mesh of a serial mesh and a vertex map (``Mesh::MakePeriodic``)."""
+def make_periodic(mesh, v2v: np.ndarray):
+    """The periodic mesh of a serial mesh and a vertex map (``Mesh::MakePeriodic``; mfem.vector_int takes a list)."""
     return mfem.Mesh.MakePeriodic(mesh, mfem.vector_int(np.asarray(v2v, dtype=np.int64).tolist()))

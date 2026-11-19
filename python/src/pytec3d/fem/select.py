@@ -154,7 +154,14 @@ def find_points(mesh, points: np.ndarray, tolerance: float = 1e-6) -> tuple[list
         if len(x) else np.zeros((0, 0), dtype=np.int64)
     ev = topo.sub("vertex", "elem")
     ve = CSR.of_pairs(ev.J, ev.rows, topo.n["vertex"])     # vertex -> elements
-    around = [np.unique(np.concatenate([ve.J[ve.I[v]:ve.I[v + 1]] for v in row])).tolist() for row in near]
+    # the elements around those vertices, per point, vectorised: (point, element) pairs, unique, split by point
+    v = near.reshape(-1)
+    counts = ve.I[v + 1] - ve.I[v]
+    from .entities import _ranges
+    elems = ve.J[_ranges(ve.I[v], counts)]
+    owner = np.repeat(np.repeat(np.arange(len(near)), near.shape[1] if near.ndim == 2 else 0), counts)
+    pairs = np.unique(np.stack([owner, elems], axis=1), axis=0) if elems.size else np.zeros((0, 2), dtype=np.int64)
+    around = np.split(pairs[:, 1], np.searchsorted(pairs[:, 0], np.arange(1, len(near))))
     inv = mfem.InverseElementTransformation()
     inv.SetElementTol(tolerance)
     inv.SetSolverType(mfem.InverseElementTransformation.Newton)   # unprojected: the tolerance decides (the
@@ -163,7 +170,7 @@ def find_points(mesh, points: np.ndarray, tolerance: float = 1e-6) -> tuple[list
 
     def locate(p, candidates):
         for e in candidates:
-            T = mesh.GetElementTransformation(e)   # PyMFEM: a new object, kept alive while inv uses it
+            T = mesh.GetElementTransformation(int(e))   # PyMFEM: a new object, kept alive while inv uses it
             inv.SetTransformation(T)
             ip = mfem.IntegrationPoint()
             if inv.Transform(mfem.Vector(p), ip) == inside:

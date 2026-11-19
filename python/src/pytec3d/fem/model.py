@@ -458,9 +458,10 @@ class Model:
 
     def marker(self, regions: list[Region] | set[int]) -> Any:
         """An attribute marker (mfem.intArray) of the given regions (or attribute numbers)."""
-        wanted = {r.attribute if isinstance(r, Region) else int(r) for r in regions}
+        from ._mfem import attribute_marker
+        wanted = [r.attribute if isinstance(r, Region) else int(r) for r in regions]
         n = max(len(self.regions), self.mesh.attributes.Max() if self.mesh.attributes.Size() else 0)
-        return mfem.intArray([1 if a in wanted else 0 for a in range(1, n + 1)])
+        return attribute_marker(wanted, n)
 
     # ---- parameters ----------------------------------------------------------------------------------------------
 
@@ -528,7 +529,8 @@ def ids_from_attribute_sets(mesh: Any) -> dict[str, np.ndarray]:
     for set_name in sets.GetAttributeSetNames():
         kind, _, value = set_name.partition(":")
         if kind in ID_NAMES and value.lstrip("-").isdigit():
-            for a in sets.GetAttributeSet(set_name).ToList():
+            from ._mfem import int_values
+            for a in int_values(sets.GetAttributeSet(set_name)):
                 by_attribute.setdefault(int(a), {})[kind] = int(value)
     attrs = np.asarray(mesh.GetAttributeArray(), dtype=np.int64).reshape(-1)
     top = int(max([*by_attribute, int(attrs.max()) if attrs.size else 0])) + 1

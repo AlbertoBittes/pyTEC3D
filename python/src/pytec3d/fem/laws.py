@@ -185,7 +185,8 @@ SCALAR_TRANSFORMS = {"_axi_q1": "np.array([v, 0.0])", "_axi_q2": "np.array([v, 0
 
 
 def build_coefficient(selection: LawSelection, coefficient: str, kind: str, scope: dict[str, Any], input_coeff: Any,
-                      input_dim: int, sign: float, factor: float, transform: str | None, keep: list[Any]) -> tuple[Any, int]:
+                      input_dim: int, sign: float, factor: float, transform: str | None, keep: list[Any],
+                      pointwise: bool = True) -> tuple[Any, int]:
     """The secant (@p kind "secant") or tangent of @p coefficient of a law, as a numba MFEM coefficient of the input
     coefficient (its value padded to 3 components): sign * factor * transform(value). Returns (coefficient, rank)."""
     d = selection.definition
@@ -249,17 +250,54 @@ def build_coefficient(selection: LawSelection, coefficient: str, kind: str, scop
     # compiled once per generated text and constants (the same law on several regions / steps)
     key = ("law", source, tuple(sorted((k, np.asarray(v).tobytes()) for k, v in consts.items())),
            tuple(sorted((k, glb[f"{k}_x"].tobytes(), glb[f"{k}_y"].tobytes()) for k in curves)))
-    if out_kind == "scalar":
+    rk = 0 if out_kind == "scalar" else (1 if out_kind == "vector2" else 2)
+    if not pointwise:   # evaluated at many points at once only (evaluate()): no MFEM coefficient compiled
+        c = _PointLaw()
+    elif out_kind == "scalar":
         c = jit.coefficient("scalar", fn, (input_coeff,), key=key)
-        rk = 0
     elif out_kind == "vector2":
         c = jit.coefficient("vector", fn, (input_coeff,), (2,), key=key)
-        rk = 1
     else:
         c = jit.coefficient("matrix", fn, (input_coeff,), (n, n), key=key)
-        rk = 2
     keep.extend([c, input_coeff])
+    c._law_batch = (fn, rk, n if rk == 2 else (2 if rk == 1 else 1), key)   # for evaluate() (vectorised)
     return c, rk
+
+
+class _PointLaw:
+    """A law for evaluate() only (the vectorised assembly): its generated function, no MFEM coefficient."""
+
+
+_BATCH: dict[Any, Any] = {}
+
+
+def evaluate(coefficient: Any, x: np.ndarray, inputs: np.ndarray) -> np.ndarray:
+    """The law of a coefficient made by build_coefficient at many points at once: @p x (n, 3) the coordinates,
+    @p inputs (n, d) its input there -> (n,) / (n, k) / (n, k, k). One compiled loop per law (numba, cached)."""
+    fn, rank, size, key = coefficient._law_batch
+    if key not in _BATCH:
+        from numba import njit
+        f = njit(fn)
+        if rank == 0:
+            def run(X, Y):
+                out = np.empty(X.shape[0])
+                for q in range(X.shape[0]):
+                    out[q] = f(X[q], Y[q])
+                return out
+        elif rank == 1:
+            def run(X, Y):
+                out = np.empty((X.shape[0], size))
+                for q in range(X.shape[0]):
+                    out[q] = f(X[q], Y[q])
+                return out
+        else:
+            def run(X, Y):
+                out = np.empty((X.shape[0], size, size))
+                for q in range(X.shape[0]):
+                    out[q] = f(X[q], Y[q])
+                return out
+        _BATCH[key] = njit(run)
+    return _BATCH[key](np.ascontiguousarray(x, dtype=float), np.ascontiguousarray(inputs, dtype=float))
 
 
 class _SampleCurve:

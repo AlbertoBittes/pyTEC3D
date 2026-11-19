@@ -42,6 +42,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import time
+
 import numpy as np
 
 from . import library
@@ -121,6 +123,9 @@ class DofSystem:
         self.law_selections = _laws.selections(model)
         self.field_coefficients = FieldCoefficients(self)
         self.newton_tolerance, self.max_newton = 1e-8, 30
+        #: "mfem": MFEM's NewtonSolver in residual form (systems without circuit scalars, laws in K terms), else the
+        #: own iteration (the change of the solution in the energy norm)
+        self.newton_solver = "mfem"
         self.newton_jacobian = "tangent"   # "secant": fixed-point (Picard) iterations, the same residual
         self._law_terms: list[tuple] = []
         self._law_inputs: dict[tuple, Any] = {}
@@ -148,6 +153,14 @@ class DofSystem:
         #: solver "mumps": MUMPS on the free DOFs only (P^T A P), its ordering ("metis", "parmetis", "scotch",
         #: "ptscotch", "amd", "pord", "auto"), the symbolic analysis reused across steps, MUMPS's own print level
         self.mumps_reduced, self.mumps_ordering, self.mumps_reuse, self.mumps_print_level = True, "auto", True, 0
+        #: nonlinear laws on vector H1 fields evaluated at the quadrature points in one vectorised pass per iterate
+        #: (QuadratureFunction coefficients) instead of per point inside each block integrator
+        self.law_quadrature, self.law_quadrature_order = True, None
+        #: law terms of one vector H1 field assembled in one element pass (the extension's tensor integrator)
+        self.law_fused = True
+        #: linear terms with vector H1 fields assembled in one element pass (the tensor integrator) instead of
+        #: blocks of scalar integrators joined
+        self.fused_assembly = True
         self.mumps_stats: dict = {}
         self.ams_regularization = 1e-4   # relative mass added to the zero-conductivity regions in the AMS matrix
         self._matrices: dict | None = None
@@ -274,7 +287,7 @@ class DofSystem:
         if field_name not in self.fields:
             raise ModelError(f"no DOF field {field_name}")
         n = self.mesh.bdr_attributes.Max() if self.mesh.bdr_attributes.Size() else 0
-        marker = mfem.intArray([1 if a in set(boundary_attributes) else 0 for a in range(1, n + 1)])
+        marker = _attribute_marker(boundary_attributes, n)
         self.keep.append(marker)
         if value is not None:
             self.keep.append(value)
@@ -291,7 +304,7 @@ class DofSystem:
         if field_name not in self.fields:
             raise ModelError(f"no DOF field {field_name}")
         n = self.mesh.bdr_attributes.Max() if self.mesh.bdr_attributes.Size() else 0
-        marker = mfem.intArray([1 if a in set(boundary_attributes) else 0 for a in range(1, n + 1)])
+        marker = _attribute_marker(boundary_attributes, n)
         self.boundary_loads.append((field_name, marker, value))
         self._load_forms = None
 
@@ -468,12 +481,43 @@ class DofSystem:
         kinds = (self.fields[term.trial.field].kind, self.fields[term.test.field].kind)
         for group in self._region_groups(regions):
             if "vh1" in kinds:
-                if law is not None:
-                    raise ModelError(f"the term {term}: nonlinear laws on vector H1 fields are not supported yet")
-                out.extend((f, c, vh1.integrator(kind, coeff)) for f, c, (kind, coeff) in self._vh1_integrators(term, group))
+                for f, c, (kind, coeff) in self._vh1_integrators(term, group, law):
+                    integ = vh1.integrator(kind, coeff)
+                    rule = getattr(coeff, "_qf_rule", None)
+                    if rule is not None:   # a QuadratureFunction coefficient: the rule of its space
+                        integ.SetIntRule(rule)
+                    out.append((f, c, integ))
             else:
-                out.extend((0, 0, integ) for integ in self._group_integrators(term, group, law))
+                integs = self._group_integrators(term, group, law)
+                if law is not None and self.law_quadrature and self._law_qs is not None and self._law_qs[1] is not None:
+                    for integ in integs:   # the law at the points of the QuadratureSpace: its rule
+                        integ.SetIntRule(self._law_qs[1])
+                out.extend((0, 0, integ) for integ in integs)
         return out
+
+    def _law_qf_coefficient(self, term: library.Term, regions: list[Region], law: tuple, transform: Any, r_power: int,
+                            factor: Any) -> tuple[Any, int]:
+        """A law coefficient read from a QuadratureFunction: the law evaluated once per iterate at all the points
+        (laws.evaluate on its input projected by MFEM), scalar / vector / matrix QuadratureFunction coefficient (the
+        integrators use the rule of the space), times r^r_power (axisymmetric weights)."""
+        law_obj, rank = self._law_coefficient(term, regions, law, transform, 0, factor, pointwise=False)
+        values = self._law_point_values(law_obj)
+        qs = self._law_qs[0]
+        store = self._law_qs[3]
+        key = ("qfc", id(law_obj))
+        width = int(np.prod(values.shape[1:])) if values.ndim > 1 else 1
+        if key not in store:
+            qf = mfem.QuadratureFunction(qs, width)
+            if rank == 0:
+                c = mfem.QuadratureFunctionCoefficient(qf)
+            elif rank == 1:
+                c = mfem.VectorQuadratureFunctionCoefficient(qf)
+            else:
+                c = _ext().matrix_qf_coefficient(qf, values.shape[1], values.shape[2])
+            store[key] = (qf, c, self.coefficients._weighted((c, rank), r_power))
+        qf, _, weighted = store[key]
+        qf.GetDataArray()[:] = values.reshape(-1)
+        return weighted
 
     def _coefficient_rank(self, term: library.Term, regions: list[Region]) -> int:
         if term.coefficient is None:
@@ -483,16 +527,17 @@ class DofSystem:
             return int(np.ndim(scope[term.coefficient]))
         return int(np.ndim(self.model.element_loads[term.coefficient])) - 1   # an element load: one row per element
 
-    def _vh1_integrators(self, term: library.Term, regions: list[Region]) -> list[tuple[int, int, Any]]:
+    def _vh1_integrators(self, term: library.Term, regions: list[Region], law: tuple | None = None
+                         ) -> list[tuple[int, int, Any]]:
         """The terms with a vector H1 field as blocks of scalar integrators per (test, trial) component (vector_h1.py):
         exact for any coefficient; in cylindrical components when a rotation axis is set (rotational periodicity)."""
         ft, fv = self.fields[term.trial.field], self.fields[term.test.field]
         Pt = vh1.operand_map(ft.kind == "vh1", term.trial.operator, self.dim)
         Pv = vh1.operand_map(fv.kind == "vh1", term.test.operator, self.dim)
-        return self._vh1_blocks(term, regions, Pv, Pt, fv, ft)
+        return self._vh1_blocks(term, regions, Pv, Pt, fv, ft, law)
 
     def _vh1_blocks(self, term: library.Term, regions: list[Region], Pv: np.ndarray, Pt: np.ndarray,
-                    fv: FieldSpace, ft: FieldSpace | None) -> list[tuple[int, int, Any]]:
+                    fv: FieldSpace, ft: FieldSpace | None, law: tuple | None = None) -> list[tuple[int, int, Any]]:
         """[(f, c, (kind, coefficient))] of the nonzero blocks of D = P_v^T C P_t (ft None: a load, W_t = 1)."""
         dim = self.dim
         rank = self._coefficient_rank(term, regions)
@@ -502,6 +547,15 @@ class DofSystem:
         if frame and dim != 3:
             raise ModelError("vector H1 fields in cylindrical components: 3D only")
         fr_v, fr_t = frame and vec_v, frame and vec_t
+        if law is not None and (fr_v or fr_t):
+            raise ModelError(f"the term {term}: nonlinear laws on vector H1 fields in cylindrical components are not "
+                             "supported yet")
+        law_tensor = None
+        if law is not None:   # the law's tensor coefficient (numba, of the iterate); each block a linear map of it
+            law_tensor, law_rank = self._law_coefficient(term, regions, law, None, 0, self._length)
+            if law_rank not in (0, 2) or dim != 3:
+                raise ModelError(f"the term {term}: a law on a vector H1 field needs a scalar or a 3 x 3 tensor (3D)")
+            rank = law_rank
         axis, center = (self.rotation_axis if frame else (np.zeros(3), np.zeros(3)))
         # the zero pattern of the blocks, from a random coefficient of the rank (the same on all the ranks)
         rng = np.random.default_rng(12345)
@@ -518,7 +572,12 @@ class DofSystem:
                     blk = vh1.block(vec_v, vec_t, dim, f, c, kind)
                     if np.max(np.abs(blk(sample))) <= tol:
                         continue
-                    if fr_v or fr_t:
+                    if law_tensor is not None and self._law_quadrature() is not None and self._law_qs[1] is not None:
+                        coeff = self._law_qf_block(law_tensor, (f, c, kind), lambda C, blk=blk: blk(D(C, rank)), rank)
+                    elif law_tensor is not None:
+                        coeff = vh1.law_block(kind, lambda C, blk=blk: blk(D(C, rank)), law_tensor, rank,
+                                              self.coefficients.keep)
+                    elif fr_v or fr_t:
                         packed = self.coefficients.build(
                             term.coefficient, term.sign, regions, dim,
                             lambda v, r, f=f, c=c, kind=kind: vh1.pack(D(v, r), f, c, kind, fr_v, fr_t, axis, center))[0]
@@ -538,6 +597,9 @@ class DofSystem:
         rp = 1 if axi else 0
 
         def C(transform=None, r_power=rp, factor=None):
+            if law is not None and self.law_quadrature and self._law_quadrature() is not None \
+                    and self._law_qs[1] is not None:
+                return self._law_qf_coefficient(term, regions, law, transform, r_power, factor or self._length)
             if law is not None:
                 return self._law_coefficient(term, regions, law, transform, r_power, factor or self._length)
             return self.coefficients.build(term.coefficient, term.sign, regions, self.dim, transform,
@@ -655,7 +717,7 @@ class DofSystem:
         return self._law_inputs[key]
 
     def _law_coefficient(self, term: library.Term, regions: list[Region], law: tuple, transform: Any, r_power: int,
-                         factor: Any) -> tuple[Any, int]:
+                         factor: Any, pointwise: bool = True) -> tuple[Any, int]:
         sel, kind = law
         names = {None: None if self.dim == 3 else "_first2", _zz: "_zz", _rt_c_r: "_rt_c_r", _c22: "_c22",
                  _axi_q1: "_axi_q1", _axi_q2: "_axi_q2"}
@@ -665,15 +727,67 @@ class DofSystem:
         if len(factors) != 1:
             raise ModelError(f"law {sel.name}: regions with different out-of-plane lengths in one term")
         key = (_term_key(term), sel.name, sel.row, kind, tuple(r.attribute for r in regions), names[transform], r_power,
-               factors_key := tuple(sorted(factors)))
+               factors_key := tuple(sorted(factors)), pointwise)
         if key in self._law_coefficients:   # compiled once: it reads the iterate through the grid functions
             return self._law_coefficients[key]
         del factors_key
         inp = self._law_input(sel, regions)
         c, rank = _laws.build_coefficient(sel, term.coefficient, kind, self.coefficients.scopes[regions[0].attribute],
-                                          inp, inp.GetVDim(), term.sign, factors.pop(), names[transform], self.keep)
+                                          inp, inp.GetVDim(), term.sign, factors.pop(), names[transform], self.keep,
+                                          pointwise=pointwise)
+        c._law_input = inp
+        c._law_selection = (sel, regions)
         self._law_coefficients[key] = self.coefficients._weighted((c, rank), r_power)
         return self._law_coefficients[key]
+
+    def _law_quadrature(self) -> tuple | None:
+        """(QuadratureSpace, rule, point coordinates) of the vectorised law path, None when it does not apply (meshes
+        of several geometries: the integrators take one rule; self.law_quadrature False). Order 2 p + 1 (p the highest
+        field order; law_quadrature_order to change it)."""
+        if "_law_qs" not in self.__dict__:
+            self._law_qs = None
+            topo = self.model.topology
+            geoms = np.unique(topo._geometries("elem"))
+            from ._mfem import MPI
+            comm = self.model.comm if hasattr(self.model.comm, "allgather") else MPI.COMM_WORLD
+            all_geoms = set().union(*comm.allgather({int(g) for g in geoms}))
+            if self.law_quadrature and all_geoms:
+                # 2 p + 1 (Gauss 2 x 2 x 2 for linear hexahedra): the rule of the old solver (libMesh's default) - the
+                # law is evaluated at these points, the nonlinear solution depends on them
+                order = self.law_quadrature_order or (2 * max(f.order for f in self.fields.values()) + 1)
+                qs = mfem.QuadratureSpace(self.mesh, order)
+                # one rule for the block integrators (one geometry); the fused integrator reads its space's rules
+                rule = mfem.IntRules.Get(int(next(iter(all_geoms))), order) if len(all_geoms) == 1 else None
+                xq = mfem.QuadratureFunction(qs, 3)
+                coords = mfem.VectorGridFunctionCoefficient(topo._coordinates())
+                coords.Project(xq)
+                X = np.array(xq.GetDataArray()).reshape(-1, 3) if self.mesh.SpaceDimension() == 3 else \
+                    np.hstack([np.array(xq.GetDataArray()).reshape(-1, 2), np.zeros((qs.GetSize(), 1))])
+                self._law_qs = (qs, rule, X, {})
+        return self._law_qs
+
+    def _law_qf_block(self, law: Any, block: tuple, block_of: Any, rank: int) -> Any:
+        """A block coefficient of a law term on the vector H1 path, vectorised: the law evaluated once per iterate at
+        all the quadrature points (its input projected by MFEM, the law in one compiled loop: laws.evaluate), the block
+        = L vec(law) (numpy) stored in a QuadratureFunction, read by the integrators through its coefficient."""
+        qs, rule, X, store = self._law_qs
+        values = self._law_point_values(law).reshape(len(X), -1)
+        basis = [1.0] if rank == 0 else [np.eye(9)[k].reshape(3, 3) for k in range(9)]
+        L = np.stack([np.asarray(block_of(e), dtype=float).reshape(-1) for e in basis], axis=1)   # (out, n)
+        key = (id(law), block)
+        if key not in store:
+            qf = mfem.QuadratureFunction(qs, L.shape[0])
+            if block[2] == "vv":
+                c = mfem.QuadratureFunctionCoefficient(qf)
+            elif block[2] == "gg":
+                c = _ext().matrix_qf_coefficient(qf, 3, 3)
+            else:
+                c = mfem.VectorQuadratureFunctionCoefficient(qf)
+            c._qf_rule = rule
+            store[key] = (qf, c)
+        qf, c = store[key]
+        qf.GetDataArray()[:] = (values @ L.T).reshape(-1)
+        return c
 
     def _tangent(self, term: library.Term, sel, region: Region) -> bool:
         """The Jacobian of a law term uses the tangent when its trial (dt included) is a trial of the law input with a
@@ -682,13 +796,19 @@ class DofSystem:
                   for t in self.field_coefficients.terms(sel.input, region) if t.trial is not None and t.coefficient is None}
         return (term.trial.field, term.trial.operator, term.trial.dt) in trials
 
-    def _assemble_law_matrices(self, kind: str) -> dict[tuple[str, str, str], Any]:
+    def _assemble_law_matrices(self, kind: str, products: bool = False) -> dict[tuple[str, str, str], Any]:
         """The law terms with their secant (@p kind "secant") or their Jacobian coefficient ("jacobian": tangent or
         secant by term) at the current iterate (the solution and velocity grid functions)."""
         forms: dict[tuple[str, str, str], Any] = {}
+        self._law_values = {}   # the law at the quadrature points of this iterate (vectorised path), per coefficient
+        fused: dict[tuple, list] = {}
         for term, sel, regions in self._law_terms:
             which = "secant" if kind == "secant" or self.newton_jacobian == "secant" else (
                 "tangent" if self._tangent(term, sel, regions[0]) else "secant")
+            if self._fused_law(term):
+                fused.setdefault((term.matrix, term.test.field, tuple(r.attribute for r in regions)), []).append(
+                    (term, sel, regions, which))
+                continue
             integs = self._integrators(term, regions, (sel, which))
             marker = self.model.marker(regions)
             k = (term.matrix, term.test.field, term.trial.field)
@@ -697,7 +817,156 @@ class DofSystem:
             for i, j, integ in integs:
                 forms[k][(i, j)].AddDomainIntegrator(integ, marker)
             forms[k][(0, 0)]._keep = getattr(forms[k][(0, 0)], "_keep", []) + [*integs, marker]
-        return {k: self._join(f) for k, f in forms.items()}
+        # zeros kept (skip_zeros 0): the sparsity does not depend on the iterate (B = 0: zero off-diagonal tangent
+        # entries), so a direct solver's symbolic analysis stays valid across the Newton iterations and the steps
+        out = {k: self._join(f, skip_zeros=0) for k, f in forms.items()}
+        self._law_products = {}
+        for (m, fname, attrs), items in fused.items():
+            k = (m, fname, fname)
+            if products and m == "K" and self._law_qs[1] is not None:
+                # the secant is needed only through S u_k (the Newton right-hand side): its residual vector at the
+                # current iterate, no matrix (the solution grid functions hold u_k)
+                v = self._fused_law_product(fname, attrs, items)
+                if k in self._law_products:
+                    v.GetDataArray()[:] += self._law_products[k].GetDataArray()
+                self._law_products[k] = v
+                continue
+            A = self._fused_law_matrix(fname, attrs, items)
+            out[k] = mfem.Add(1.0, out[k], 1.0, A) if k in out else A
+        return out
+
+    def _fused_law_D(self, items: list) -> np.ndarray:
+        """D (points, W, W) of the law terms of a fused group at the current iterate."""
+        D = None
+        for term, sel, regions, which in items:
+            law, rank = self._law_coefficient(term, regions, (sel, which), None, 0, self._length, pointwise=False)
+            values = self._law_point_values(law)
+            Pt = vh1.operand_map(True, term.trial.operator, self.dim)
+            Pv = vh1.operand_map(True, term.test.operator, self.dim)
+            C = values.reshape(-1, 3, 3) if rank == 2 else values.reshape(-1)
+            d = vh1.d_function(Pv, Pt, self.dim)(C, rank)
+            D = d if D is None else D + d
+        return D
+
+    def _fused_law_product(self, fname: str, attrs: tuple, items: list) -> Any:
+        """S u (true DOFs) of the law terms of a fused group, matrix free: w(u) = [u, grad u] at the points (MFEM's
+        vectorised QuadratureInterpolator), q = D w (numpy), the extension's linear form integrator of q . w(v)."""
+        f = self.fields[fname]
+        qs, _, X, store = self._law_qs
+        t0 = time.perf_counter()
+        D = self._fused_law_D(items)
+        gf = self.solution[fname]
+        qv, qg = mfem.QuadratureFunction(qs, f.ncomp), mfem.QuadratureFunction(qs, 3 * f.ncomp)
+        mfem.VectorGridFunctionCoefficient(gf).Project(qv)
+        mfem.GradientGridFunctionCoefficient(gf).Project(qg)
+        # gradients: MFEM's layout gf_vdim x sdim (component fastest) -> w's order d_b u_c at 3 c + b
+        grads = np.array(qg.GetDataArray()).reshape(-1, 3, f.ncomp).transpose(0, 2, 1).reshape(-1, 3 * f.ncomp)
+        w = np.hstack([np.array(qv.GetDataArray()).reshape(-1, f.ncomp), grads])
+        q = np.matmul(D, w[:, :, None])[:, :, 0]
+        key = ("lf", fname, attrs)
+        if key not in store:
+            qq = mfem.QuadratureFunction(qs, q.shape[1])
+            lf = mfem.ParLinearForm(f.fes)
+            integ = _ext().vector_h1_tensor_lf_integrator(qq, f.ncomp)
+            marker = self.model.marker(set(attrs))
+            lf.AddDomainIntegrator(integ, marker)
+            store[key] = (lf, integ, marker, qq)
+        lf, _, _, qq = store[key]
+        qq.GetDataArray()[:] = q.reshape(-1)
+        t1 = time.perf_counter()
+        lf.Assemble()
+        v = lf.ParallelAssemble()
+        prof = self.__dict__.setdefault("law_profile", {})
+        prof["residual values"] = prof.get("residual values", 0.0) + t1 - t0
+        prof["residual assembly"] = prof.get("residual assembly", 0.0) + time.perf_counter() - t1
+        return v
+
+    def _fused_law(self, term: library.Term) -> bool:
+        """A law term assembled in one pass by the tensor integrator (vector H1 test and trial of the same field,
+        Cartesian components, the vectorised law path)."""
+        ft, fv = self.fields[term.trial.field], self.fields[term.test.field]
+        return (self.law_fused and ft is fv and ft.kind == "vh1" and self.rotation_axis is None and self.dim == 3
+                and self._law_quadrature() is not None)
+
+    def _fused_law_matrix(self, fname: str, attrs: tuple, items: list) -> Any:
+        """The law terms of a vector H1 field on some regions, at the current iterate, as one matrix: D = sum of
+        P_v^T C(law) P_t per point (numpy, W x W), one QuadratureFunction, the tensor integrator of the extension
+        on the vector space (all the components in one element pass), zeros kept (a fixed sparsity)."""
+        f = self.fields[fname]
+        qs, _, X, store = self._law_qs
+        prof = self.__dict__.setdefault("law_profile", {})
+        t0 = time.perf_counter()
+        D = self._fused_law_D(items)
+        W = D.shape[-1]
+        t1 = time.perf_counter()
+        key = ("fused", fname, attrs)
+        if key not in store:
+            store[key] = mfem.QuadratureFunction(qs, W * W)
+        qf = store[key]
+        qf.GetDataArray()[:] = D.reshape(-1)
+        # one form per (field, regions), kept: its finalized sparsity is reused - the next assemblies add the element
+        # matrices into the existing CSR structure (zeroed) instead of building a new sparse matrix
+        fkey = ("form", fname, attrs)
+        if fkey not in store:
+            form = mfem.ParBilinearForm(f.fes)
+            integ = _ext().vector_h1_tensor_integrator(qf, f.ncomp)
+            marker = self.model.marker(set(attrs))
+            form.AddDomainIntegrator(integ, marker)
+            store[fkey] = (form, integ, marker)
+            fresh = True
+        else:
+            fresh = False
+        form = store[fkey][0]
+        t2 = time.perf_counter()
+        if not fresh:
+            form.SpMat().GetDataArray()[:] = 0.0   # zero-copy view of the CSR values
+        form.Assemble(0)
+        form.Finalize(0)
+        t3 = time.perf_counter()
+        A = form.ParallelAssemble()
+        t4 = time.perf_counter()
+        for k, v in (("law values + D", t1 - t0), ("qf copy + setup", t2 - t1), ("element assembly", t3 - t2),
+                     ("ParallelAssemble", t4 - t3)):
+            prof[k] = prof.get(k, 0.0) + v
+        A._keep = (store[fkey], qf)
+        return A
+
+    def _law_point_values(self, law: Any) -> np.ndarray:
+        """The law at all the quadrature points of the vectorised path at the current iterate (cached per assembly):
+        its input projected by MFEM (Coefficient::Project), the law in one compiled loop (laws.evaluate)."""
+        values = self._law_values.get(id(law))
+        if values is None:
+            qs, rule, X, _ = self._law_qs
+            inp = law._law_input
+            Y = self._curl_at_points(law) if rule is not None else None
+            if Y is None:
+                yq = mfem.QuadratureFunction(qs, inp.GetVDim())
+                inp.Project(yq)
+                Y = np.array(yq.GetDataArray()).reshape(-1, inp.GetVDim())
+            values = _laws.evaluate(law, X, Y)
+            self._law_values[id(law)] = values
+        return values
+
+    def _curl_at_points(self, law: Any) -> np.ndarray | None:
+        """The law input at the quadrature points when it is s curl(u) of a vector H1 field u (B = curl A): the
+        gradients of u by MFEM's vectorised QuadratureInterpolator (GradientGridFunctionCoefficient::Project, one
+        geometry), the curl in numpy; None otherwise (the input projected point by point)."""
+        sel, regions = law._law_selection
+        terms = {(t.trial, t.coefficient, t.sign) for r in regions for t in self.field_coefficients.terms(sel.input, r)}
+        if len(terms) != 1:
+            return None
+        trial, cname, sign = terms.pop()
+        if trial is None or cname is not None or trial.operator != "curl" or trial.dt:
+            return None
+        f = self.fields[trial.field]
+        if f.kind != "vh1" or self.rotation_axis is not None:
+            return None
+        qs = self._law_qs[0]
+        qg = mfem.QuadratureFunction(qs, 9)
+        mfem.GradientGridFunctionCoefficient(self.solution[trial.field]).Project(qg)
+        # MFEM's layout gf_vdim x sdim (column major: the component fastest): d_b u_c at c + 3 b
+        G = np.array(qg.GetDataArray()).reshape(-1, 3, 3).transpose(0, 2, 1)      # G[q, c, b] = d_b u_c
+        return sign * np.stack([G[:, 2, 1] - G[:, 1, 2], G[:, 0, 2] - G[:, 2, 0], G[:, 1, 0] - G[:, 0, 1]], axis=1)
 
     def _component_forms(self, ft: FieldSpace, fv: FieldSpace) -> dict[tuple[int, int], Any]:
         """The bilinear forms of a (test, trial) field pair per (test, trial) component, on the scalar spaces."""
@@ -706,12 +975,12 @@ class DofSystem:
                 for i in range(fv.ncomp) for j in range(ft.ncomp)}
 
     @staticmethod
-    def _join(forms: dict[tuple[int, int], Any]) -> Any:
+    def _join(forms: dict[tuple[int, int], Any], skip_zeros: int = 1) -> Any:
         """Assembles component forms and joins them into one matrix (byNODES true DOFs of vector H1 fields)."""
         mats = {}
         for ij, form in forms.items():
-            form.Assemble()
-            form.Finalize()
+            form.Assemble(skip_zeros)
+            form.Finalize(skip_zeros)
             mats[ij] = form.ParallelAssemble()
         if len(mats) == 1:
             A = mats[(0, 0)]
@@ -738,6 +1007,7 @@ class DofSystem:
         if self._matrices is not None:
             return self._matrices
         forms: dict[tuple[str, str, str], Any] = {}
+        fused: dict[tuple, list] = {}
         self._mass_regions = {}      # (matrix, ND field) -> attributes with a (c u, v) term
         self._gauge_coupling = {}    # (matrix, ND field) -> attributes with a (c grad V, u) term (V in H1)
         self._potentials = {}        # ND field -> {H1 field V: matrix of its (c grad V, u) term}
@@ -764,10 +1034,13 @@ class DofSystem:
             if fv.nedelec and not ft.nedelec and ops == ("grad", "value"):
                 self._gauge_coupling.setdefault((k[0], fv.name), set()).update(attrs)
                 self._potentials.setdefault(fv.name, {})[ft.name] = k[0]
-            if k not in forms:
-                forms[k] = self._component_forms(ft, fv)
             if not regions:
                 continue
+            if self._fused_linear(term):
+                fused.setdefault((k, tuple(sorted(r.attribute for r in regions))), []).append((term, regions))
+                continue
+            if k not in forms:
+                forms[k] = self._component_forms(ft, fv)
             integs = self._integrators(term, regions)
             marker = self.model.marker(regions)
             self.keep.extend([*integs, marker])
@@ -775,8 +1048,77 @@ class DofSystem:
                 forms[k][(i, j)].AddDomainIntegrator(integ, marker)
         mats = {k: self._join(f) for k, f in forms.items()}
         self.keep.extend(forms.values())
+        for (k, attrs), items in fused.items():
+            A = self._fused_linear_matrix(k, attrs, items)
+            mats[k] = mfem.Add(1.0, mats[k], 1.0, A) if k in mats else A
         self._matrices = mats
         return mats
+
+    def _fused_linear(self, term: library.Term) -> bool:
+        """A linear term assembled in one element pass by the tensor integrator: a vector H1 test or trial, the other
+        H1 too (vector or scalar), Cartesian components (not the cylindrical frame of a rotation axis)."""
+        ft, fv = self.fields[term.trial.field], self.fields[term.test.field]
+        kinds = {ft.kind, fv.kind}
+        return (self.fused_assembly and "vh1" in kinds and kinds <= {"vh1", "h1"} and self.rotation_axis is None
+                and ft.order == fv.order)
+
+    def _quadrature(self, order: int) -> tuple:
+        """(QuadratureSpace of @p order, its point coordinates (n, 3)), cached."""
+        cache = self.__dict__.setdefault("_qspaces", {})
+        if order not in cache:
+            qs = mfem.QuadratureSpace(self.mesh, order)
+            xq = mfem.QuadratureFunction(qs, self.mesh.SpaceDimension())
+            mfem.VectorGridFunctionCoefficient(self.model.topology._coordinates()).Project(xq)
+            X = np.array(xq.GetDataArray()).reshape(-1, self.mesh.SpaceDimension())
+            if X.shape[1] < 3:
+                X = np.hstack([X, np.zeros((len(X), 3 - X.shape[1]))])
+            cache[order] = (qs, X)
+        return cache[order]
+
+    def _coefficient_at_points(self, term: library.Term, regions: list[Region], qs: Any) -> tuple[np.ndarray, int]:
+        """The coefficient of a (linear) term at the points of @p qs (MFEM: Coefficient::Project), row major:
+        (n,), (n, dim) or (n, dim, dim); with its rank."""
+        coeff, rank = self.coefficients.build(term.coefficient, term.sign, regions, self.dim)
+        if rank == 0:
+            qf = mfem.QuadratureFunction(qs, 1)
+            coeff.Project(qf)
+            return np.array(qf.GetDataArray()), 0
+        if rank == 1:
+            qf = mfem.QuadratureFunction(qs, coeff.GetVDim())
+            coeff.Project(qf)
+            return np.array(qf.GetDataArray()).reshape(-1, coeff.GetVDim()), 1
+        h, w = coeff.GetHeight(), coeff.GetWidth()
+        qf = mfem.QuadratureFunction(qs, h * w)
+        coeff.Project(qf, True)   # transposed: row major per point
+        return np.array(qf.GetDataArray()).reshape(-1, h, w), 2
+
+    def _fused_linear_matrix(self, k: tuple, attrs: tuple, items: list) -> Any:
+        """The linear terms (matrix, test, trial) of some regions as one matrix: D = sum of P_v^T C P_t per point
+        (C: the coefficient projected on the points), the tensor integrator (a mixed form for a scalar side)."""
+        _, test, trial = k
+        fv, ft = self.fields[test], self.fields[trial]
+        order = 2 * max(fv.order, ft.order) + 2 * self.model.topology.mesh_order
+        qs, _ = self._quadrature(order)
+        D = None
+        for term, regions in items:
+            C, rank = self._coefficient_at_points(term, regions, qs)
+            Pt = vh1.operand_map(ft.kind == "vh1", term.trial.operator, self.dim)
+            Pv = vh1.operand_map(fv.kind == "vh1", term.test.operator, self.dim)
+            d = vh1.d_function(Pv, Pt, self.dim)(C, rank)
+            D = d if D is None else D + d
+        Wv, Wt = D.shape[-2:]
+        qf = mfem.QuadratureFunction(qs, Wv * Wt)
+        qf.GetDataArray()[:] = D.reshape(-1)
+        vt, vu = fv.ncomp if fv.kind == "vh1" else 1, ft.ncomp if ft.kind == "vh1" else 1
+        integ = _ext().vector_h1_tensor_integrator(qf, vt, vu)
+        form = mfem.ParBilinearForm(fv.fes) if fv is ft else mfem.ParMixedBilinearForm(ft.fes, fv.fes)
+        marker = self.model.marker(set(attrs))
+        form.AddDomainIntegrator(integ, marker)
+        form.Assemble()
+        form.Finalize()
+        A = form.ParallelAssemble()
+        self.keep.extend([qf, integ, form, marker])
+        return A
 
     def assemble_loads(self) -> dict[str, Any]:
         """{test field: true DOF vector} of the F terms with the current loads (assembled at every call)."""
@@ -871,7 +1213,150 @@ class DofSystem:
             report, new_u, hist = self._solve_step(time, scheme, solver, None)
             self._commit(time, scheme, new_u, hist)
             return report
+        if self.newton_solver == "mfem" and not self.scalars and all(t.matrix == "K" for t, _, _ in self._law_terms):
+            return self._newton_mfem(time, scheme, solver)
         return self._newton(time, scheme, solver)
+
+    def _newton_mfem(self, time: float, scheme: TimeScheme, solver: str) -> dict:
+        """The Newton iterations of a step with nonlinear laws by MFEM's NewtonSolver, in residual form: R(u) =
+        A u + L(u) - b (A = K + c_v C + c_a M of the linear terms, L the law terms at u - their residual vectors on
+        the fused path, else secant matrix products -, b = F - C h_v - M h_a), zero on the essential DOFs; its
+        gradient J = A + the law Jacobians, eliminated and solved by the solver of the step (MUMPS or Krylov) with
+        homogeneous conditions. Converged when ||R|| <= newton_tolerance ||R_0||."""
+        comm = self.mesh.GetComm()
+        names = self.names
+        coeff = {"K": 1.0, "C": scheme.c_v, "M": scheme.c_a}
+        lin = self.assemble_matrices()
+        loads = self.assemble_loads()
+        ess, X = self._essential_state()
+        hist = self._history(scheme)
+        offsets = self.offsets
+        state = {"x": None, "system": None, "norms": [], "solves": 0, "iterations": 0, "refinements": 0}
+        system_ref = self
+
+        def set_iterate(x):
+            for i, n in enumerate(names):
+                v = mfem.Vector(np.ascontiguousarray(x.GetBlock(i).GetDataArray() if hasattr(x, "GetBlock") else
+                                                     x.GetDataArray()[offsets[i]:offsets[i + 1]]))
+                self.solution[n].SetFromTrueDofs(v)
+
+        def blocks_of(x):
+            a = np.asarray(x.GetDataArray())
+            return {n: a[offsets[i]:offsets[i + 1]] for i, n in enumerate(names)}
+
+        def gradient_system(x):
+            # J at x (cached for the same iterate): the law Jacobians added to the linear matrices, eliminated
+            key = np.asarray(x.GetDataArray()).tobytes()
+            if state["x"] == key and state["system"] is not None:
+                return state["system"]
+            set_iterate(x)
+            JS = self._assemble_law_matrices("jacobian")
+            eff = dict(lin)
+            for k, A in JS.items():
+                eff[k] = mfem.Add(1.0, eff[k], 1.0, A) if k in eff else A
+            self._matrices_eff = eff
+            self._matrix_version += 1
+            system, _ = self._linear_system(scheme, list(ess), solver)
+            for i, held in system["held"].items():
+                ess[i] = held
+            state["x"], state["system"] = key, system
+            return system
+
+        # the right-hand side b (its loads made compatible through the system at the initial iterate)
+        X0 = mfem.Vector(X.Size())
+        X0.Assign(X)
+        system0 = gradient_system(X0)
+        if system0["triangular"] or system0["held"]:
+            # block substitution (static A-V, T-phi, PHI3D) or held fields: not validated in residual form yet (PHI3D
+            # converged to a wrong solution): the own iteration
+            self._matrices_eff = None
+            self._matrix_version += 1
+            return self._newton(time, scheme, solver)
+        b_full = self._full_rhs(system0, lin, loads, hist, None)
+        bvec = np.concatenate([b_full[n].GetDataArray() for n in names])
+        ess_idx = [np.asarray(_np(e, np.int64)) + int(offsets[i]) for i, e in enumerate(ess)]
+        ess_all = np.concatenate(ess_idx) if ess_idx else np.zeros(0, np.int64)
+
+        class _NewtonResidual(mfem.Operator):
+            def __init__(self, n):
+                mfem.Operator.__init__(self, n)
+
+            def Mult(self, x, y):
+                set_iterate(x)
+                u = blocks_of(x)
+                r = np.zeros(x.Size())
+                ro = {n: r[offsets[i]:offsets[i + 1]] for i, n in enumerate(names)}
+                for (m, test, trial), A in lin.items():
+                    if test in ro and trial in u and coeff[m] != 0.0:
+                        out = mfem.Vector(ro[test].size)
+                        A.Mult(mfem.Vector(np.ascontiguousarray(u[trial])), out)
+                        ro[test] += coeff[m] * out.GetDataArray()
+                SS = system_ref._assemble_law_matrices("secant", products=True)
+                for (m, test, trial), A in SS.items():
+                    out = mfem.Vector(ro[test].size)
+                    A.Mult(mfem.Vector(np.ascontiguousarray(u[trial])), out)
+                    ro[test] += out.GetDataArray()
+                for (m, test, trial), v in system_ref._law_products.items():
+                    ro[test] += v.GetDataArray()
+                r -= bvec
+                r[ess_all] = 0.0
+                y.GetDataArray()[:] = r
+                state["norms"].append(float(np.sqrt(comm.allreduce(float(r @ r)))) if hasattr(comm, "allreduce")
+                                      else float(np.linalg.norm(r)))
+
+            def GetGradient(self, x):
+                gradient_system(x)
+                return self
+
+        class _JacobianSolve(mfem.Solver):
+            def __init__(self, n):
+                mfem.Solver.__init__(self, n)
+
+            def SetOperator(self, op):
+                pass
+
+            def Mult(self, r, c):
+                system = state["system"]
+                Bv = mfem.BlockVector(offsets)
+                Bv.GetDataArray()[:] = r.GetDataArray()
+                Z = mfem.BlockVector(offsets)
+                Z.Assign(0.0)
+                system_ref._field_rhs(system, Bv, Z, ess, values=False)
+                its, refs = system_ref._solve(system, Bv, Z, ess)
+                state["solves"] += 1
+                state["iterations"] += its
+                state["refinements"] += refs
+                c.GetDataArray()[:] = Z.GetDataArray()
+
+        n = int(offsets[len(names)])
+        F, Jinv = _NewtonResidual(n), _JacobianSolve(n)
+        newton = mfem.NewtonSolver(comm)
+        newton.iterative_mode = True
+        newton.SetSolver(Jinv)
+        newton.SetOperator(F)
+        newton.SetRelTol(self.newton_tolerance)
+        newton.SetAbsTol(0.0)
+        newton.SetMaxIter(self.max_newton)
+        newton.SetPrintLevel(-1)
+        x = mfem.Vector(n)
+        x.Assign(X)
+        b = mfem.Vector()
+        newton.Mult(b, x)
+        self._matrices_eff = None
+        self._matrix_version += 1
+        new_u = {nm: v.copy() for nm, v in blocks_of(x).items()}
+        for name in self.carriers:
+            new_u[name] = np.zeros(self.fields[name].fes.GetTrueVSize())
+        self._commit(time, scheme, new_u, hist)
+        norms = state["norms"]
+        system = state["system"]
+        return {"time": time, "fields": names, "dofs": self.global_true_size, "solver": system["name"],
+                "symmetric": system["symmetric"], "reused": False, "iterations": state["iterations"] or None,
+                "refinements": state["refinements"], "scalars": {},
+                "true_residual": norms[-1] / norms[0] if norms and norms[0] > 0 else 0.0,
+                "converged": bool(newton.GetConverged()),
+                "newton": [v / norms[0] if norms[0] > 0 else 0.0 for v in norms[1:]],
+                "newton_solver": "MFEM NewtonSolver", "linear_solves": state["solves"]}
 
     def _newton(self, time: float, scheme: TimeScheme, solver: str) -> dict:
         """Newton iterations of a step with nonlinear laws: each iteration is a linear step with the Jacobian
@@ -895,7 +1380,8 @@ class DofSystem:
                 self.solution[n].SetFromTrueDofs(tmp)
                 self.field_coefficients.set_velocity(n, v_k[n])
             JS = self._assemble_law_matrices("jacobian")
-            SS = self._assemble_law_matrices("secant")
+            SS = self._assemble_law_matrices("secant", products=True)
+            SV = self._law_products   # S u_k as vectors (fused vector H1 terms), the other secants as matrices
             eff = dict(lin)
             for k, A in JS.items():
                 eff[k] = mfem.Add(1.0, eff[k], 1.0, A) if k in eff else A
@@ -909,6 +1395,8 @@ class DofSystem:
                 A.AddMult(x, y, 1.0)
                 if (m, test, trial) in SS:
                     SS[(m, test, trial)].AddMult(x, y, -1.0)
+                if (m, test, trial) in SV:
+                    y.GetDataArray()[:] -= SV[(m, test, trial)].GetDataArray()
             report, new_u, hist = self._solve_step(time, scheme, solver, extra)
             # the change in the energy norm of the step operator: blind to the kernel of ungauged edge fields
             # (gradients in the regions without conductivity), whose component in a solution is arbitrary - it moves
@@ -943,7 +1431,18 @@ class DofSystem:
         loads = self.assemble_loads()
         names = self.names
         comm = self.mesh.GetComm()
-        # essential DOFs and values (the DOFs of the scalar groups of the block fields are essential, zero in u_free)
+        ess, X = self._essential_state()
+        hist = self._history(scheme)
+        system, reused = self._linear_system(scheme, ess, solver)
+        for i, held in system["held"].items():
+            ess[i] = held
+        b_full = self._full_rhs(system, mats, loads, hist, extra)
+        return self._finish_step(time, scheme, system, reused, coeff, mats, loads, hist, ess, X, b_full)
+
+    def _essential_state(self) -> tuple[list[Any], Any]:
+        """The essential true DOFs of the block fields and a block vector with the current solution and the essential
+        values (the DOFs of the scalar groups of the block fields are essential, zero in u_free)."""
+        names = self.names
         X = mfem.BlockVector(self.offsets)
         ess = []
         for i, name in enumerate(names):
@@ -959,7 +1458,10 @@ class DofSystem:
                 tdofs = _ia(np.union1d(_np(tdofs, np.int32), idx).astype(np.int32))
             ess.append(tdofs)
             self._ess_bdr[name] = bdr
-        # history terms h_v, h_a and the full right-hand sides b = F - C h_v - M h_a of all the fields
+        return ess, X
+
+    def _history(self, scheme: TimeScheme) -> dict:
+        """The history terms h_v, h_a of the step (true DOF vectors per field)."""
         hist = {}
         for name in self.fields:
             for which, cu, cv, ca in (("v", scheme.hu_v, scheme.hv_v, scheme.ha_v), ("a", scheme.hu_a, scheme.hv_a, scheme.ha_a)):
@@ -969,9 +1471,11 @@ class DofSystem:
                 h.GetDataArray()[:] = (cu * self.u[name].GetDataArray() + cv * self.v[name].GetDataArray()
                                        + ca * self.a[name].GetDataArray())
                 hist[(which, name)] = h
-        system, reused = self._linear_system(scheme, ess, solver)
-        for i, held in system["held"].items():
-            ess[i] = held
+        return hist
+
+    def _full_rhs(self, system: dict, mats: dict, loads: dict, hist: dict, extra: dict | None) -> dict:
+        """The full right-hand sides b = F - C h_v - M h_a (+ @p extra) of all the fields (the loads of the singular
+        edge blocks made compatible with their kernel)."""
         b_full = {}
         for test in self.fields:
             b = _zeros(self.fields[test])
@@ -989,6 +1493,11 @@ class DofSystem:
             if extra is not None and test in extra:
                 b.Add(1.0, extra[test])
             b_full[test] = b
+        return b_full
+
+    def _finish_step(self, time, scheme, system, reused, coeff, mats, loads, hist, ess, X, b_full) -> tuple:
+        names = self.names
+        comm = self.mesh.GetComm()
         Bv = mfem.BlockVector(self.offsets)
         for i, test in enumerate(names):
             Bv.GetBlock(i).Assign(b_full[test])
@@ -1357,9 +1866,10 @@ class DofSystem:
                     it = _ext().reduced_mumps(mono, free, symmetric=sym, ordering=self.mumps_ordering,
                                               reuse=self.mumps_reuse, print_level=self.mumps_print_level)
                     self._mumps_cache = (mkey, it)
-                rap, fact, size = _ext().reduced_mumps_stats(it)
-                self.mumps_stats = {"rap": rap, "factorization": fact, "unknowns": size,
-                                    "reused_analysis": cached is not None and cached[0] == mkey}
+                rap, fact, size, analysed = _ext().reduced_mumps_stats(it)
+                prof = self.__dict__.setdefault("law_profile", {})
+                prof["MUMPS analysis+factorization"] = prof.get("MUMPS analysis+factorization", 0.0) + rap + fact
+                self.mumps_stats = {"rap": rap, "factorization": fact, "unknowns": size, "reused_analysis": not analysed}
             else:
                 it = _mumps(mono, sym)
             prec = None
@@ -1468,7 +1978,8 @@ class DofSystem:
                         "held": {i: ess[i] for i in held},
                         "transforms": transforms if symmetrizable else [],
                         "left_kernel_weights": [sym_scale[i] / scale[i] for i in range(n)], "name": name, "scale": scale, "symmetric": symmetric,
-                        "eliminated": eliminated, "clean": clean, "keep": keep}
+                        "eliminated": eliminated, "clean": clean, "keep": keep,
+                        "triangular": triangular is not None}
         return self._system, False
 
     def _potential_transforms(self, blocks: dict, ess: list[Any], coeff: dict[str, float]) -> list[tuple]:
@@ -2106,6 +2617,11 @@ def _ext() -> Any:
     from ._mfem import ext
     return ext()
 
+
+
+def _attribute_marker(attributes: Any, n: int) -> Any:
+    from ._mfem import attribute_marker
+    return attribute_marker(attributes, n)
 
 
 def _np(a: Any, dtype: Any = np.int32) -> np.ndarray:

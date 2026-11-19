@@ -280,7 +280,8 @@ def read_mfem(path) -> Any:
 def attribute_names(mesh, boundary: bool = False) -> dict[str, list[int]]:
     """The named attribute sets of a mesh (Gmsh $PhysicalNames): name -> attributes."""
     sets = mesh.bdr_attribute_sets if boundary else mesh.attribute_sets
-    return {str(n): list(sets.GetAttributeSet(n).ToList()) for n in sets.GetAttributeSetNames()}
+    from ._mfem import int_values
+    return {str(n): int_values(sets.GetAttributeSet(n)) for n in sets.GetAttributeSetNames()}
 
 
 def boundary_attributes(mesh, *names: str) -> list[int]:
