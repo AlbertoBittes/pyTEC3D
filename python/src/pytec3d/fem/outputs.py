@@ -1,0 +1,110 @@
+"""The output fields of the element types (B, H, E, Jt, ...) evaluated at the quadrature points from a solution.
+
+An output field (library.OutputField) is, per domain, a sum of terms ``coefficient @ operand`` (tensor coefficient),
+``coefficient * operand``, an operand alone or a coefficient alone (e.g. Jt = Js). Here, at every point of the model's
+quadrature (coefficients.Quadrature), as a (points, 3 ** rank) array, zero outside the requested regions:
+
+* operands: the shape quantity of each block of the field (value, gradient, curl, divergence) projected on the
+  quadrature points by MFEM (``GridFunctionCoefficient``, ``GradientGridFunctionCoefficient``,
+  ``VectorGridFunctionCoefficient``, ``CurlGridFunctionCoefficient``, ``DivergenceGridFunctionCoefficient``
+  ``.Project(QuadratureFunction)``: C++ loops), mapped to the 3D operand by the operand maps of the kernels
+  (forms.operand_map) and summed over the blocks; ``dt(.)`` / ``dt(dt(.))`` read the rates (``v``, ``a``);
+* coefficients: the values of the coefficients (coefficients.Value, region or point values).
+
+They are the inputs of the nonlinear laws (laws.py) and the fields written by the outputs.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+from . import library
+from ._mfem import mfem
+from .blocks import Block, BlockLayout
+from .coefficients import Coefficients
+from .forms import operand_map
+from .model import Region
+
+
+class Outputs:
+    """Evaluates the output fields of a model's element types at the quadrature points (see the module)."""
+
+    def __init__(self, layout: BlockLayout, coefficients: Coefficients):
+        self.layout = layout
+        self.coefficients = coefficients
+        self.quadrature = coefficients.quadrature
+        self.dim = coefficients.model.mesh.Dimension()
+
+    def quantity(self, block: Block, quantity: str, vector: Any) -> np.ndarray:
+        """A shape quantity ("s" value, "g" gradient, "v" vector value, "c" curl, "d" divergence) of one block of a
+        block vector of true DOFs, at every quadrature point: (points, size)."""
+        data = np.asarray(vector.GetDataArray())
+        gf = mfem.ParGridFunction(block.fes)
+        gf.SetFromTrueDofs(mfem.Vector(np.ascontiguousarray(data[block.offset:block.offset + block.size])))
+        if quantity == "s":
+            coeff, size = mfem.GridFunctionCoefficient(gf), 1
+        elif quantity == "g":
+            coeff, size = mfem.GradientGridFunctionCoefficient(gf), self.dim
+        elif quantity == "v":
+            coeff, size = mfem.VectorGridFunctionCoefficient(gf), self.dim
+        elif quantity == "c":
+            coeff, size = mfem.CurlGridFunctionCoefficient(gf), 3 if self.dim == 3 else 1
+        elif quantity == "d":
+            coeff, size = mfem.DivergenceGridFunctionCoefficient(gf), 1
+        else:
+            raise ValueError(f"unknown quantity {quantity!r}")
+        qf = mfem.QuadratureFunction(self.quadrature.space, size)
+        coeff.Project(qf)
+        return np.asarray(qf.GetDataArray()).reshape(self.quadrature.size, size).copy()
+
+    def operand(self, op: library.Operand, vectors: tuple[Any, ...]) -> np.ndarray:
+        """An operand (field, operator, time derivative order) at every quadrature point, (points, 3 ** rank); the
+        field is zero where it does not exist. @p vectors: the solution and its rates (u, v, a)."""
+        out = None
+        for b in self.layout.field_blocks(op.field):
+            q, L = operand_map(b, op.operator, self.dim)
+            values = self.quantity(b, q, vectors[op.dt]) @ L.T
+            out = values if out is None else out + values
+        if out is None:
+            raise ValueError(f"no block of the field {op.field}")
+        return out
+
+    def field(self, etype: library.ElementType, name: str, regions: tuple[Region, ...],
+              vectors: tuple[Any, ...]) -> np.ndarray:
+        """The output field @p name of @p etype on @p regions at every quadrature point (zero elsewhere), 3D:
+        (points, 3 ** rank). @p vectors: the solution and its rates (u, v, a)."""
+        of = etype.output_fields[name]
+        q = self.quadrature
+        out = np.zeros((q.size, 3 ** of.rank))
+        operands: dict[library.Operand, np.ndarray] = {}
+        for region in regions:
+            terms = of.terms.get(region.domain, ())
+            if not terms:
+                continue
+            idx = q.points([region.attribute])
+            for t in terms:
+                if t.operand is not None and t.operand not in operands:
+                    operands[t.operand] = self.operand(t.operand, vectors)
+                x = operands[t.operand][idx] if t.operand is not None else None
+                c = self._coefficient(etype, t.coeff, region, idx) if t.coeff is not None else None
+                # (n, size): explicit shapes, a rank may have no point of the region (n = 0)
+                c2 = None if c is None else c.reshape(len(idx), int(np.prod(c.shape[1:], dtype=int)))
+                if c2 is None:
+                    value = x
+                elif x is None:
+                    value = c2
+                elif t.product == "@":
+                    value = np.einsum("nij,nj->ni", c2.reshape(len(idx), 3, 3), x)
+                else:   # a scalar times a field, or a vector times a scalar: (n, 1) * (n, k), (n, 3) * (n, 1)
+                    value = c2 * x
+                out[idx] += t.sign * value
+        return out
+
+    def _coefficient(self, etype: library.ElementType, name: str, region: Region, idx: np.ndarray) -> np.ndarray:
+        """The values of a coefficient on the points @p idx of a region: (points, ...) (a scalar: (points,))."""
+        value = self.coefficients.value(etype, name, (region,))
+        if value.level == "point":
+            return value.points[idx]
+        return np.broadcast_to(value.region_values[region.attribute], (len(idx),) + (3,) * value.rank).copy()

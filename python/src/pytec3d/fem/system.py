@@ -28,8 +28,8 @@
 * ``NonlinearSystem``: ``solve(dt)`` is MFEM's NewtonSolver on the residual R(u) = K u + C v(u) + M a(u) - F (zero
   on the essential DOFs; the forms at the current state) with the tangent K_t + c_v C_t + c_a M_t (essential rows and
   columns eliminated: the Newton steps keep the essential values), its linear systems solved by the same
-  preconditioned CG; ``update(x)`` re-evaluates the solution-dependent coefficients before each assembly (the
-  nonlinear laws).
+  preconditioned CG; ``update(x)`` evaluates the nonlinear laws of the model data at the iterate (laws.py: their
+  input fields from u and its rates v(u), a(u)) and re-evaluates the coefficients before each assembly.
 
 Collective: every rank builds and solves the same system.
 """
@@ -42,7 +42,9 @@ from typing import Any
 import numpy as np
 
 from ._mfem import MPI, int_array, mfem
+from .coefficients import Coefficients
 from .forms import Forms
+from .laws import Laws
 from .model import Model
 from .time_scheme import TimeScheme
 
@@ -253,13 +255,26 @@ class NonlinearSystem(System):
 
     def __init__(self, model: Model, forms: Forms | None = None, newton_rel_tol: float = 1e-10,
                  newton_abs_tol: float = 0.0, newton_max_iter: int = 20, **kwargs: Any):
+        self.laws: Laws | None = None
+        if forms is None:   # the laws override their coefficients before the forms are built
+            coefficients = Coefficients(model)
+            self.laws = Laws(model, coefficients)
+            forms = Forms(model, coefficients)
         super().__init__(model, forms, **kwargs)
         self.newton_rel_tol, self.newton_abs_tol, self.newton_max_iter = newton_rel_tol, newton_abs_tol, newton_max_iter
         self.newton_info: SolveInfo | None = None
         self._step: tuple[TimeScheme, Any, Any] | None = None
 
     def update(self, x: Any) -> None:
-        """Re-evaluates the coefficients at the state @p x before an assembly (the nonlinear laws: later)."""
+        """Evaluates the laws at the iterate @p x (with its rates v(x), a(x) of the step) and re-evaluates the
+        coefficients before an assembly."""
+        if self.laws is not None and self.laws.selections:
+            scheme, h_v, h_a = self._step
+            u = np.asarray(x.GetDataArray())
+            v, a = self.layout.vector(), self.layout.vector()
+            v.GetDataArray()[:] = scheme.c_v * u + h_v.GetDataArray()
+            a.GetDataArray()[:] = scheme.c_a * u + h_a.GetDataArray()
+            self.laws.update((x, v, a))
         self.forms.update()
 
     def residual(self, x: Any, ess: np.ndarray) -> Any:
