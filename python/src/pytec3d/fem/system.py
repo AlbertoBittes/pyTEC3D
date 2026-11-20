@@ -1,7 +1,7 @@
 """The DOF system of a model: one MFEM space per DOF field, the element library terms assembled with MFEM integrators.
 
-Spaces. A DOF field gets one parallel space on the whole mesh: H1 (``LAGRANGE``) or Nedelec (``NEDELEC_ONE``) at the
-order of its regions (option2). Its unknowns are the DOFs of the elements of the regions where it is active; the
+Spaces. A DOF field gets one parallel space on the whole mesh: H1 or Nedelec (ND) at the
+order of its regions (``order`` of the element_types rows). Its unknowns are the DOFs of the elements of the regions where it is active; the
 others are fixed to zero (essential), like the DOFs of the essential boundary conditions.
 
 Terms. Each ``K`` term (test^T coeff trial) becomes a bilinear integrator restricted to the regions where it is
@@ -48,6 +48,7 @@ import numpy as np
 
 from . import library
 from . import entities
+from . import integrators as _integ
 from . import vector_h1 as vh1
 from ._mfem import mfem
 from .coefficients import Coefficients
@@ -62,7 +63,7 @@ class FieldSpace:
     """The space of one DOF field."""
 
     name: str
-    family: str                       # LAGRANGE | NEDELEC_ONE
+    family: str                       # the MFEM space: H1 | ND
     order: int
     regions: list[Region]             # where it is active
     fec: Any = None
@@ -77,7 +78,7 @@ class FieldSpace:
 
     @property
     def nedelec(self) -> bool:
-        return self.family == "NEDELEC_ONE"
+        return self.family == "ND"
 
 
 @dataclass
@@ -618,50 +619,17 @@ class DofSystem:
             return self.coefficients.build(term.coefficient, term.sign, regions, self.dim, transform,
                                            factor or self._length, r_power)
 
-        keep = self.coefficients._keep
-        if self.dim == 3 or "oop" not in kinds:
-            coeff, rank = C()
-            if kinds == ("nd", "nd") and ops == ("curl", "curl"):
-                if self.dim == 2:
-                    coeff, rank = C(_zz)
-                return [mfem.CurlCurlIntegrator(coeff)]
-            if kinds == ("nd", "nd") and ops == ("value", "value"):
-                return [mfem.VectorFEMassIntegrator(coeff)]
-            if kinds == ("h1", "h1") and ops == ("value", "value") and rank == 0:
-                return [mfem.MassIntegrator(coeff)]
-            if kinds == ("h1", "h1") and ops == ("grad", "grad"):
-                return [mfem.DiffusionIntegrator(coeff)]
-            if kinds == ("h1", "nd") and ops == ("grad", "value"):
-                return [mfem.MixedVectorGradientIntegrator(coeff)]
-            if kinds == ("nd", "h1") and ops == ("value", "grad"):
-                if rank == 2:
-                    coeff = keep(mfem.TransposeMatrixCoefficient(coeff))
-                return [mfem.TransposeIntegrator(mfem.MixedVectorGradientIntegrator(coeff))]
-            # scalar unknowns of circuits (VOLT, EMF: H1 fields of shape 1 on a coil) and edge fields, c a vector
-            if kinds == ("h1", "nd") and ops == ("value", "value") and rank == 1:
-                return [mfem.MixedVectorProductIntegrator(coeff)]
-            if kinds == ("nd", "h1") and ops == ("value", "value") and rank == 1:
-                return [mfem.MixedDotProductIntegrator(coeff)]
-            if kinds == ("h1", "h1") and ops == ("value", "value") and rank == 0:
-                return [mfem.MassIntegrator(coeff)]
-        elif kinds == ("oop", "oop"):
-            if ops == ("value", "value"):
-                return [mfem.MassIntegrator(C(_zz)[0])]
-            # the gradient of an out-of-plane scalar (2D circuit-coupled V, a voltage drop): -u / L e_z, L the
-            # out-of-plane length (2 pi r t axisymmetric): with the weight L, (c grad u, v) = -(c_zz u, v) unweighted
-            if ops in (("grad", "value"), ("value", "grad")):
-                return [mfem.MassIntegrator(C(_zz, 0, lambda r: -1.0)[0])]
-            if ops == ("grad", "grad"):
-                return [mfem.MassIntegrator(C(_zz, -rp, lambda r: 1.0 / self._length(r))[0])]
-            if ops == ("curl", "curl"):
-                # curl(u e_z) = s R grad u + axi (0, u / r), R grad u = (du/dy, -du/dx), s = -1 axisymmetric
-                out = [mfem.DiffusionIntegrator(C(_rt_c_r)[0])]
-                if axi:
-                    out.append(mfem.TransposeIntegrator(mfem.MixedDirectionalDerivativeIntegrator(C(_axi_q1, 0)[0])))
-                    out.append(mfem.MixedDirectionalDerivativeIntegrator(C(_axi_q2, 0)[0]))
-                    out.append(mfem.MassIntegrator(C(_c22, -1)[0]))
-                return out
+        # the MFEM integrators of the kernel: the registry (integrators.py)
+        found = _integ.bilinear(ft.kind, trial.operator, fv.kind, test.operator, C, self.coefficients._keep,
+                                self._integrator_context(regions))
+        if found is not None:
+            return found
         raise ModelError(f"no MFEM integrator for the term {term} ({ft.kind} -> {fv.kind}, dimension {self.dim})")
+
+    def _integrator_context(self, regions: list[Region]) -> Any:
+        axi = self.dim == 2 and regions[0].axisymmetric
+        return _integ.Context(self.dim, axi, 1 if axi else 0, self._length,
+                              {"zz": _zz, "rt_c_r": _rt_c_r, "axi_q1": _axi_q1, "axi_q2": _axi_q2, "c22": _c22})
 
     def _lf_integrators(self, term: library.Term, regions: list[Region]) -> list[Any]:
         """[(component, integrator)]: on the scalar space of the component (0 for the fields not vector H1)."""
@@ -690,7 +658,7 @@ class DofSystem:
             return self.coefficients.build(term.coefficient, term.sign, regions, self.dim, transform, self._length,
                                            r_power)
 
-        if fv.kind == "oop":
+        if fv.kind == "oop":   # out-of-plane loads: transforms of the coefficient
             if op == "value":
                 return [mfem.DomainLFIntegrator(C(_zz)[0])]
             if op == "curl":
@@ -699,15 +667,9 @@ class DofSystem:
                     out.append(mfem.DomainLFIntegrator(C(_comp1, 0)[0]))
                 return out
         else:
-            coeff, rank = C()
-            if fv.kind == "nd" and op == "value" and rank == 1:
-                return [mfem.VectorFEDomainLFIntegrator(coeff)]
-            if fv.kind == "nd" and op == "curl" and rank == 1 and self.dim == 3:
-                return [mfem.VectorFEDomainLFCurlIntegrator(coeff)]
-            if fv.kind == "h1" and op == "value" and rank == 0:
-                return [mfem.DomainLFIntegrator(coeff)]
-            if fv.kind == "h1" and op == "grad" and rank == 1:
-                return [mfem.DomainLFGradIntegrator(coeff)]
+            found = _integ.linear(fv.kind, op, C, self._integrator_context(regions))
+            if found is not None:
+                return found
         raise ModelError(f"no MFEM linear form integrator for the term {term} ({fv.kind}, dimension {self.dim})")
 
     # ---- assembly ------------------------------------------------------------------------------------------------
@@ -2183,7 +2145,7 @@ class DofSystem:
         tdofs = mfem.intArray()
         if ess_bdr.Size():
             h1.GetEssentialTrueDofs(ess_bdr, tdofs)
-        touched = self._touched(FieldSpace("h1", "LAGRANGE", f.order, [], fes=h1), mass)
+        touched = self._touched(FieldSpace("h1", "H1", f.order, [], fes=h1), mass)
         out = np.union1d(_np(tdofs, np.int32), np.nonzero(touched)[0].astype(np.int32))
         out = np.union1d(out, self._fixed_entity_tdofs(f, h1))
         return _ia(out.astype(np.int32))

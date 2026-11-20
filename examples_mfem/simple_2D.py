@@ -43,7 +43,8 @@ sel.set_boundary_condition(model, "A", 0.0)
 # ---- 3. the loads of the active conductor, by its domain ------------------------------------------------------------
 domain = {3: "Js", 4: "AMPS/V", 6: "CURR/VOLT"}
 cells = case.grid.cell_data
-kind = domain[case.data["element_types"][str(int(np.unique(cells["TYPE"][cells["MATERIAL"] == ACTIVE])[0]))]["option1"]]
+row = case.data["element_types"][str(int(np.unique(cells["TYPE"][cells["MATERIAL"] == ACTIVE])[0]))]
+kind = domain[row["domain"]]
 
 
 def apply_step_loads(step):

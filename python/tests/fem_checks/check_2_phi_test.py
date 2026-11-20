@@ -19,9 +19,9 @@ def build(etype):
     tid = np.where(coil, 2, np.where(iron, 3, 1))
     ids = {"TYPE": tid, "MATERIAL": np.where(iron, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
     js = np.zeros((ne, 3)); js[coil, 2] = J0
-    data = {"element_types": {"1": {"element_type": etype, "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": etype, "option1": "STRANDED_CONDUCTOR", "option2": order},
-                              "3": {"element_type": etype, "option1": "SOFT_MAGNETIC", "option2": order}},
+    data = {"element_types": {"1": {"element_type": etype, "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": etype, "domain": "STRANDED_CONDUCTOR", "order": order},
+                              "3": {"element_type": etype, "domain": "SOFT_MAGNETIC", "order": order}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": MUR}}, "constants": {"1": {}}}
     model = Model(pmesh, ids, data, element_loads={"Js": js})
     return pmesh, model, DofSystem(model)

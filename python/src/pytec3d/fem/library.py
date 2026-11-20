@@ -2,16 +2,17 @@
 
 An element type (``element_types.json``, after ``inherits`` is resolved) gives:
 
-* its DOF fields and output fields (fields.json says scalar or vector), each with the domains where it exists, its
-  active components and, for DOF fields, its finite element family (``LAGRANGE`` by default, ``NEDELEC_ONE``); the
-  output fields are derived (coefficients of the solution, written on L2 spaces);
+* its DOF fields (fields.json says scalar or vector) with the domains where each exists, its MFEM space
+  (``"space"``: H1 by default, ND, RT, L2; ``"out_of_plane"``: a 2D z-only field) and the nodal load driving it
+  (``"load"``);
 * its ``parameters`` (values by region: the material of the region, then its real constants), ``element_loads``
   (element arrays) and ``nodal_loads`` (circuit / nodal loads), constants and expressions (expressions.py);
-* its kernels as :class:`Term` objects: ``K`` / ``F`` of the DOF system, and ``output_kernels`` of the output fields.
-
-The old format (prefixes ``mat.`` / ``rc.`` / ``me.`` / ``mn.``, ``nodal_fields`` / ``element_fields`` and their
-kernels) is still read (the element definition of a field first).
-The semantics are those documented in ``solver/tools/generate_registries.py`` (the reference of the library format).
+* its ``dof_kernels`` by form - ``K`` stiffness, ``C`` damping (the trial's first time derivative), ``M`` mass (the
+  second), ``F`` loads - as :class:`Term` objects (the integrators: integrators.py);
+* its ``output_fields``: coefficient expressions of the solution per domain - ``"value"`` for the domains not given
+  explicitly, sums of ``coefficient @ operand`` (tensor), ``coefficient * operand`` (scalar / vector), operands
+  alone or coefficients alone; ``"0"`` where the field vanishes - read as terms of group ``output:<field>`` (MFEM
+  coefficient sums: fields.py).
 """
 
 from __future__ import annotations
@@ -126,10 +127,10 @@ class FieldDef:
     name: str
     kind: str                    # dof | output
     vector: bool
-    family: str                  # LAGRANGE | NEDELEC_ONE (dof), L2 (output)
-    components: tuple[int, ...]  # active components
+    family: str                  # the MFEM space: H1 | ND | RT | L2 (output fields: L2)
+    components: tuple[int, ...]  # components: (2,) a 2D out-of-plane field, () a scalar
     domains: frozenset[str]
-    nodal_load: str | None = None
+    nodal_load: str | None = None    # the nodal load driving the field ("load": CURR of VOLT, AMPS of V)
 
 
 @dataclass
@@ -155,6 +156,12 @@ class ElementTypeDef:
         present = {f.name for f in self.dof_fields(domain)}
         return [t for t in self.terms if t.group in ("K", "F") and domain in t.domains
                 and (t.trial is None or t.trial.field in present) and t.test.field in present]
+
+
+#: the MFEM space families of the fields (H1_, ND_, RT_, L2_FECollection)
+SPACES = ("H1", "ND", "RT", "L2")
+#: the forms of the DOF kernels: stiffness, damping (first time derivative), mass (second), loads
+FORMS = ("K", "C", "M", "F")
 
 
 def _key(text: str) -> tuple[str, int]:
@@ -205,6 +212,71 @@ def _coefficient(text: str | None) -> tuple[str | None, float]:
     return (text or None), sign
 
 
+_OLD_SECTIONS = {"nodal_fields", "element_fields", "nodal_kernels", "element_kernels", "output_kernels"}
+
+
+def _rank_of(t: "ElementTypeDef", name: str) -> int | None:
+    if name in t.parameters:
+        return t.parameters[name].rank
+    if name in t.expressions:
+        return t.expressions[name][2]
+    return None
+
+
+def _expression_terms(text: str, fields: set[str], where: str) -> list[tuple[float, str | None, str | None, str | None]]:
+    """An output expression as a sum of terms (sign, coefficient, '@' / '*', operand text): the coefficient and the
+    operand are optional (a coefficient alone, an operand alone); a coefficient times a sum of operands is
+    distributed; "0" is no term. Operands: a field name, curl / grad / div / dt of one (nested: grad(dt(V)))."""
+    import ast
+    try:
+        tree = ast.parse(text, mode="eval").body
+    except SyntaxError as err:
+        raise LibraryError(f"{where}: '{text}': {err.msg}") from None
+
+    def operand_text(node) -> str | None:
+        if isinstance(node, ast.Name) and node.id in fields:
+            return node.id
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("curl", "grad", "div",
+                                                                                                "dt") \
+                and len(node.args) == 1 and operand_text(node.args[0]) is not None:
+            return ast.unparse(node)
+        return None
+
+    def terms(node) -> list:
+        if isinstance(node, ast.Constant) and node.value == 0:
+            return []
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+            right = terms(node.right)
+            if isinstance(node.op, ast.Sub):
+                right = [(-s, c, o, x) for s, c, o, x in right]
+            return terms(node.left) + right
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            sub = terms(node.operand)
+            return [(-s, c, o, x) for s, c, o, x in sub] if isinstance(node.op, ast.USub) else sub
+        x = operand_text(node)
+        if x is not None:
+            return [(1.0, None, None, x)]
+        if isinstance(node, ast.Name):
+            return [(1.0, node.id, None, None)]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.MatMult)):
+            # coefficient @ / * operands; "-c @ x" parses as (-c) @ x: the sign of the coefficient
+            left, sign = node.left, 1.0
+            while isinstance(left, ast.UnaryOp) and isinstance(left.op, (ast.USub, ast.UAdd)):
+                sign = -sign if isinstance(left.op, ast.USub) else sign
+                left = left.operand
+            if isinstance(left, ast.Name) and left.id not in fields:
+                op = "@" if isinstance(node.op, ast.MatMult) else "*"
+                out = []
+                for s, c, o, x in terms(node.right):
+                    if c is not None or x is None:
+                        raise LibraryError(f"{where}: '{text}': a coefficient times operands only")
+                    out.append((sign * s, left.id, op, x))
+                return out
+        raise LibraryError(f"{where}: '{text}': not a sum of [coefficient @ / *] operand terms")
+
+    return terms(tree)
+
+
 def _element_type(name: str, d: dict[str, Any]) -> ElementTypeDef:
     all_domains = frozenset(domains())
     t = ElementTypeDef(
@@ -217,17 +289,17 @@ def _element_type(name: str, d: dict[str, Any]) -> ElementTypeDef:
     )
     for key, value in d.get("constants", {}).items():
         t.constants[_key(key)[0]] = value
-    # parameters: region values (looked up in the material, then the real constants of the region), element loads
-    # (element arrays) and nodal loads (circuit / nodal loads); the old prefixes (mat. rc. me. mn.) still accepted
-    legacy = {"mat": "region", "rc": "region", "me": "element", "mn": "node"}
+    old = set(d) & _OLD_SECTIONS
+    if old:
+        raise LibraryError(f"{name}: sections of the old library format {sorted(old)}: convert the library")
+    # parameters: values by region (looked up in the material, then the real constants of the region), element loads
+    # (element arrays) and nodal loads (circuit / nodal loads)
     for section, source in (("parameters", "region"), ("element_loads", "element"), ("nodal_loads", "node")):
         for key, spec in d.get(section, {}).items():
-            src = source
             if "." in key:
-                prefix, key = key.split(".", 1)
-                src = legacy.get(prefix, source)
+                raise LibraryError(f"{name}: '{key}': parameters have bare names (the old mat. / rc. / me. / mn.)")
             pname, rank = _key(key)
-            t.parameters[pname] = Parameter(src, pname, rank, _domain_set(spec, all_domains),
+            t.parameters[pname] = Parameter(source, pname, rank, _domain_set(spec, all_domains),
                                             (spec or {}).get("default"))
     for key, spec in d.get("expressions", {}).items():
         ename, rank = _key(key)
@@ -235,39 +307,59 @@ def _element_type(name: str, d: dict[str, Any]) -> ElementTypeDef:
         t.expressions[ename] = (text, _domain_set(spec if isinstance(spec, dict) else None, all_domains), rank)
 
     kinds = field_kinds()
-    # the DOF fields and the output fields (derived: evaluated as coefficients, written on L2 spaces); the old
-    # "element_fields" / "nodal_fields" (and kernels) are read as output fields, the element definition first
-    sections = (("dof", "dof_fields"), ("output", "output_fields"), ("output", "element_fields"),
-                ("output", "nodal_fields"))
-    for kind, section in sections:
+    # the DOF fields (an MFEM space: H1 by default, ND, RT, L2; 2D out of plane: the z component only) and the output
+    # fields (coefficient expressions of the solution, per domain; written on L2 spaces)
+    for kind, section in (("dof", "dof_fields"), ("output", "output_fields")):
         for fname, spec in d.get(section, {}).items():
             spec = spec or {}
             if fname not in kinds:
                 raise LibraryError(f"{name}: unknown field '{fname}'")
-            key = fname if kind == "dof" else ("output", fname)
-            if key in t.fields:
-                continue
+            bad = set(spec) & {"finite_elements", "active_components", "nodal_loads"}
+            if bad:
+                raise LibraryError(f"{name}: field '{fname}': old keys {sorted(bad)} (space, out_of_plane, load)")
             vector = kinds[fname] == "vector"
-            comps = tuple(COMPONENTS[c] for c in spec.get("active_components", "xyz"[: t.dimension]))
-            family = spec.get("finite_elements", "LAGRANGE" if kind == "dof" else "L2")
-            t.fields[key] = FieldDef(fname, kind, vector, family, comps if vector or "active_components" in spec else (),
-                                     _domain_set(spec, all_domains), spec.get("nodal_loads"))
+            comps = (2,) if spec.get("out_of_plane", False) else (tuple(range(t.dimension)) if vector else ())
+            family = spec.get("space", "H1" if kind == "dof" else "L2")
+            if family not in SPACES:
+                raise LibraryError(f"{name}: field '{fname}': unknown space '{family}' ({', '.join(SPACES)})")
+            key = fname if kind == "dof" else ("output", fname)
+            t.fields[key] = FieldDef(fname, kind, vector, family, comps, _domain_set(spec, all_domains),
+                                     spec.get("load"))
 
+    # the DOF kernels by form: K (stiffness), C (damping: the trial's first time derivative), M (mass: the second),
+    # F (loads); the operands of C / M are written without dt()
     for group, terms in d.get("dof_kernels", {}).items():
+        if group not in FORMS:
+            raise LibraryError(f"{name}: unknown kernel form '{group}' ({', '.join(FORMS)})")
         for k in terms:
             coeff, sign = _coefficient(k.get("coeff"))
-            t.terms.append(Term(group, _operand(k.get("trial")), _operand(k.get("test")), coeff, sign,
+            trial = _operand(k.get("trial"))
+            if trial is not None and trial.dt:
+                raise LibraryError(f"{name}: kernel {k}: a time derivative is the form C / M, not dt() in the trial")
+            if trial is not None and group in ("C", "M"):
+                trial = Operand(trial.field, trial.operator, FORMS.index(group))
+            t.terms.append(Term("F" if group == "F" else "K", trial, _operand(k.get("test")), coeff, sign,
                                 _domain_set(k, all_domains)))
-    done = set()
-    for section in ("output_kernels", "element_kernels", "nodal_kernels"):
-        for group, terms in d.get(section, {}).items():
-            if group in done:
+    # the output fields: their expressions as sums of terms (coefficient [@ *] operand), per domain
+    dof_names = {f.name for f in t.fields.values() if f.kind == "dof"}
+    for (kind, fname), fdef in [(k, v) for k, v in t.fields.items() if isinstance(k, tuple) and k[0] == "output"]:
+        spec = d["output_fields"][fname] or {}
+        exprs = {k: v for k, v in spec.items() if k in all_domains or k == "value"}
+        explicit = {k for k in exprs if k != "value"}
+        unknown = set(spec) - set(exprs) - {"domain", "out_of_plane"}
+        if unknown:
+            raise LibraryError(f"{name}: output field '{fname}': unknown keys {sorted(unknown)}")
+        for key, text in exprs.items():
+            doms = frozenset({key}) if key != "value" else frozenset((fdef.domains & t.supported_domains) - explicit)
+            if not doms:
                 continue
-            done.add(group)
-            for k in terms:
-                coeff, sign = _coefficient(k.get("coeff"))
-                t.terms.append(Term(f"output:{group}", _operand(k.get("trial")), _operand(k.get("test")), coeff, sign,
-                                    _domain_set(k, all_domains)))
+            for sign, coeff, op, operand in _expression_terms(str(text), dof_names, f"{name}: {fname}"):
+                if coeff is not None and op is not None:
+                    rank = _rank_of(t, coeff)
+                    if rank is not None and (op == "@") != (rank == 2):
+                        raise LibraryError(f"{name}: {fname} = {text}: '{coeff} {op}': '@' for a tensor coefficient, "
+                                           f"'*' for a scalar or vector one")
+                t.terms.append(Term(f"output:{fname}", _operand(operand), None, coeff, sign, doms))
     return t
 
 

@@ -20,7 +20,7 @@ for mur in (1.0, 100.0):
     serial = convert.read_mfem(path)
     pmesh, _ = convert.distribute(serial, comm)
     ids = convert.ids_from_attributes(pmesh, {1: {"TYPE": 1, "MATERIAL": 1}, 2: {"TYPE": 1, "MATERIAL": 2}})
-    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "option1": "NON_CONDUCTING", "option2": order}},
+    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "domain": "NON_CONDUCTING", "order": order}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": mur}}, "constants": {"1": {}}}
     model = Model(pmesh, ids, data, element_loads={"Js": np.zeros((pmesh.GetNE(), 3))})
     s = DofSystem(model)

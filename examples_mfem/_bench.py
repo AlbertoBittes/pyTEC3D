@@ -32,12 +32,13 @@ class Case:
         self.case_dir = os.path.join(BENCH, "suites", suite, "cases", name)
         self.ref_dir = os.path.join(BENCH, "references", suite, "standard", name, "mapdl")
         inputs = os.path.join(BENCH, "suites", suite, "inputs", "standard")
-        self.data = json.load(open(os.path.join(inputs, "model_data.json")))
+        # the benchmark inputs are those of the old solver too: named keys (domain, order, axisymmetric) here
+        self.data = convert.model_data(json.load(open(os.path.join(inputs, "model_data.json"))))
         self.history = json.load(open(os.path.join(inputs, "time_history.json")))["steps"]
         self.manifest = json.load(open(os.path.join(self.ref_dir, "manifest.json")))
         if order is not None:
             for row in self.data["element_types"].values():
-                row["option2"] = order
+                row["order"] = order
         self.grid = vtu.read(os.path.join(self.case_dir, "models", "pytec3d", name + ".vtu"))
         self.worst = {}
         self._ref_rows = None

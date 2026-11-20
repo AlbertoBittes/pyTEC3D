@@ -33,9 +33,9 @@ def build(domain):
     plate = (abs(dx - 0.4) < 0.2) & (abs(dy) < 0.6) & (abs(cen[:, 2] - 1) < 0.6) if PLATE else np.zeros(ne, bool)
     ids = {"TYPE": np.where(ring, 2, np.where(plate, 3, 1)), "MATERIAL": np.where(plate, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
     js = np.zeros((ne, 3)); js[ring, 0] = N * I0 / S       # local x: along the loop
-    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": "AVA3D_edge", "option1": domain, "option2": order},
-                              "3": {"element_type": "AVA3D_edge", "option1": "SOLID_CONDUCTOR", "option2": order}},
+    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": "AVA3D_edge", "domain": domain, "order": order},
+                              "3": {"element_type": "AVA3D_edge", "domain": "SOLID_CONDUCTOR", "order": order}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": PLATE or 1.0}},
             "constants": {"1": {"turns": N, "resistance": R, "cross_section": S, "volume": vol, "symmetry": 1.0, "T": [1.0, 0.0, 0.0]}}}
     model = Model(pmesh, ids, data, element_loads={"Js": js}, element_rotations=rot)

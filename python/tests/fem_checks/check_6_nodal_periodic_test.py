@@ -37,8 +37,8 @@ def solve(serial, bdr, etype, frame, label, bars_at):
     js[bars, 2] = J0
     coil = ring | bars
     ids = {"TYPE": np.where(coil, 2, 1), "MATERIAL": np.ones(ne), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
-    data = {"element_types": {"1": {"element_type": etype, "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": etype, "option1": "STRANDED_CONDUCTOR", "option2": order}},
+    data = {"element_types": {"1": {"element_type": etype, "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": etype, "domain": "STRANDED_CONDUCTOR", "order": order}},
             "materials": {"1": {"mur": 1.0}}, "constants": {"1": {}}}
     system = DofSystem(Model(pmesh, ids, data, element_loads={"Js": js}))
     if frame:

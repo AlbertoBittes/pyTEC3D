@@ -30,8 +30,8 @@ def build(etype):
     for e in range(ne): pmesh.GetElementCenter(e, c); cen[e] = c.GetDataArray()
     plate = (np.abs(cen[:, 0] - 1) < 0.5) & (np.abs(cen[:, 1] - 1) < 0.5) & (np.abs(cen[:, 2] - 1) < 0.2)
     ids = {"TYPE": np.where(plate, 2, 1), "MATERIAL": np.where(plate, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
-    data = {"element_types": {"1": {"element_type": etype, "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": etype, "option1": "SOLID_CONDUCTOR", "option2": order}},
+    data = {"element_types": {"1": {"element_type": etype, "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": etype, "domain": "SOLID_CONDUCTOR", "order": order}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": rho}}, "constants": {"1": {}}}
     model = Model(pmesh, ids, data, element_loads={"Js": np.zeros((ne, 3))})
     return pmesh, model, DofSystem(model)

@@ -294,8 +294,31 @@ Verification (all orders 1-2, 2-8 ranks):
   material of the region, then its real constants; an error if both give it), loads in their own sections
   ``element_loads`` (element arrays, set_load) and ``nodal_loads`` (circuit / nodal loads), one ``output_fields`` /
   ``output_kernels`` instead of ``nodal_*`` / ``element_*`` (the derived fields are coefficients, written on L2;
-  their nodal and element definitions were identical). fem/library.py still reads the old format (identical parse
-  checked). The retired C++ solver and the VTK package of this branch read the old format only; main keeps it.
+  their nodal and element definitions were identical). The retired C++ solver and the VTK package of this branch
+  read the old format only; main keeps it.
+
+- Library and model structure mirroring MFEM (2026-11-19, user: a new version, **no backward compatibility** - the
+  parser and the model reader reject the old keys with an error naming the new ones):
+  - field -> grid function: dof fields declare their MFEM space ``"space": H1 | ND | RT | L2`` (H1 by default),
+    ``"out_of_plane": true`` (2D: the z component, a scalar H1) and ``"load"`` (the nodal load driving the field:
+    CURR of VOLT, AMPS of V, CSG of an edge A, VLTG of T);
+  - kernel <-> integrator: ``dof_kernels`` grouped by the form they assemble, ``K`` (stiffness), ``C`` (the first
+    time derivative), ``M`` (the second), ``F`` (loads); the trial operands carry no ``dt()`` (the group gives it);
+    `fem/integrators.py` is the registry (trial space, op, test space, op) + coefficient rank -> MFEM integrators
+    (`BILINEAR`, `OUT_OF_PLANE`, `LINEAR`, with a `pa` flag for later partial assembly) instead of a chain of cases
+    in system.py;
+  - outputs are not kernels (no test function): ``output_fields`` map domains to a coefficient expression of the
+    fields, e.g. ``"H": {"value": "nu @ curl(A) - nu_br", "NON_CONDUCTING": "nu @ curl(A)"}`` - ``"value"`` for the
+    supported domains not named, ``"0"`` for none, ``@`` a tensor (matrix) coefficient, ``*`` a scalar / vector one,
+    sums and signs (parsed by `ast` into Terms of group ``output:<field>``, the rank of ``@`` checked);
+  - model data ``element_types`` with named keys ``domain`` / ``order`` / ``axisymmetric`` (the converter's
+    `convert.model_data` translates the old option1 / 2 / 3 of the VTU workflow).
+  - Checked: all 9 element types parse to the same fields and the same terms per domain as the previous library
+    (old ``C`` group with the dt in the group == new ``C`` with it in the operand); the suite 14/14 with identical
+    values.
+  - Pitfall (parallel, Python GC): MFEM objects created per call and freed by the garbage collector at different
+    times on the ranks stall the collectives of hypre (the 4-rank circuit check > 300 s): coefficients are cached
+    (`Coefficients.build`, keyed by name, sign, attributes, transform, factor, radius power) - 4.9 s.
 
 - Speed study (2026-11-19), the old C++ / libMesh solver vs this one, the simple benchmark cases on 1 rank (whole
   process, imports included; the old solver: tree gauge, periodic DOF collapse, MUMPS direct):

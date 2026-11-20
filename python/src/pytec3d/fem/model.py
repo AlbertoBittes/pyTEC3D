@@ -9,8 +9,8 @@ point / cell arrays and the model data JSON of the C++ solver.
   loads Js) and ``"node"`` (the scalar H1 space of the mesh order: one per geometric node); ``array()`` gives a
   zero-copy NumPy view (rows: local elements / nodes, columns: components).
 * Model data: the dict of ``element_types``, ``materials``, ``constants``, ``nonlinear_laws`` (see
-  ``solver/include/model_data.h``); ``element_types`` rows give per TYPE id the element type, the domain (option1),
-  the order (option2) and axisymmetry (option3).
+  ``solver/include/model_data.h``); ``element_types`` rows give per TYPE id the element type, the ``domain``, the
+  ``order`` and ``axisymmetric`` (old model data: translated by the converter, convert.model_data).
 * Boundary conditions: per DOF field a ``Constraint`` (``constraints["A"]``), in the field's own space (the model owns
   the field spaces, the DofSystem uses them): the fixed values (a grid function) and the fixed mask (MFEM's local DOF
   marker, an ``intArray``); the DofSystem turns the mask into essential true DOFs by MFEM's own path (Synchronize,
@@ -221,15 +221,19 @@ class Model:
             row = rows.get(str(type_id), rows.get(type_id))
             if row is None:
                 raise ModelError(f"TYPE {type_id} has no row in the model data element_types")
+            old = sorted(set(row) & {"option1", "option2", "option3"})
+            if old:
+                raise ModelError(f"TYPE {type_id}: old model data keys {old} (domain, order, axisymmetric: "
+                                 f"convert.model_data)")
             etype = library.element_type(row.get("element_type", 0))
-            domain = library.domain_name(row.get("option1", 0))
+            domain = library.domain_name(row.get("domain", 0))
             if domain not in etype.supported_domains:
                 raise ModelError(f"TYPE {type_id}: the element type {etype.name} has no domain {domain}")
-            order = int(row.get("option2", 1))
+            order = int(row.get("order", 1))
             if order < 1:
-                raise ModelError(f"TYPE {type_id}: option2 (order) must be >= 1")
+                raise ModelError(f"TYPE {type_id}: the order must be >= 1")
             self.regions.append(Region(attribute, type_id, material, constant, cs, etype, domain, order,
-                                       bool(row.get("option3", 0))))
+                                       bool(row.get("axisymmetric", 0))))
         index = {(r.type_id, r.material, r.constant, r.coordinate_system): r.attribute for r in self.regions}
         row_attribute = np.array([index[tuple(int(v) for v in row)] for row in unique_rows], dtype=np.int32)
         attributes = row_attribute[np.asarray(inverse).reshape(-1)] if len(local) else np.zeros(0, np.int32)
@@ -325,7 +329,7 @@ class Model:
         key = (family, order, kind, ncomp)
         if key not in self._spaces:
             dim = self.mesh.Dimension()
-            fec = mfem.ND_FECollection(order, dim) if family == "NEDELEC_ONE" else mfem.H1_FECollection(order, dim)
+            fec = mfem.ND_FECollection(order, dim) if family == "ND" else mfem.H1_FECollection(order, dim)
             if kind == "vh1":
                 # byNODES: the true DOFs are those of the scalar space per component, one block after the other
                 fes = mfem.ParFiniteElementSpace(self.mesh, fec, ncomp, mfem.Ordering.byNODES)
@@ -625,9 +629,9 @@ def ids_from_attribute_sets(mesh: Any) -> dict[str, np.ndarray]:
 
 def field_kind(fdef: library.FieldDef, dim: int) -> str:
     """h1 | nd | oop (2D: the out-of-plane component, a scalar H1) | vh1 (nodal vector: dim components)."""
-    if fdef.family not in ("LAGRANGE", "NEDELEC_ONE"):
-        raise ModelError(f"field {fdef.name}: family {fdef.family} not supported")
-    if fdef.family == "NEDELEC_ONE":
+    if fdef.family not in ("H1", "ND"):
+        raise ModelError(f"field {fdef.name}: space {fdef.family} not supported yet (H1, ND)")
+    if fdef.family == "ND":
         return "nd"
     if dim == 2 and fdef.components == (2,):
         return "oop"

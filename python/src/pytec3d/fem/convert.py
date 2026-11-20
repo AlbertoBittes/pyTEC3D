@@ -364,11 +364,32 @@ def to_mfem(source, data: dict, stem, ids: dict[str, np.ndarray] | None = None, 
         fname = f"{stem.name}.elem.{name}.gf"
         gf.Save(str(stem.parent / fname))
         listed[f"elem:{name}"] = {"file": fname, "shape": list(values.shape)}
-    out = dict(data)
+    out = model_data(data)
     if listed:
         out["arrays"] = listed
     stem.with_suffix(".json").write_text(json.dumps(out, indent=1))
     return mesh_path
+
+
+#: the element_types keys of the old model data (the C++ solver) and their names in the model data of this solver
+_OLD_ROW_KEYS = {"option1": "domain", "option2": "order", "option3": "axisymmetric"}
+
+
+def model_data(data: dict) -> dict:
+    """The model data of this solver from the old one (the input of the C++ solver, e.g. the benchmark inputs): the
+    element_types rows with named keys (domain, order, axisymmetric for option1 / 2 / 3; a named key already there
+    wins). The model files written by to_mfem have it; Model.read takes this format only."""
+    out = dict(data)
+    rows = {}
+    for tid, row in (data.get("element_types") or {}).items():
+        r = {k: v for k, v in row.items() if k not in _OLD_ROW_KEYS}
+        for old, new in _OLD_ROW_KEYS.items():
+            if old in row and new not in r:
+                r[new] = row[old]
+        rows[tid] = r
+    if "element_types" in data:
+        out["element_types"] = rows
+    return out
 
 
 def _from_split(grid, split, data):

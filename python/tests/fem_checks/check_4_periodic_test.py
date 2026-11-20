@@ -32,8 +32,8 @@ def solve(serial, coils, bdr, label):
         coil |= (abs(cen[:, 0] - cx) < 0.15) & (abs(cen[:, 1] - cy) < 0.15)
     ids = {"TYPE": np.where(coil, 2, 1), "MATERIAL": np.ones(ne), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
     js = np.zeros((ne, 3)); js[coil, 2] = J0
-    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": "AVA3D_edge", "option1": "STRANDED_CONDUCTOR", "option2": order}},
+    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": "AVA3D_edge", "domain": "STRANDED_CONDUCTOR", "order": order}},
             "materials": {"1": {"mur": 1.0}}, "constants": {"1": {}}}
     model = Model(pmesh, ids, data, element_loads={"Js": js})
     system = DofSystem(model)

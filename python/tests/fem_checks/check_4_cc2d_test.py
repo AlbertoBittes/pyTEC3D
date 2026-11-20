@@ -26,8 +26,8 @@ def build(domain, axi):
     area = comm.allreduce(int(bar.sum())) * (2.0 / n) ** 2
     ids = {"TYPE": np.where(bar, 2, 1), "MATERIAL": np.where(bar, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
     js = np.zeros((ne, 3)); js[bar, 2] = I / area
-    et = {"element_type": "AVA2D_nodal", "option2": order, "option3": int(axi)}
-    data = {"element_types": {"1": {**et, "option1": "NON_CONDUCTING"}, "2": {**et, "option1": domain}},
+    et = {"element_type": "AVA2D_nodal", "order": order, "axisymmetric": int(axi)}
+    data = {"element_types": {"1": {**et, "domain": "NON_CONDUCTING"}, "2": {**et, "domain": domain}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": rho}}, "constants": {"1": {"thickness": t_}}}
     model = Model(pm, ids, data, element_loads={"Js": js})
     system = DofSystem(model)

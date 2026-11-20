@@ -23,8 +23,8 @@ def build(etype):
     for e in range(ne): pm.GetElementCenter(e, c); cen[e] = c.GetDataArray()
     bar = (np.abs(cen[:, 0] - 1) < 0.4) & (np.abs(cen[:, 1] - 1) < 0.4)
     ids = {"TYPE": np.where(bar, 2, 1), "MATERIAL": np.where(bar, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
-    et = {"element_type": etype, "option2": order}
-    data = {"element_types": {"1": {**et, "option1": "NON_CONDUCTING"}, "2": {**et, "option1": "SOLID_CONDUCTOR"}},
+    et = {"element_type": etype, "order": order}
+    data = {"element_types": {"1": {**et, "domain": "NON_CONDUCTING"}, "2": {**et, "domain": "SOLID_CONDUCTOR"}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": rho}}, "constants": {"1": {"thickness": t_}}}
     model = Model(pm, ids, data, element_loads={"Js": np.zeros((ne, 3))})
     return pm, model, DofSystem(model)

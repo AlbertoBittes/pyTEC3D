@@ -33,9 +33,9 @@ def build(etype):
     plate = (m > 0.2) & (m < 0.6) & (np.abs(cen[:, 2] - 1) < 0.2)          # the ring
     layer = (m < 0.2) & (np.abs(cen[:, 2] - 0.9) < 0.1) if etype.startswith("TPHI") else np.zeros(ne, bool)
     ids = {"TYPE": np.where(plate, 2, np.where(layer, 4, 1)), "MATERIAL": np.where(plate, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
-    data = {"element_types": {"1": {"element_type": etype, "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": etype, "option1": "SOLID_CONDUCTOR", "option2": order},
-                              "4": {"element_type": etype, "option1": "CUT_LAYER", "option2": order}},
+    data = {"element_types": {"1": {"element_type": etype, "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": etype, "domain": "SOLID_CONDUCTOR", "order": order},
+                              "4": {"element_type": etype, "domain": "CUT_LAYER", "order": order}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": rho}}, "constants": {"1": {}}}
     model = Model(pmesh, ids, data, element_loads={"Js": np.zeros((ne, 3))})
     return pmesh, model, DofSystem(model)

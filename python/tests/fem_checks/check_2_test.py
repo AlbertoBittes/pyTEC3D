@@ -25,9 +25,9 @@ def build():
     tid = np.where(coil, 2, np.where(plate, 3, 1))
     ids = {"TYPE": tid, "MATERIAL": np.where(plate, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
     js = np.zeros((ne, 3))
-    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": "AVA3D_edge", "option1": "STRANDED_CONDUCTOR", "option2": order},
-                              "3": {"element_type": "AVA3D_edge", "option1": "SOLID_CONDUCTOR", "option2": order}},
+    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": "AVA3D_edge", "domain": "STRANDED_CONDUCTOR", "order": order},
+                              "3": {"element_type": "AVA3D_edge", "domain": "SOLID_CONDUCTOR", "order": order}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}, "constants": {"1": {}}}
     model = Model(pmesh, ids, data, element_loads={"Js": js})
     system = DofSystem(model)

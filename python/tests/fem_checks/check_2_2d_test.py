@@ -28,8 +28,8 @@ def run(n, order, axi, exact, js=None, thickness=1.0, mur=1.0):
     coil = (np.abs(cen[:, 0] - 1.0) < 0.2) & (np.abs(cen[:, 1] - 0.5) < 0.2) if js else np.zeros(ne, bool)
     ids = {"TYPE": np.where(coil, 2, 1), "MATERIAL": np.ones(ne), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
     J = np.zeros((ne, 3)); J[coil, 2] = js or 0.0
-    et = {"element_type": "AVA2D_nodal", "option2": order, "option3": int(axi)}
-    data = {"element_types": {"1": {**et, "option1": "NON_CONDUCTING"}, "2": {**et, "option1": "STRANDED_CONDUCTOR"}},
+    et = {"element_type": "AVA2D_nodal", "order": order, "axisymmetric": int(axi)}
+    data = {"element_types": {"1": {**et, "domain": "NON_CONDUCTING"}, "2": {**et, "domain": "STRANDED_CONDUCTOR"}},
             "materials": {"1": {"mur": mur}}, "constants": {"1": {"thickness": thickness}}}
     model = Model(pm, ids, data, element_loads={"Js": J})
     system = DofSystem(model)

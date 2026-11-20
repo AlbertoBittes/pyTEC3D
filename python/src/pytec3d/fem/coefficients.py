@@ -62,7 +62,22 @@ class Coefficients:
         @p transform(value, rank) maps the global value of tensor rank 0, 1, 2 (a number, a 3-vector, a 3 x 3 tensor;
         for element loads with a leading axis over the elements) to what the integrator takes (2D: in-plane parts, rotated, a component); by default the
         first @p dim components. @p factor is a constant of each region (2D: the out-of-plane length); r^r_power
-        the power of the radius (axisymmetric weights), an MFEM coefficient of the mesh nodes."""
+        the power of the radius (axisymmetric weights), an MFEM coefficient of the mesh nodes.
+
+        Built once per (name, sign, regions, transform, factor values, radius power): a coefficient reads its data
+        in place (element loads are refreshed), so a repeated request returns the same MFEM objects - none created
+        per call (temporary parallel objects freed by the garbage collector at different times on the ranks stall
+        the collectives)."""
+        key = (name, float(sign), tuple(r.attribute for r in regions), dim, transform,
+               tuple(round(float(factor(r)), 15) for r in regions) if factor is not None else None, r_power)
+        cache = self.__dict__.setdefault("_built", {})
+        if key not in cache:
+            cache[key] = self._build(name, sign, regions, dim, transform, factor, r_power)
+        return cache[key]
+
+    def _build(self, name: str | None, sign: float, regions: list[Region], dim: int,
+               transform: Callable[[Any, int], Any] | None, factor: Callable[[Region], float] | None,
+               r_power: int) -> tuple[Any, int]:
         transform = transform or (lambda v, rank: _first(v, rank, dim))
         factor = factor or (lambda r: 1.0)
         if name is None:

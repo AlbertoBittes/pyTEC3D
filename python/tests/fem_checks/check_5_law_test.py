@@ -21,9 +21,9 @@ def build(law):
     iron = (np.abs(cen[:, 0] - 1.4) < 0.2) & (np.abs(cen[:, 1] - 1) < 0.6) & (np.abs(cen[:, 2] - 1) < 0.6)
     ids = {"TYPE": np.where(coil, 2, np.where(iron, 3, 1)), "MATERIAL": np.where(iron, 2, 1), "CONSTANT": np.ones(ne), "COORDINATE_SYSTEM": np.zeros(ne)}
     js = np.zeros((ne, 3)); js[coil, 2] = J0
-    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "option1": "NON_CONDUCTING", "option2": order},
-                              "2": {"element_type": "AVA3D_edge", "option1": "STRANDED_CONDUCTOR", "option2": order},
-                              "3": {"element_type": "AVA3D_edge", "option1": "SOFT_MAGNETIC", "option2": order}},
+    data = {"element_types": {"1": {"element_type": "AVA3D_edge", "domain": "NON_CONDUCTING", "order": order},
+                              "2": {"element_type": "AVA3D_edge", "domain": "STRANDED_CONDUCTOR", "order": order},
+                              "3": {"element_type": "AVA3D_edge", "domain": "SOFT_MAGNETIC", "order": order}},
             "materials": {"1": {"mur": 1.0}, "2": {"mur": MUR}}, "constants": {"1": {}}}
     if law is not None:
         data["nonlinear_laws"] = {"2": {"type": "bh_curve", "B": law[0], "H": law[1]}}
