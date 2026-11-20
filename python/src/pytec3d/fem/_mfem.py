@@ -8,6 +8,10 @@ import mfem.par as mfem  # noqa: E402
 
 
 
+#: the integer type of hypre's global indices (HYPRE_BigInt: this hypre is built without 64-bit integers)
+HYPRE_INT = "int32"
+
+
 def int_array(values) -> "mfem.intArray":
     """An mfem.intArray of integer values, filled through its zero-copy view (no Python list)."""
     import numpy as np
@@ -43,4 +47,4 @@ def ext():
     return module
 
 
-__all__ = ["MPI", "attribute_marker", "ext", "int_array", "int_values", "mfem"]
+__all__ = ["HYPRE_INT", "MPI", "attribute_marker", "ext", "int_array", "int_values", "mfem"]

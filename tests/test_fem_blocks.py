@@ -32,8 +32,12 @@ def test_nd_and_planar_fields():
     assert _global(layout) == [("PHI", 9, 0), ("T", 12, 5)]
 
 
-def test_model_errors():
+def test_model_errors_and_global_fields():
     with pytest.raises(ModelError, match="one order"):
         _model(3, 6, orders=(1, 2))
-    with pytest.raises(LayoutError, match="global fields"):
-        _ = _model(3, 6, domains=("NON_CONDUCTING", "STRANDED_COIL")).layout
+    # a global field: L2 of order 0 on its regions (one value per element of the coil, inactive elsewhere)
+    layout = _model(3, 6, domains=("NON_CONDUCTING", "STRANDED_COIL")).layout
+    volt = layout.block("VOLT")
+    assert volt.field.fec == "global" and _global(layout)[-2:] == [("VOLT", 8, 4), ("EMF", 8, 4)]
+    with pytest.raises(LayoutError, match="no block"):
+        layout.block("NOPE")

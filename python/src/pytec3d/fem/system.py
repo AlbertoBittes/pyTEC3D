@@ -23,6 +23,10 @@
   a follow from u. Initial conditions: set ``x``, ``v``, ``a`` before the first step; loads and essential values are
   those set on the model when the step is solved (the end of the step).
 
+* Couplings (couplings.py: CP sets, the instances of global fields): with couplings, the systems solve the reduced
+  system P^T A P y = P^T b (hypre's RAP), the essential DOFs mapped through P (a fixed member fixes its set) and
+  x = P y; without couplings, P is absent and nothing changes.
+
 * ``LinearSystem``: ``solve(dt)`` solves the step's linear system (the matrices assembled once, reused by the steps;
   the right-hand side reassembled at every step: element loads).
 * ``NonlinearSystem``: ``solve(dt)`` is MFEM's NewtonSolver on the residual R(u) = K u + C v(u) + M a(u) - F (zero
@@ -43,6 +47,7 @@ import numpy as np
 
 from ._mfem import MPI, int_array, mfem
 from .coefficients import Coefficients
+from .couplings import prolongation
 from .forms import Forms
 from .laws import Laws
 from .model import Model
@@ -89,6 +94,8 @@ class System:
         self.a = self.layout.vector()
         self.t = 0.0
         self.info: SolveInfo | None = None
+        #: the couplings' prolongation (P, local reduced size), None without couplings
+        self.coupling = prolongation(model)
 
     def solve(self, dt: float | None = None) -> Any:
         """Solves a static step (@p dt None) or a transient step of @p dt: the solution in ``x`` (returned)."""
@@ -187,10 +194,10 @@ class System:
             ads = mfem.HypreADS(field.fes) if A is None else mfem.HypreADS(A, field.fes)
             ads.SetPrintLevel(0)
             return ads
-        if field.fec in ("H1", "L2"):
+        if field.fec in ("H1", "L2", "global"):
             amg = mfem.HypreBoomerAMG() if A is None else mfem.HypreBoomerAMG(A)
             amg.SetPrintLevel(0)
-            if len(blocks) > 1:
+            if len(blocks) > 1 and self.coupling is None:   # the components as a system: equal blocks by nodes
                 amg.SetSystemsOptions(len(blocks), True)
             return amg
         raise SolveError(f"field {field.name}: no preconditioner for {field.fec} yet")
@@ -230,6 +237,44 @@ class System:
         return gf
 
 
+class _Reduction:
+    """The couplings' reduction of a system: x = P y (see the module documentation)."""
+
+    def __init__(self, system: System, ess: np.ndarray, values: np.ndarray):
+        self.P, self.n = system.coupling
+        self.layout = system.layout
+        e, ev = system.layout.vector(), system.layout.vector()
+        e.GetDataArray()[ess] = 1.0
+        ev.GetDataArray()[ess] = values
+        re, rv = self.restrict(e).GetDataArray(), self.restrict(ev).GetDataArray()
+        #: the essential reduced DOFs (a set with a fixed member) and their values (the mean of its fixed members)
+        self.ess = np.nonzero(re > 0.5)[0].astype(np.int32)
+        self.values = rv[self.ess] / re[self.ess]
+        ones = system.layout.vector()
+        ones.GetDataArray()[:] = 1.0
+        self.counts = self.restrict(ones).GetDataArray().copy()
+
+    def matrix(self, A: Any) -> Any:
+        return mfem.RAP(A, self.P)
+
+    def restrict(self, b: Any) -> Any:
+        """P^T b."""
+        y = mfem.Vector(self.n)
+        self.P.MultTranspose(b, y)
+        return y
+
+    def guess(self, x: Any) -> Any:
+        """The reduced vector of a full one (the mean over each set), its essential values set."""
+        y = self.restrict(x)
+        y.GetDataArray()[:] /= self.counts
+        y.GetDataArray()[self.ess] = self.values
+        return y
+
+    def prolong(self, y: Any, x: Any) -> None:
+        """x = P y."""
+        self.P.Mult(y, x)
+
+
 class LinearSystem(System):
     """(K + c_v C + c_a M) u = F - C h_v - M h_a (static: K u = F)."""
 
@@ -241,8 +286,15 @@ class LinearSystem(System):
         b = self.rhs(scheme, h_v, h_a)
         ess, values = self.essential()
         self.x.GetDataArray()[ess] = values
-        eliminate(A, ess, self.x, b)
-        self.info = self.linear_solve(A, b, self.x, singular=self.singular(scheme))
+        if self.coupling is None:
+            eliminate(A, ess, self.x, b)
+            self.info = self.linear_solve(A, b, self.x, singular=self.singular(scheme))
+        else:
+            red = _Reduction(self, ess, values)
+            Ar, br, y = red.matrix(A), red.restrict(b), red.guess(self.x)
+            eliminate(Ar, red.ess, y, br)
+            self.info = self.linear_solve(Ar, br, y, singular=self.singular(scheme))
+            red.prolong(y, self.x)
         if not self.info.converged:
             raise SolveError(f"the linear solve did not converge: {self.info}")
         self.advance(scheme, h_v, h_a, dt)
@@ -293,9 +345,12 @@ class NonlinearSystem(System):
         data[ess] = 0.0
         return r
 
-    def jacobian(self, ess: np.ndarray) -> Any:
-        """K_t + c_v C_t + c_a M_t (the forms as last updated) with the essential rows and columns eliminated."""
+    def jacobian(self, ess: np.ndarray, reduction: _Reduction | None = None) -> Any:
+        """K_t + c_v C_t + c_a M_t (the forms as last updated; reduced by the couplings) with the essential rows and
+        columns eliminated."""
         J = self.forms.combined(self.weights(self._step[0], tangent=True))
+        if reduction is not None:
+            J = reduction.matrix(J)
         J._eliminated = J.EliminateRowsCols(int_array(ess))
         return J
 
@@ -306,8 +361,10 @@ class NonlinearSystem(System):
         x = self.x
         ess, values = self.essential()
         x.GetDataArray()[ess] = values
+        reduction = None if self.coupling is None else _Reduction(self, ess, values)
+        unknowns = x if reduction is None else reduction.guess(x)
         # PyMFEM does not keep the operator and the solver of a NewtonSolver alive: held here during the solve
-        residual = _Residual(self, ess)
+        residual = _Residual(self, ess, reduction)
         solver = self.linear_solver(singular=self.singular(scheme))
         newton = mfem.NewtonSolver(self.comm)
         newton.iterative_mode = True
@@ -317,7 +374,9 @@ class NonlinearSystem(System):
         newton.SetAbsTol(self.newton_abs_tol)
         newton.SetMaxIter(self.newton_max_iter)
         newton.SetPrintLevel(-1 if not self.print_level else 1)
-        newton.Mult(mfem.Vector(), x)
+        newton.Mult(mfem.Vector(), unknowns)
+        if reduction is not None:
+            reduction.prolong(unknowns, x)
         self.newton_info = SolveInfo(bool(newton.GetConverged()), int(newton.GetNumIterations()),
                                      float(newton.GetFinalNorm()))
         if not self.newton_info.converged:
@@ -327,18 +386,35 @@ class NonlinearSystem(System):
 
 
 class _Residual(mfem.Operator):
-    """The residual of a nonlinear system as an MFEM operator: Mult(x) = R(x) (the coefficients updated at x),
-    GetGradient(x) = the eliminated tangent at x (NewtonSolver calls it after Mult at the same x)."""
+    """The residual of a nonlinear system as an MFEM operator on its unknowns (the reduced ones with couplings):
+    Mult(y) = R(x) (x = P y; the coefficients updated at x), GetGradient(y) = the eliminated tangent at x
+    (NewtonSolver calls it after Mult at the same y)."""
 
-    def __init__(self, system: NonlinearSystem, ess: np.ndarray):
-        mfem.Operator.__init__(self, system.layout.size)
-        self.system, self.ess = system, ess
+    def __init__(self, system: NonlinearSystem, ess: np.ndarray, reduction: _Reduction | None = None):
+        mfem.Operator.__init__(self, system.layout.size if reduction is None else reduction.n)
+        self.system, self.ess, self.reduction = system, ess, reduction
+        self.x = system.layout.vector() if reduction is not None else None
         self.J: Any = None
 
-    def Mult(self, x: Any, y: Any) -> None:
-        self.system.update(x)
-        y.GetDataArray()[:] = self.system.residual(x, self.ess).GetDataArray()
+    def _state(self, y: Any) -> Any:
+        if self.reduction is None:
+            return y
+        self.reduction.prolong(y, self.x)
+        return self.x
 
-    def GetGradient(self, x: Any) -> Any:
-        self.J = self.system.jacobian(self.ess)   # kept alive while the solver uses it
+    def Mult(self, y: Any, r: Any) -> None:
+        x = self._state(y)
+        self.system.update(x)
+        if self.reduction is None:
+            r.GetDataArray()[:] = self.system.residual(x, self.ess).GetDataArray()
+        else:
+            full = self.system.residual(x, np.zeros(0, dtype=np.int32))
+            r.GetDataArray()[:] = self.reduction.restrict(full).GetDataArray()
+            r.GetDataArray()[self.reduction.ess] = 0.0
+
+    def GetGradient(self, y: Any) -> Any:
+        if self.reduction is None:
+            self.J = self.system.jacobian(self.ess)   # kept alive while the solver uses it
+        else:
+            self.J = self.system.jacobian(self.reduction.ess, self.reduction)
         return self.J

@@ -10,7 +10,8 @@
 * Domains: a field exists on the regions whose element type has it in the region's domain. The DOFs of its space that
   no element of these regions touches (on any rank) are inactive: fixed to zero like homogeneous Dirichlet DOFs
   (``Block.inactive_tdofs``).
-* Global fields (scalar unknowns per instance, e.g. coil voltages) are not supported yet.
+* Global fields (scalar unknowns per instance, e.g. coil voltages): an L2 field of order 0 on their regions; their
+  instances are couplings of its DOFs (couplings.py).
 """
 
 from __future__ import annotations
@@ -22,8 +23,9 @@ import numpy as np
 
 from ._mfem import int_array, mfem
 
-#: the space family of each collection and its order for the model order p (the exact sequence)
-SPACES = {"H1": ("h1", 0), "ND": ("nd", 0), "RT": ("rt", -1), "L2": ("l2", -1)}
+#: the space family of each collection and its order for the model order p (the exact sequence); global fields: L2 of
+#: order 0 on their regions, one value per element, collapsed to one unknown per instance by couplings (couplings.py)
+SPACES = {"H1": ("h1", 0), "ND": ("nd", 0), "RT": ("rt", -1), "L2": ("l2", -1), "global": ("l2", None)}
 
 
 class LayoutError(ValueError):
@@ -84,8 +86,6 @@ class BlockLayout:
                     definitions[f.name] = (f, [region.attribute])
         offset = 0
         for name, (f, attrs) in definitions.items():
-            if f.fec == "global":
-                raise LayoutError(f"field {name}: global fields are not supported yet")
             field = self._field(f, tuple(sorted(attrs)))
             self.fields[name] = field
             size = field.fes.GetTrueVSize()
@@ -98,7 +98,7 @@ class BlockLayout:
 
     def _field(self, f: Any, attributes: tuple[int, ...]) -> FieldLayout:
         family, shift = SPACES[f.fec]
-        order = self.order + shift
+        order = 0 if shift is None else self.order + shift
         if order < (1 if family in ("h1", "nd") else 0):
             raise LayoutError(f"field {f.name}: {f.fec} at the model order {self.order}")
         topo = self.model.topology

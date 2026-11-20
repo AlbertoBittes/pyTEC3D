@@ -89,7 +89,7 @@ def operand_map(block: Block, operator: str, dim: int) -> tuple[str, np.ndarray]
     """(shape quantity, L): the operand on the block is L times the quantity (L: 3**rank x quantity size)."""
     P = np.eye(3)[:, :dim]
     fec = block.field.fec
-    if fec in ("H1", "L2"):
+    if fec in ("H1", "L2", "global"):
         e = _unit(block.component)
         if operator == "value":
             return "s", e[:, None]

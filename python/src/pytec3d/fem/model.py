@@ -204,6 +204,8 @@ class Model:
         self.circuit: dict[tuple[str, int], dict[str, Any]] = {}
         #: the boundary conditions per DOF field (``constraint()`` creates them)
         self.constraints: dict[str, Constraint] = {}
+        #: the couplings of DOFs (couplings.py): each set shares one value
+        self.couplings: list[Any] = []
         self.selection: dict[str, np.ndarray] = {}
         n = mesh.GetNE()
         values = {}
@@ -376,6 +378,14 @@ class Model:
     def field_regions(self, name: str) -> list[Region]:
         """The regions where the DOF field @p name exists."""
         return [r for r in self.regions if any(f.name == name for f in r.element_type.fields_in(r.domain))]
+
+    def couple(self, name: str, elements: np.ndarray | None = None, vertices: np.ndarray | None = None) -> Any:
+        """Couples the DOFs of a field or block @p name (H1, L2, global) on the given local elements (their closure) or
+        vertices (the entities all of whose vertices are given): one shared value (couplings.py). Collective."""
+        from .couplings import Coupling
+        coupling = Coupling(self, name, elements=elements, vertices=vertices)
+        self.couplings.append(coupling)
+        return coupling
 
     def constraint(self, name: str) -> Constraint:
         """The boundary conditions of the block @p name (``A_z``, ``V``; created all free)."""
