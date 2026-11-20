@@ -22,7 +22,8 @@ point / cell arrays and the model data JSON of the C++ solver.
   arrays (no name clash with a field or an array); the current selection is kept here too (``selection``).
 * Model files (``Model.read`` / ``write``): the input is always an MFEM mesh file (serial: the attributes and their
   id sets, the curved geometry, a periodic identification) and the model data JSON (with the list of the arrays, of
-  the boundary conditions and of the DOF loads saved next to it as serial grid functions). Other mesh formats are converted to it
+  the boundary conditions and of the DOF loads saved next to it as serial grid functions). Other mesh formats are
+  converted to it
   (convert.to_mfem); the results are written by output.py (ParaView, VisIt, MFEM / GLVis).
 
 ``element_rotations`` (local elements, 3 x 3, local to global) rotate the element loads and the material tensors;
@@ -145,7 +146,8 @@ class Constraint:
         if callable(value):
             coeff = _VectorFunction(value, dim) if vector else _ScalarFunction(value)
         elif vector:
-            coeff = mfem.VectorConstantCoefficient(mfem.Vector(np.broadcast_to(np.asarray(value, float), (dim,)).copy()))
+            constant = np.broadcast_to(np.asarray(value, float), (dim,)).copy()
+            coeff = mfem.VectorConstantCoefficient(mfem.Vector(constant))
         else:
             coeff = mfem.ConstantCoefficient(float(value))
         gf = mfem.ParGridFunction(self.fes)
@@ -287,14 +289,16 @@ class Model:
             if order < 1:
                 raise ModelError(f"TYPE {type_id}: the order must be >= 1")
             self.regions.append(Region(attribute, type_id, material, constant, cs, etype, domain, order, geometry))
-        index = {(r.type_id, r.material, r.constant, r.coordinate_system, r.geometry): r.attribute for r in self.regions}
+        index = {(r.type_id, r.material, r.constant, r.coordinate_system, r.geometry): r.attribute
+                 for r in self.regions}
         row_attribute = np.array([index[tuple(int(v) for v in row)] for row in unique_rows], dtype=np.int32)
         attributes = row_attribute[np.asarray(inverse).reshape(-1)] if len(local) else np.zeros(0, np.int32)
         ext().set_attributes(self.mesh, np.ascontiguousarray(attributes, dtype=np.int32))
         self._attributes = attributes.astype(np.int32)
         dims = {r.element_type.dimension for r in self.regions}
         if dims != {self.mesh.Dimension()}:
-            raise ModelError(f"element types of dimension {sorted(dims)} on a mesh of dimension {self.mesh.Dimension()}")
+            raise ModelError(f"element types of dimension {sorted(dims)} on a mesh of dimension "
+                             f"{self.mesh.Dimension()}")
         geometries = {r.element_type.geometry for r in self.regions}
         if len(geometries) > 1:
             raise ModelError(f"element types of geometries {sorted(geometries)} in one model")
@@ -302,7 +306,7 @@ class Model:
         if len(orders) > 1:
             raise ModelError(f"the TYPE rows give the orders {sorted(orders)}: one order for the whole model")
 
-    # ---- arrays -------------------------------------------------------------------------------------------------------
+    # ---- arrays ------------------------------------------------------------------------------------------------
 
     def _space(self, location: str, ncomp: int) -> Any:
         """The space of the arrays of @p location: one DOF per element (L2_0), node (H1 of the mesh order), edge
@@ -407,11 +411,11 @@ class Model:
         """The per-block stores saved with the model: file tag -> (store, its creator)."""
         return {"bc": (self.constraints, self.constraint), "load": (self.loads, self.load)}
 
-    # ---- model files ---------------------------------------------------------------------------------------------------
+    # ---- model files -------------------------------------------------------------------------------------------
 
     @classmethod
     def read(cls, mesh_path: str | os.PathLike, data: str | os.PathLike | Mapping[str, Any] | None = None,
-             comm: Any = None, nonconforming: bool = False) -> "Model":
+             comm: Any = None, nonconforming: bool = False) -> Model:
         """The model of an MFEM mesh file (serial: attributes with the id attribute sets, curved geometry, periodic
         identification) and its model data JSON (default: the mesh path with .json), distributed over @p comm. The
         arrays, boundary conditions and DOF loads listed in the JSON (``"arrays"``, ``"constraints"``, ``"loads"``,
@@ -470,7 +474,8 @@ class Model:
         for (loc, name), gf in self.arrays.items():
             fname = f"{stem.name}.{loc}.{name}.gf"
             serial_gfs.append((fname, gf.GetSerialGridFunction(0, serial)))
-            shape = [int(comm.allreduce(self._shapes[(loc, name)][0]))] + [int(n) for n in self._shapes[(loc, name)][1:]]
+            local_shape = self._shapes[(loc, name)]
+            shape = [int(comm.allreduce(local_shape[0]))] + [int(n) for n in local_shape[1:]]
             listed[f"{loc}:{name}"] = {"file": fname, "shape": shape}
         saved: dict[str, dict[str, dict[str, str]]] = {}
         for tag, (store, _) in self._stores().items():
