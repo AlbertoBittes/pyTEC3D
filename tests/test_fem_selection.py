@@ -1,0 +1,110 @@
+"""Selections and values on them (pytec3d.fem.selection): masks and modes, ids and arrays, boundary conditions and
+loads on blocks, reading solutions and output fields - the APDL-style commands of the model."""
+
+import numpy as np
+import pytest
+from fem_models import cartesian_model
+
+from pytec3d.fem import selection as sel
+from pytec3d.fem._mfem import MPI
+from pytec3d.fem.model import ModelError
+from pytec3d.fem.system import LinearSystem
+
+pytest.importorskip("numba")
+
+AIR = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
+
+
+def _total(a):
+    return MPI.COMM_WORLD.allreduce(int(np.sum(a)))
+
+
+def test_masks_modes_ids_and_components():
+    model = cartesian_model(2, 0, domains=("NON_CONDUCTING",) * 2, data=AIR, n=4)
+    sel.select(model, "TYPE", 2, location="elem")                      # x < 0.5: 8 of 16 elements
+    assert _total(sel.selection_mask(model, "elem")) == 8
+    sel.select_pos(model, 1, (0.0, 0.3), location="elem", mode="r")     # and y < 0.3: 2 elements
+    assert _total(sel.selection_mask(model, "elem")) == 2
+    sel.cm(model, "corner")
+    sel.select_all(model, "elem")
+    sel.cmsel(model, "corner", mode="u")
+    assert _total(sel.selection_mask(model, "elem")) == 14
+    sel.cmsel(model, "corner")
+    owned = model.topology.ldof_to_ltdof(model.topology.node_space) >= 0    # count each shared node once
+    sel.nsle(model)                                                    # the 6 nodes of the two corner elements
+    assert _total(sel.selection_mask(model, "node") & owned) == 6
+    sel.select_all(model, "elem")
+    sel.select_ext(model, "node")                                      # the 16 boundary nodes of the 5 x 5 grid
+    assert _total(sel.selection_mask(model, "node") & owned) == 16
+    sel.select_one(model, "node")
+    assert _total(sel.selection_mask(model, "node") & owned) == 1
+    sel.select_where(model, lambda p: p[:, 0] < 0.3, location="elem")
+    sel.set_attribute(model, "MATERIAL", 7)
+    chosen = sel.selection_mask(model, "elem")
+    assert (model.ids["MATERIAL"][chosen] == 7).all() and (model.ids["MATERIAL"][~chosen] != 7).all()
+
+
+def test_potential_driven_by_selections():
+    """A_z fixed by selections at x = 0 (0) and x = 1 (1): A_z = x; read at the nodes and B as element means."""
+    model = cartesian_model(2, 0, domains=("NON_CONDUCTING",) * 2, data=AIR, n=4)
+    sel.select_pos(model, 0, (-1e-9, 1e-9))
+    sel.set_boundary_condition(model, "A", 0.0, component=2)
+    sel.select_pos(model, 0, (1 - 1e-9, 1 + 1e-9))
+    sel.set_boundary_condition(model, "A_z", lambda p: np.ones(len(p)))
+    assert set(model.constraints) == {"A_z"}
+    system = LinearSystem(model)
+    system.solve()
+    sel.select_all(model, "node")
+    x = model.topology.centres("node")[:, 0]
+    assert np.allclose(sel.get_selection_values(system, "A_z", location="node"), x)
+    assert np.allclose(sel.get_selection_values(system, "A", component=None, location="node"),
+                       np.stack([0 * x, 0 * x, x], axis=1))
+    sel.select_all(model, "elem")
+    assert np.allclose(sel.get_selection_values(system, "B", component=None, location="elem"), [0.0, -1.0, 0.0])
+    # freeing the boundary condition of x = 1
+    sel.select_pos(model, 0, (1 - 1e-9, 1 + 1e-9))
+    sel.set_boundary_condition(model, "A_z", None)
+    assert MPI.COMM_WORLD.allreduce(len(model.constraint("A_z").true_dofs())) == 5
+
+
+def test_edge_field_conditions_and_errors():
+    model = cartesian_model(3, 7, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}}})
+    sel.select_all(model, "elem")
+    sel.select_ext(model, "edge")
+    sel.select_pos(model, 2, (-1e-9, 1e-9), location="edge", mode="r")   # the 12 edges of the face z = 0
+    sel.set_boundary_condition(model, "A", [1.0, 0.0, 0.0])
+    values = model.constraint("A").true_values()[model.constraint("A").true_dofs()]
+    assert MPI.COMM_WORLD.allreduce(len(values)) == 12
+    assert MPI.COMM_WORLD.allreduce(int(np.isclose(np.abs(values), 0.5).sum())) == 6
+    with pytest.raises(ModelError, match="DOFs are on the edges"):
+        sel.set_boundary_condition(model, "A", 0.0, location="node")
+    with pytest.raises(ModelError, match="neither an element load"):
+        sel.set_load(model, "NOPE", 1.0)
+
+
+def test_element_and_dof_loads(monkeypatch):
+    """Js on the selected elements; CURR on the global VOLT of the elements x < 0.5 (one instance per region):
+    2 VOLT = CURR integrated per instance: VOLT = 6 on the loaded instance (area 1/2), 0 on the other - the load
+    counts once per coupled set, whatever the number of its selected elements."""
+    from pytec3d.fem import library
+    types = dict(library.element_types())
+    types["Elem12"] = library.parse({"Elem12": {
+        "geometry": "planar", "time_order": 0, "dof_fields": {"VOLT": {"fec": "global"}},
+        "dof_loads": {"CURR": {"field": "VOLT"}},
+        "dof_kernels": {"K": [{"trial": "VOLT", "coeff": "4.0", "test": "VOLT"}]}}})["Elem12"]
+    monkeypatch.setattr(library, "element_types", lambda: types)
+    model = cartesian_model(2, 12, n=4)
+    for r in model.regions:
+        model.couple("VOLT", elements=model.attributes == r.attribute)
+    sel.select_pos(model, 0, (0.0, 0.5), location="elem")
+    sel.set_load(model, "CURR", 3.0)
+    system = LinearSystem(model)
+    system.solve()
+    centres = model.topology.centres("elem")[:, 0]
+    assert np.allclose(system.gridfunction("VOLT").GetDataArray(), np.where(centres < 0.5, 1.5, 0.0))
+    js_model = cartesian_model(2, 0, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"), data=AIR)
+    sel.select(js_model, "TYPE", 2, location="elem")
+    sel.set_load(js_model, "Js", 5.0, component=2)
+    js = js_model.array("elem", "Js")
+    selected = sel.selection_mask(js_model, "elem")
+    assert np.allclose(js[selected], [0.0, 0.0, 5.0]) and np.allclose(js[~selected], 0.0)

@@ -128,10 +128,32 @@ class System:
         h_a.GetDataArray()[:] = scheme.hu_a * u + scheme.hv_a * v + scheme.ha_a * a
         return h_v, h_a
 
+    def loads(self) -> np.ndarray:
+        """The DOF loads of the model (library ``dof_loads``, set by the selections) on the true DOFs of the block
+        vector. On a coupled set they are spread over its loaded members (each divided by their number): the reduced
+        system gets the given value once per set (a conductor's current set on its elements). Collective."""
+        L = np.zeros(self.layout.size)
+        mask = np.zeros(self.layout.size)
+        for name, load in self.model.loads.items():
+            b = self.layout.block(name)
+            tdofs = load.true_dofs()
+            values = load.true_values()   # collective: on every rank
+            L[b.offset + tdofs] = values[tdofs]
+            mask[b.offset + tdofs] = 1.0
+        if self.coupling is not None:
+            P, n = self.coupling
+            m, back, red = self.layout.vector(), self.layout.vector(), mfem.Vector(n)
+            m.GetDataArray()[:] = mask
+            P.MultTranspose(m, red)
+            P.Mult(red, back)
+            L /= np.maximum(back.GetDataArray(), 1.0)
+        return L
+
     def rhs(self, scheme: TimeScheme, h_v: Any, h_a: Any) -> Any:
-        """F - C h_v - M h_a."""
+        """F + the DOF loads - C h_v - M h_a."""
         b = self.forms.vector("F")
         data = b.GetDataArray()
+        data += self.loads()
         if scheme.c_v:
             data -= self.forms.apply("C", h_v).GetDataArray()
         if scheme.c_a:
@@ -330,11 +352,13 @@ class NonlinearSystem(System):
         self.forms.update()
 
     def residual(self, x: Any, ess: np.ndarray) -> Any:
-        """R(u) = K u + C v(u) + M a(u) - F, zero on the essential DOFs (the forms as last updated)."""
+        """R(u) = K u + C v(u) + M a(u) - F - the DOF loads, zero on the essential DOFs (the forms as last
+        updated)."""
         scheme, h_v, h_a = self._step
         u = x.GetDataArray()
         r = self.forms.vector("F")
         data = r.GetDataArray()
+        data += self._loads
         data *= -1.0
         data += self.forms.apply("K", x).GetDataArray()
         for form, c, h in (("C", scheme.c_v, h_v), ("M", scheme.c_a, h_a)):
@@ -358,6 +382,7 @@ class NonlinearSystem(System):
         scheme = self.scheme(dt)
         h_v, h_a = self.history(scheme)
         self._step = (scheme, h_v, h_a)
+        self._loads = self.loads()
         x = self.x
         ess, values = self.essential()
         x.GetDataArray()[ess] = values

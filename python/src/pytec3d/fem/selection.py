@@ -24,16 +24,19 @@ current selection by the modes.
 Values on the selection - three commands, each with its own meaning:
 
 * ``set_attribute``: the element ids TYPE / MATERIAL / CONSTANT / COORDINATE_SYSTEM (integers: the element attributes);
-* ``set_boundary_condition``: a DOF field fixed on the DOFs of the selected entities (the entities holding them:
-  edges / faces for an edge field, nodes for a nodal one; ``None`` frees them); the coil terminal VOLT, EMF, V
-  (circuit scalars) fixed or freed;
-* ``set_load``: element loads (Js, ...: the element arrays) and circuit loads (CURR, AMPS on the selected conductor).
+* ``set_boundary_condition``: a DOF field (or one component block, ``component``) fixed on the DOFs of the selected
+  entities - nodes for H1 fields, edges / faces for ND / RT ones, elements for L2 and global ones (``None`` frees
+  them); kept per block in ``model.constraints``;
+* ``set_load``: element loads (Js, ...: the element arrays), DOF loads (``dof_loads`` of the element types: AMPS,
+  CURR, CSG, VLTG on the DOFs of their field, per block in ``model.loads``; on a coupled set - a conductor's or a
+  coil's global DOFs - the value counts once per set), or any other array of the model.
 
-The boundary conditions are kept per field in ``model.constraints[field]`` (values and the fixed mask over the
-field's local DOFs, MFEM's DOF marker: the DofSystem fixes those DOFs by MFEM's essential path); the field name alone
-(``"A"``) names them - no ``"_A"`` array. ``get_selection_values`` reads arrays, ids, and with a DofSystem the
-solution and derived fields (at the nodes, or element means). Collective calls: every rank must call the same
-commands (shared entities are made consistent across the ranks).
+Global fields (VOLT, EMF, the 2D V) are ordinary blocks (one value per element of their regions) whose instances are
+couplings (``Model.couple``): fixing or loading the elements of a conductor fixes or loads its instance.
+
+``get_selection_values`` reads arrays, ids and, with a system, the solution (a field or one of its blocks) and the
+output fields (B, H, E, Jt, ...): at the nodes (interpolated) or element means. Collective calls: every rank must call
+the same commands (shared entities are made consistent across the ranks).
 """
 
 from __future__ import annotations
@@ -50,21 +53,6 @@ MODES = ("s", "a", "r", "u")
 LOCATIONS = ("node", "edge", "face", "elem")
 #: the pseudo array name of the element numbers of the original mesh (Model.element_numbers)
 ID = "ID"
-#: fields carried by circuit scalar unknowns (system.SCALAR_FIELDS)
-SCALAR_FIELDS = ("VOLT", "EMF", "V")
-
-
-def _is_scalar(model: Model, field: str) -> bool:
-    """A circuit scalar of this model: VOLT, EMF; V only where it is the voltage drop of 2D circuit-coupled
-    conductors (system.SCALAR_FIELDS; in 3D A-V elements V is a nodal field)."""
-    if field not in SCALAR_FIELDS:
-        return False
-    defs = model.field_definitions(field)
-    if field == "V":
-        return bool(defs) and all(r.domain == "CIRCUIT_COUPLED_CONDUCTOR" for r, _ in defs)
-    return bool(defs)
-
-
 def _model(obj: Any) -> Model:
     return obj if isinstance(obj, Model) else obj.model
 
@@ -355,39 +343,83 @@ def _load_parameter(model: Model, name: str):
     return None
 
 
-def _circuit_field(model: Model, load: str) -> str | None:
-    """The circuit scalar field whose nodal load is @p load (CURR -> VOLT, AMPS -> V)."""
+def _dof_load_field(model: Model, name: str) -> str | None:
+    """The DOF field of a DOF load of the model's element types (AMPS -> V, CURR -> VOLT, CSG -> A, VLTG -> T)."""
     for r in model.regions:
-        for f in r.element_type.dof_fields(r.domain):
-            if f.nodal_load == load and _is_scalar(model, f.name):
-                return f.name
+        load = r.element_type.dof_loads.get(name)
+        if load is not None:
+            return load.field
     return None
 
 
-def _conductors(model: Model, field: str, location: str) -> list[int]:
-    """The CONSTANT ids of the conductors (groups of the circuit field @p field) with a selected entity: elements of
-    the field's regions that are selected (location 'elem') or have a selected node."""
-    regions = {r.attribute: r.constant for r, _ in model.field_definitions(field)}
-    attrs = model.attributes
-    if location == "elem":
-        cells = selection_mask(model, "elem")
-    elif location == "node":
-        cells = model.topology.node_dofs("elem").any(selection_mask(model, "node"))
-    else:
-        raise ModelError(f"a circuit scalar ({field}) is selected by its nodes or elements, not {location!r}")
-    local = {regions[int(a)] for a in np.unique(attrs[cells]) if int(a) in regions}
+def _component_index(label: str) -> int:
+    """The flattened index of a component label in a 3D value ("" a scalar: 0, "z": 2, "xy": 1)."""
+    k = 0
+    for axis in label:
+        k = 3 * k + "xyz".index(axis)
+    return k
+
+
+def _blocks(model: Model, name: str, component: int | str | None) -> list[Any]:
+    """The blocks of a DOF field (all, or the one of @p component: an index of a vector field or a label) or the
+    block @p name itself."""
+    layout = model.layout
+    if name not in layout.fields:
+        return [layout.block(name)]
+    blocks = layout.field_blocks(name)
+    if component is None:
+        return blocks
+    label = "xyz"[component] if isinstance(component, (int, np.integer)) else str(component)
+    chosen = [b for b in blocks if b.component == label]
+    if not chosen:
+        raise ModelError(f"{name} has no component {component!r} (blocks: {[b.name for b in blocks]})")
+    return chosen
+
+
+def _default_location(model: Model, block: Any) -> str:
+    """Where the DOFs of a block are selected: nodes (H1), edges (ND; 2D RT), faces (3D RT), elements (L2, global)."""
+    fec = block.field.fec
+    if fec == "ND" or (fec == "RT" and model.mesh.Dimension() == 2):
+        return "edge"
+    if fec == "RT":
+        return "face"
+    return "node" if fec == "H1" else "elem"
+
+
+def _selected_dofs(model: Model, name: str, component: int | str | None,
+                   location: str | None) -> list[tuple[Any, np.ndarray, bool, np.ndarray, str]]:
+    """Per block: (block, its local DOFs on the selection, whether they are the selected nodes themselves, the
+    selection mask, the location). An entity is covered when selected or when all its sub-entities of the location
+    are, with its closure. Collective."""
     from ._mfem import MPI
-    comm = model.comm if hasattr(model.comm, "allgather") else MPI.COMM_WORLD
-    return sorted(set().union(*comm.allgather(local)))
+    topo = model.topology
+    comm = model.comm if hasattr(model.comm, "allreduce") else MPI.COMM_WORLD
+    out = []
+    for b in _blocks(model, name, component):
+        where = _check_location(model, location or _default_location(model, b))
+        if b.field.fec in ("ND", "RT") and where in ("node", "elem"):
+            raise ModelError(f"{b.field.name} is an {b.field.fec} field: its DOFs are on the edges (and faces): select "
+                             "them (select_ext(model, 'edge'), select_from(model, 'edge', 'elem')) and use location="
+                             "'edge' or 'face'")
+        mask = selection_mask(model, where)
+        same_nodes = where == "node" and b.fes is topo.node_space
+        ldofs = np.nonzero(mask)[0] if same_nodes else topo.entity_dofs(b.fes, entities.filled(topo, where, mask))
+        if comm.allreduce(int(mask.any()), op=MPI.MAX) and not comm.allreduce(int(ldofs.size)):
+            raise ModelError(f"the selected {where}s hold no DOF of {b.name} (e.g. mid-edge nodes of a linear field: "
+                             "select its vertices, edges or faces)")
+        out.append((b, ldofs, same_nodes, mask, where))
+    return out
 
 
 def set_load(model: Any, name: str, value: Any, component: int | None = None, location: str | None = None) -> None:
     """Sets a load on the selection.
 
     * Element loads (``element_loads`` of the element types, e.g. Js; location 'elem'): the element array @p name
-      (created at zero) on the selected elements, @p component or all of them; one value / vector or one per element.
-    * Circuit loads (CURR of a stranded coil, AMPS of a conductor; location 'node' or 'elem'): the load of the circuit
-      scalar of each conductor with a selected node / element (its terminal).
+      (created at zero; 3D vectors also in 2D) on the selected elements, @p component or all of them; one value /
+      vector or one per element.
+    * DOF loads (``dof_loads`` of the element types: AMPS, CURR, CSG, VLTG): the value on each DOF of their field on
+      the selection (nodes, edges / faces, elements as set_boundary_condition; @p component: one block); on a coupled
+      set (a conductor's global DOFs) the value counts once per set. ``None`` removes them.
     * Any other array of the model at @p location (default 'elem'; Model.add_array): its values on the selection."""
     model = _model(model)
     p = _load_parameter(model, name)
@@ -396,149 +428,107 @@ def set_load(model: Any, name: str, value: Any, component: int | None = None, lo
         if location != "elem":
             raise ModelError(f"{name} is an element load: location='elem'")
         if ("elem", name) not in model.arrays:
-            model.add_array("elem", name, ncomp=3 if p.rank == 1 else 1)
-        arr = model.array("elem", name)
-        sel = selected_ids(model, "elem")
-        if arr.ndim == 1 and model.mesh.Dimension() == 2 and p.rank == 0:
-            # a 2D out-of-plane load (its z component, as the old arrays): component 2 or None; 0 / 1 must be zero
-            if component in (0, 1):
-                if np.any(np.asarray(value, dtype=float) != 0.0):
-                    raise ModelError(f"{name} is out of plane in 2D: only its component 2")
-                return
-            if component is None and np.ndim(value) == 1 and np.size(value) == 3:
-                value = np.asarray(value, dtype=float)[2]
-            component = None
-        if arr.ndim == 1 or component is not None:
-            target = arr if arr.ndim == 1 else arr[:, int(component)]
-            target[sel] = _per_selected(value, sel.size, None, f"set_load({name})")
-        else:
-            arr[sel] = _per_selected(value, sel.size, arr.shape[1], f"set_load({name})")
+            model.add_array("elem", name, ncomp=3 ** p.rank)
+        _set_array(model, "elem", name, value, component)
         return
-    field = _circuit_field(model, name)
+    field = _dof_load_field(model, name)
     if field is not None:
-        for c in _conductors(model, field, location or "node"):
-            model.circuit.setdefault((field, c), {"fixed": None, "load": 0.0})["load"] = float(value)
+        for b, ldofs, same_nodes, mask, _ in _selected_dofs(model, field, component, location):
+            load = model.load(b.name)
+            if value is None:
+                load.free(ldofs)
+            else:
+                load.fix(ldofs, _per_dof(value, ldofs, same_nodes, mask, f"set_load({name})"))
         return
     if (location or "elem", name) in model.arrays:   # any other array of the model (one value or one per entity)
-        location = location or "elem"
-        arr = model.array(location, name)
-        sel = selected_ids(model, location)
-        if arr.ndim == 1 or component is not None:
-            target = arr if arr.ndim == 1 else arr[:, int(component)]
-            target[sel] = _per_selected(value, sel.size, None, f"set_load({name})")
-        else:
-            arr[sel] = _per_selected(value, sel.size, arr.shape[1], f"set_load({name})")
+        _set_array(model, location or "elem", name, value, component)
         return
-    raise ModelError(f"{name} is neither an element load, a circuit load of the model's element types, nor an array "
-                     f"of the model at {location or 'elem'!r}")
+    raise ModelError(f"{name} is neither an element load, a DOF load of the model's element types, nor an array of "
+                     f"the model at {location or 'elem'!r}")
 
 
-def set_boundary_condition(model: Any, field: str, value: Any = 0.0, component: int | None = None,
-                           location: str | None = None) -> None:
-    """Fixes the DOF field @p field on the DOFs of the selected entities (``value=None`` frees them).
-
-    @p location: the entities holding the DOFs - 'edge' (default) or 'face' for an edge (Nedelec) field, 'node'
-    (default) for a nodal one; 'elem' fixes all the DOFs of the elements. An entity is covered when it is selected,
-    or when all its sub-entities of @p location are (edges selected: the faces between them too, for the face DOFs of
-    higher orders); with its closure. @p value: a number (nodal fields), a vector (edge / vector nodal fields), a
-    function of the coordinates (n, sdim) -> values, or one value per selected node (nodal fields of the mesh order).
-    @p component: of a vector nodal field (2D out-of-plane fields: 2 or None).
-
-    Circuit scalars (VOLT, EMF, V; location 'node' or 'elem'): the scalar of each conductor with a selected node /
-    element fixed to @p value (None: free, driven by its load)."""
-    model = _model(model)
-    if _is_scalar(model, field):
-        for c in _conductors(model, field, location or "node"):
-            spec = model.circuit.setdefault((field, c), {"fixed": None, "load": 0.0})
-            spec["fixed"] = None if value is None else float(value)
-        return
-    info = model.field_space(field)
-    kind = info["kind"]
-    location = location or ("edge" if kind == "nd" else "node")
-    _check_location(model, location)
-    if kind == "nd" and location == "node":
-        raise ModelError(f"{field} is an edge field: its DOFs are on the edges (and faces): select edges "
-                         f"(select_ext(model, 'edge'), select_from(model, 'edge', 'elem')) and use location='edge'")
-    if kind == "oop":
-        if component not in (None, 2):
-            raise ModelError(f"{field} is out of plane (2D): component 2 or None")
-        component = None
-    if component is not None and kind != "vh1":
-        raise ModelError(f"{field} is not a vector nodal field: no component")
-    topo = model.topology
-    fes, sfes = info["fes"], info["sfes"]
-    mask = selection_mask(model, location)
-    same_nodes = location == "node" and kind != "nd" and info["order"] == topo.node_space.GetMaxElementOrder()
-    if same_nodes:   # the nodes are the DOFs (scalar numbering of the field's space)
-        ldofs = np.nonzero(mask)[0]
+def _set_array(model: Model, location: str, name: str, value: Any, component: int | None) -> None:
+    arr = model.array(location, name)
+    sel = selected_ids(model, location)
+    if arr.ndim == 1 or component is not None:
+        target = arr if arr.ndim == 1 else arr[:, int(component)]
+        target[sel] = _per_selected(value, sel.size, None, f"set_load({name})")
     else:
-        ldofs = topo.entity_dofs(sfes, entities.filled(topo, location, mask))
-    ns = sfes.GetVSize()
-    comps = [component] if component is not None else list(range(info["ncomp"]))
-    vdofs = np.concatenate([c * ns + ldofs for c in comps]) if kind == "vh1" else ldofs
-    from ._mfem import MPI
-    comm = model.comm if hasattr(model.comm, "allreduce") else MPI.COMM_WORLD
-    if comm.allreduce(int(mask.any()), op=MPI.MAX) and not comm.allreduce(int(vdofs.size), op=MPI.SUM):
-        raise ModelError(f"set_boundary_condition({field}): the selected {location}s hold no DOF of {field} (order "
-                         f"{info['order']}: e.g. mid-edge nodes for a linear field; select its vertices, edges or faces)")
-    bc = model.constraint(field)
-    if value is None:
-        bc.free(vdofs)
-        return
-    bc.fix(vdofs, _projected(model, info, value, component, vdofs, ldofs, mask, same_nodes))
+        arr[sel] = _per_selected(value, sel.size, arr.shape[1], f"set_load({name})")
 
 
-def _projected(model: Model, info: dict, value: Any, component: int | None, vdofs: np.ndarray, ldofs: np.ndarray,
-               mask: np.ndarray, same_nodes: bool) -> np.ndarray:
-    """The values of the fixed DOFs: @p value projected on the field's space (exact for constants)."""
-    kind, dim = info["kind"], model.mesh.Dimension()
-    a = None if callable(value) else np.asarray(value, dtype=float)
-    if a is not None and a.ndim == 0 and float(a) == 0.0:
-        return np.zeros(vdofs.size)
-    if a is not None and a.ndim == 1 and a.size == int(mask.sum()) and kind != "nd" and (a.size != dim or kind == "h1"):
-        if not same_nodes:
-            raise ModelError("one value per selected node: for nodal fields of the mesh order only")
+def _per_dof(value: Any, ldofs: np.ndarray, same_nodes: bool, mask: np.ndarray, what: str) -> np.ndarray:
+    """One number for every DOF, or one per selected node (DOFs on the selected nodes themselves)."""
+    a = np.asarray(value, dtype=float)
+    if a.ndim == 0:
+        return np.full(ldofs.size, float(a))
+    if a.ndim == 1 and same_nodes and a.size == int(mask.sum()):
         per_node = np.zeros(mask.size)
         per_node[np.nonzero(mask)[0]] = a
-        out = per_node[ldofs]
-        return np.tile(out, vdofs.size // max(ldofs.size, 1))
-    gf = mfem.ParGridFunction(info["fes"])
-    gf.Assign(0.0)
-    scalar = kind in ("h1", "oop") or (kind == "vh1" and component is not None)
+        return per_node[ldofs]
+    raise ModelError(f"{what}: one number, or one per selected node (fields of the mesh order), got {a.shape}")
+
+
+def set_boundary_condition(model: Any, field: str, value: Any = 0.0, component: int | str | None = None,
+                           location: str | None = None) -> None:
+    """Fixes a DOF field (all its blocks, or the block of @p component; or a block by its name, ``A_z``) on the DOFs
+    of the selected entities (``value=None`` frees them).
+
+    @p location: the entities holding the DOFs - nodes (default for H1 fields), edges / faces (default for ND / RT),
+    elements (default for L2 and global fields; for H1: all the DOFs of the elements). An entity is covered when it is
+    selected, or when all its sub-entities of @p location are; with its closure. @p value: a number, a 3D vector (the
+    component of each block; ND / RT: the tangential / normal trace), a function of the coordinates (n, sdim) ->
+    values, or one value per selected node (H1 fields of the mesh order). A global field fixed on elements of an
+    instance fixes the instance (couplings)."""
+    model = _model(model)
+    for b, ldofs, same_nodes, mask, _ in _selected_dofs(model, field, component, location):
+        bc = model.constraint(b.name)
+        if value is None:
+            bc.free(ldofs)
+        else:
+            bc.fix(ldofs, _projected(model, b, value, ldofs, same_nodes, mask))
+
+
+def _projected(model: Model, block: Any, value: Any, ldofs: np.ndarray, same_nodes: bool,
+               mask: np.ndarray) -> np.ndarray:
+    """The values of the fixed DOFs: @p value projected on the block's space (exact for constants)."""
+    a = None if callable(value) else np.asarray(value, dtype=float)
+    if a is not None and a.ndim == 0 and float(a) == 0.0:
+        return np.zeros(ldofs.size)
+    vector = block.field.fec in ("ND", "RT")
+    if a is not None and a.ndim == 1 and same_nodes and a.size == int(mask.sum()) and a.size != 3:
+        return _per_dof(a, ldofs, same_nodes, mask, f"set_boundary_condition({block.name})")
     sdim = model.mesh.SpaceDimension()
-    if scalar:
-        if a is not None and a.ndim != 0:
-            raise ModelError(f"{info} : one number per DOF, got {a.shape}")
-        coeff = mfem.ConstantCoefficient(float(a)) if a is not None else _ScalarFunction(value, sdim)
-        if kind == "vh1":
-            target = mfem.ParGridFunction(info["sfes"])
-            target.ProjectCoefficient(coeff)
-            ns = info["sfes"].GetVSize()
-            full = np.zeros(gf.Size())
-            full[component * ns:(component + 1) * ns] = target.GetDataArray()
-            return full[vdofs]
-        gf.ProjectCoefficient(coeff)
-        return gf.GetDataArray()[vdofs].copy()
-    vdim = info["ncomp"] if kind == "vh1" else dim
-    if a is not None:
-        if a.ndim == 0:
-            raise ModelError("a vector value for an edge / vector field")
-        v = np.zeros(vdim)
-        v[: min(vdim, a.size)] = a[:vdim]
-        coeff = mfem.VectorConstantCoefficient(mfem.Vector(v))
+    gf = mfem.ParGridFunction(block.fes)
+    gf.Assign(0.0)
+    if vector:
+        if a is not None:
+            if a.ndim != 1:
+                raise ModelError(f"{block.name}: a vector value for an {block.field.fec} field")
+            v = np.zeros(sdim)
+            v[: min(sdim, a.size)] = a[:sdim]
+            coeff = mfem.VectorConstantCoefficient(mfem.Vector(v))
+        else:
+            coeff = _VectorFunction(value, sdim, sdim)
     else:
-        coeff = _VectorFunction(value, sdim, vdim)
+        k = _component_index(block.component) if block.component else None
+        if a is not None:
+            number = float(a) if a.ndim == 0 else float(np.asarray(a).reshape(-1)[k or 0])
+            coeff = mfem.ConstantCoefficient(number)
+        else:
+            coeff = _ScalarFunction(value, sdim, k)
     gf.ProjectCoefficient(coeff)
-    return gf.GetDataArray()[vdofs].copy()
+    return np.asarray(gf.GetDataArray())[ldofs].copy()
 
 
 class _ScalarFunction(mfem.PyCoefficient):
-    def __init__(self, fn, sdim):
+    def __init__(self, fn, sdim, component=None):
         super().__init__()
-        self.fn, self.sdim = fn, sdim
+        self.fn, self.sdim, self.component = fn, sdim, component
 
     def EvalValue(self, x):
-        return float(np.asarray(self.fn(np.asarray(x, dtype=float).reshape(1, -1)[:, : self.sdim])).reshape(-1)[0])
+        v = np.asarray(self.fn(np.asarray(x, dtype=float).reshape(1, -1)[:, : self.sdim]), dtype=float).reshape(-1)
+        return float(v[self.component or 0] if v.size > 1 else v[0])
 
 
 class _VectorFunction(mfem.VectorPyCoefficient):
@@ -562,23 +552,20 @@ def get_values(model: Any, array_name: str, location: str = "elem") -> np.ndarra
     return model.array(location, array_name)
 
 
-def get_selection_values(obj: Any, array_name: str, component: int | str | None = 0, location: str = "node") -> np.ndarray:
-    """The values at the selected entities (a copy, increasing index): ids, "ID", arrays of the model; with a
-    DofSystem also the solution fields and the derived fields (B, H, Jt, ...): at the nodes (interpolated) or element
-    means (location 'elem'). @p component: of a vector, "magnitude", or None (all)."""
+def get_selection_values(obj: Any, array_name: str, component: int | str | None = 0,
+                         location: str = "node") -> np.ndarray:
+    """The values at the selected entities (a copy, increasing index): ids, "ID", arrays of the model; with a system
+    also its solution (a DOF field, 3D vectors, or one block) and the output fields of the element types (B, H, E,
+    Jt, ...): at the nodes (interpolated) or element means (location 'elem'). @p component: of a vector, "magnitude",
+    or None (all)."""
     model = _model(obj)
     sel = selected_ids(model, location)
-    system = None if isinstance(obj, Model) else obj
-    if system is not None and _is_scalar(model, array_name):
-        # a circuit scalar: the value of the conductor of each selected node / element (its CONSTANT group)
-        values = _scalar_values(system, array_name, location)
-        return values[sel]
-    if system is not None and array_name not in ID_NAMES and array_name != ID and (location, array_name) not in model.arrays:
-        values = _field_values(system, array_name, location)
-    elif array_name in ID_NAMES or array_name == ID:
+    if array_name in ID_NAMES or array_name == ID:
         return _values(model, array_name, 0, location)[sel]
-    else:
+    if isinstance(obj, Model) or (location, array_name) in model.arrays:
         values = model.array(location, array_name)
+    else:
+        values = _system_values(obj, array_name, location)
     values = values[sel]
     if values.ndim == 1 or component is None:
         return values.copy()
@@ -587,83 +574,49 @@ def get_selection_values(obj: Any, array_name: str, component: int | str | None 
     return values[:, int(component)].copy()
 
 
-def _scalar_values(system: Any, field: str, location: str) -> np.ndarray:
-    """Per local node / element: the value of the circuit scalar @p field of its conductor (NaN outside)."""
+def _system_values(system: Any, name: str, location: str) -> np.ndarray:
+    """A solution field / block or an output field of a system: element means or values at the nodes."""
+    from .library import Operand
+    from .outputs import Outputs, Projection
     model = system.model
-    by_constant = {}
-    for sc in system.scalars:
-        if sc.field == field and "[" in sc.name:
-            by_constant[int(sc.name.split("[", 1)[1].rstrip("]"))] = sc.value
-    regions = {r.attribute: r.constant for r, _ in model.field_definitions(field)}
-    by_attribute = np.full(len(model.regions) + 1, np.nan)
-    for a, c in regions.items():
-        by_attribute[a] = by_constant.get(c, np.nan)
-    per_elem = by_attribute[model.attributes]
-    if location == "elem":
-        return per_elem
-    if location != "node":
-        raise ModelError(f"a circuit scalar at the nodes or elements, not {location!r}")
-    out = np.full(model.topology.n_nodes, np.nan)
-    nd = model.topology.node_dofs("elem")
-    inside = ~np.isnan(per_elem)
-    out[nd.entries(inside)] = per_elem[nd.rows[inside[nd.rows]]]
-    return out
-
-
-def _element_means(system: Any, coeff: Any, vdim: int) -> np.ndarray:
-    """The element means of a (vector) coefficient, (ne,) or (ne, vdim), vectorised: the coefficient evaluated by
-    MFEM at all the points of a QuadratureSpace (Coefficient::Project), summed per element with the physical weights
-    (numpy). Quadrature order p + 2 m (p the highest field order, m the mesh order): exact for the operands of the
-    fields (values, curls, gradients, times piecewise constant coefficients) on the elements of the mesh order."""
-    topo = system.model.topology
-    cache = system.__dict__.setdefault("_mean_cache", {})
-    if "qs" not in cache:
-        order = max(f.order for f in system.fields.values()) + 2 * topo.mesh_order
-        qs = mfem.QuadratureSpace(system.mesh, order)
-        offsets = np.array(qs.Offsets(mfem.QSpaceOffsetStorage_FULL).GetDataArray(), dtype=np.int64)
-        from ._mfem import ext
-        w = ext().quadrature_weights(qs)   # (qs.GetWeights crashes on the L2 nodes of periodic meshes)
-        cache.update(qs=qs, starts=offsets[:-1], w=w, volume=np.add.reduceat(w, offsets[:-1]) if w.size else w,
-                     qf={})
-    if vdim not in cache["qf"]:
-        cache["qf"][vdim] = mfem.QuadratureFunction(cache["qs"], vdim)
-    qf, w, starts = cache["qf"][vdim], cache["w"], cache["starts"]
-    if not w.size:
-        return np.zeros((0,) if vdim == 1 else (0, vdim))
-    coeff.Project(qf)
-    v = qf.GetDataArray()
-    if vdim == 1:
-        return np.add.reduceat(v * w, starts) / cache["volume"]
-    return np.add.reduceat(v.reshape(-1, vdim) * w[:, None], starts, axis=0) / cache["volume"][:, None]
-
-
-def _field_values(system: Any, name: str, location: str) -> np.ndarray:
-    """A solution or derived field at the local nodes (interpolated) or as element means."""
-    model = system.model
-    topo = model.topology
-    if name in system.fields:
-        # through the operands of the derived fields: Cartesian values also for vector nodal fields in cylindrical
-        # components (rotational periodicity)
-        from .library import Operand
-        coeff, rank = system.field_coefficients.operand(Operand(name, "value", 0))
-        vector = rank == 1
+    if location not in ("node", "elem"):
+        raise ModelError(f"system values at the nodes or elements, not {location!r}")
+    cache = system.__dict__.setdefault("_selection_cache", {})
+    if "outputs" not in cache:
+        cache["outputs"] = Outputs(system.layout, system.forms.coefficients)
+        cache["projection"] = Projection(model, system.forms.coefficients)
+    outputs, projection = cache["outputs"], cache["projection"]
+    vectors = (system.x, system.v, system.a)
+    layout = model.layout
+    if name in layout.fields or name in [b.name for b in layout.blocks]:
+        if name in layout.fields:
+            points = outputs.operand(Operand(name), vectors)
+        else:
+            b = layout.block(name)
+            k = _component_index(b.component) if b.component else 0
+            points = outputs.operand(Operand(b.field.name), vectors)[:, k:k + 1]
     else:
-        coeff, rank = system.field_coefficients.coefficient(name)
-        system.field_coefficients.refresh()
-        vector = rank == 1
+        points = outputs.model_field(model, name, vectors)
+        if points is None:
+            raise ModelError(f"{name}: neither an array, a DOF field or block, nor an output field of the model")
+    squeeze = points.shape[1] == 1
     if location == "elem":
-        return _element_means(system, coeff, coeff.GetVDim() if vector else 1)
-    if location != "node":
-        raise ModelError(f"field values at the nodes or elements, not {location!r}")
-    # at the nodes: the field interpolated on the node space (MFEM projection; a shared node from one element)
-    nc = coeff.GetVDim() if vector else 1
-    gf = topo.gridfunction(topo.space("h1", topo.mesh_order, nc))
-    gf.ProjectCoefficient(coeff)
-    data = gf.GetDataArray()
-    return data.reshape(-1, nc).copy() if vector else data.copy()
+        out = projection.means(points)
+    else:   # the L2 projection interpolated at the nodes (a node shared by elements: one element's value)
+        dofs = projection.project(points)
+        topo = model.topology
+        out = np.zeros((topo.n_nodes, points.shape[1]))
+        for k in range(points.shape[1]):
+            l2 = mfem.ParGridFunction(projection.l2)
+            l2.GetDataArray()[:] = dofs[k]
+            node = topo.gridfunction(topo.node_space)
+            node.ProjectCoefficient(mfem.GridFunctionCoefficient(l2))
+            out[:, k] = node.GetDataArray()
+    return out[:, 0] if squeeze else out
+
 
 __all__ = [
-    "ID", "apply_mask", "cm", "cmsel", "esln", "get_selection_values", "get_values", "inv", "nsel_ext", "nsle", "select",
-    "select_all", "select_ext", "select_from", "select_one", "select_pos", "select_where", "selected_ids", "selection_mask",
-    "set_attribute", "set_boundary_condition", "set_load", "unselect_all",
+    "ID", "apply_mask", "cm", "cmsel", "esln", "get_selection_values", "get_values", "inv", "nsel_ext", "nsle",
+    "select", "select_all", "select_ext", "select_from", "select_one", "select_pos", "select_where", "selected_ids",
+    "selection_mask", "set_attribute", "set_boundary_condition", "set_load", "unselect_all",
 ]

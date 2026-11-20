@@ -11,7 +11,9 @@ quadrature (coefficients.Quadrature), as a (points, 3 ** rank) array, zero outsi
   (forms.operand_map) and summed over the blocks; ``dt(.)`` / ``dt(dt(.))`` read the rates (``v``, ``a``);
 * coefficients: the values of the coefficients (coefficients.Value, region or point values).
 
-They are the inputs of the nonlinear laws (laws.py) and the fields written by the outputs.
+They are the inputs of the nonlinear laws (laws.py), the fields written by the results (output.py) and read on the
+selections (selection.py): ``model_field`` sums a field over the element types having it; ``Projection`` makes point
+values element means or L2 grid functions (element by element, no averaging).
 """
 
 from __future__ import annotations
@@ -108,3 +110,68 @@ class Outputs:
         if value.level == "point":
             return value.points[idx]
         return np.broadcast_to(value.region_values[region.attribute], (len(idx),) + (3,) * value.rank).copy()
+
+    def model_field(self, model: Any, name: str, vectors: tuple[Any, ...]) -> np.ndarray:
+        """An output field of the model (every element type having it) at every quadrature point, (points, 3 ** rank);
+        None if no element type has it."""
+        groups: dict[str, list[Region]] = {}
+        for r in model.regions:
+            if name in r.element_type.output_fields:
+                groups.setdefault(r.element_type.name, []).append(r)
+        out = None
+        for regions in groups.values():
+            v = self.field(regions[0].element_type, name, tuple(regions), vectors)
+            out = v if out is None else out + v
+        return out
+
+
+class Projection:
+    """Point values (of the coefficients' quadrature) as element means or L2 projections (element by element)."""
+
+    def __init__(self, model: Any, coefficients: Coefficients, order: int | None = None):
+        self.model = model
+        self.quadrature = coefficients.quadrature
+        mesh = model.mesh
+        self._fec = mfem.L2_FECollection(model.order if order is None else order, mesh.Dimension())
+        #: the discontinuous L2 space of the projections
+        self.l2 = mfem.ParFiniteElementSpace(mesh, self._fec)
+        self.mass_inverse = mfem.DGMassInverse(self.l2)
+        q = self.quadrature
+        self.weights = np.asarray(q.space.GetWeights().GetDataArray()).copy()   # physical: ip weight * |J|
+        self.starts = q.offsets[:-1]
+        self.volumes = np.add.reduceat(self.weights, self.starts) if q.size else np.zeros(0)
+        self._groups: dict[int, list[int]] = {}
+        for r in model.regions:
+            self._groups.setdefault(r.geometry, []).append(r.attribute)
+
+    def means(self, values: np.ndarray) -> np.ndarray:
+        """The element means of point values (points, k) -> (elements, k)."""
+        if not len(values):
+            return np.zeros((0,) + values.shape[1:])
+        trailing = (1,) * (values.ndim - 1)
+        w = self.weights.reshape((-1,) + trailing)
+        return np.add.reduceat(values * w, self.starts, axis=0) / self.volumes.reshape((-1,) + trailing)
+
+    def project(self, values: np.ndarray) -> np.ndarray:
+        """The L2 projection of point values (points, k): the L2 DOFs, (k, DOFs): their integrals against the L2
+        basis with the quadrature's rules (one linear form per component, per element geometry), then the inverse of
+        the element mass matrices."""
+        q = self.quadrature
+        n = self.l2.GetVSize()
+        out = np.zeros((values.shape[1], n))
+        for k in range(values.shape[1]):
+            qf = mfem.QuadratureFunction(q.space, 1)
+            qf.GetDataArray()[:] = values[:, k]
+            coeff = mfem.QuadratureFunctionCoefficient(qf)
+            lf = mfem.ParLinearForm(self.l2)
+            markers = []
+            for geometry, attrs in sorted(self._groups.items()):
+                integ = mfem.DomainLFIntegrator(coeff)
+                integ.SetIntRule(q.rule(geometry))
+                markers.append(self.model.marker(attrs))
+                lf.AddDomainIntegrator(integ, markers[-1])
+            lf.Assemble()
+            x = mfem.Vector(n)
+            self.mass_inverse.Mult(lf, x)
+            out[k] = x.GetDataArray()
+        return out

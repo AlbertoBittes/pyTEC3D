@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 
 from ._mfem import mfem
-from .outputs import Outputs
+from .outputs import Outputs, Projection
 from .system import System
 
 
@@ -64,9 +64,8 @@ class Writer:
             else:
                 self._register(blocks[0].name, mfem.ParGridFunction(field.fes))
         # the output fields: discontinuous L2 of the model order, one component per value of their rank
-        dim = mesh.Dimension()
-        self.l2 = mfem.ParFiniteElementSpace(mesh, self._keep_(mfem.L2_FECollection(model.order, dim)))
-        self.mass_inverse = mfem.DGMassInverse(self.l2)
+        self.projection = Projection(model, system.forms.coefficients)
+        self.l2 = self.projection.l2
         for f in self.fields:
             rank = next(t.output_fields[f].rank for t in types.values() if f in t.output_fields)
             n = 3 ** rank
@@ -105,43 +104,11 @@ class Writer:
     def values(self, name: str) -> np.ndarray:
         """An output field at every quadrature point, (points, components): the sum over the element types having it."""
         s = self.system
-        vectors = (s.x, s.v, s.a)
-        out = None
-        groups: dict[str, list] = {}
-        for r in s.model.regions:
-            if name in r.element_type.output_fields:
-                groups.setdefault(r.element_type.name, []).append(r)
-        for regions in groups.values():
-            v = self.outputs.field(regions[0].element_type, name, tuple(regions), vectors)
-            out = v if out is None else out + v
-        return out
+        return self.outputs.model_field(s.model, name, (s.x, s.v, s.a))
 
     def project(self, values: np.ndarray) -> np.ndarray:
-        """The L2 projection of point values (points, components) element by element: the L2 DOFs, component after
-        component (points of the coefficients' quadrature: rules per element geometry)."""
-        q = self.outputs.quadrature
-        model = self.system.model
-        by_geometry: dict[int, list[int]] = {}
-        for r in model.regions:
-            by_geometry.setdefault(r.geometry, []).append(r.attribute)
-        n = self.l2.GetVSize()
-        out = np.zeros((values.shape[1], n))
-        for k in range(values.shape[1]):
-            qf = mfem.QuadratureFunction(q.space, 1)
-            qf.GetDataArray()[:] = values[:, k]
-            coeff = mfem.QuadratureFunctionCoefficient(qf)
-            lf = mfem.ParLinearForm(self.l2)
-            markers = []
-            for geometry, attrs in sorted(by_geometry.items()):
-                integ = mfem.DomainLFIntegrator(coeff)
-                integ.SetIntRule(q.rule(geometry))
-                markers.append(model.marker(attrs))
-                lf.AddDomainIntegrator(integ, markers[-1])
-            lf.Assemble()
-            x = mfem.Vector(n)
-            self.mass_inverse.Mult(lf, x)
-            out[k] = x.GetDataArray()
-        return out
+        """The L2 projection of point values (points, components): the L2 DOFs, component after component."""
+        return self.projection.project(values)
 
     # ---- files -----------------------------------------------------------------------------------------------
 

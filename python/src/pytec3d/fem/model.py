@@ -15,15 +15,14 @@ point / cell arrays and the model data JSON of the C++ solver.
   a planar model, the fraction of the revolution of an axisymmetric one (1: 360 degrees).
 * Unknowns: the block layout of the DOF fields (``layout``, blocks.py: the spaces, one block per field or H1 / L2
   component, the inactive DOFs outside the field's regions), built from the regions on first use.
-* Boundary conditions: per block a ``Constraint`` (``constraints["A_z"]``), in the block's space: the fixed values (a
-  grid function) and the fixed mask (MFEM's local DOF marker, an ``intArray``); the DofSystem turns the mask into
-  essential true DOFs by MFEM's own path (Synchronize, restriction BooleanMult, MarkerToList). Kept apart from the
-  arrays (no name clash with a field or an array).
-  Circuit drives (VOLT / CURR of a coil, V / AMPS of a conductor) per (field, CONSTANT): ``circuit``. All set through the selections (selection.py), read by the DofSystem at every step; the
-  current selection is kept here too (``selection``).
+* Boundary conditions and DOF loads: per block a ``Constraint`` (``constraints["A_z"]``, ``loads["V"]``), in the
+  block's space: the values (a grid function) and the mask (MFEM's local DOF marker, an ``intArray``) of its fixed /
+  loaded DOFs; the systems take their true DOFs by MFEM's own path (Synchronize, restriction BooleanMult,
+  MarkerToList). Set through the selections (selection.py), read by the systems at every step. Kept apart from the
+  arrays (no name clash with a field or an array); the current selection is kept here too (``selection``).
 * Model files (``Model.read`` / ``write``): the input is always an MFEM mesh file (serial: the attributes and their
-  id sets, the curved geometry, a periodic identification) and the model data JSON (with the list of the arrays and
-  of the boundary conditions saved next to it as serial grid functions, and the circuit drives). Other mesh formats are converted to it
+  id sets, the curved geometry, a periodic identification) and the model data JSON (with the list of the arrays, of
+  the boundary conditions and of the DOF loads saved next to it as serial grid functions). Other mesh formats are converted to it
   (convert.to_mfem); the results are written by output.py (ParaView, VisIt, MFEM / GLVis).
 
 ``element_rotations`` (local elements, 3 x 3, local to global) rotate the element loads and the material tensors;
@@ -200,10 +199,10 @@ class Model:
         self._shapes: dict[tuple[str, str], tuple[int, ...]] = {}
         self._keep: list[Any] = []
         self._layout: BlockLayout | None = None
-        #: circuit drives by (field, CONSTANT id): {"fixed": value or None, "load": value}
-        self.circuit: dict[tuple[str, int], dict[str, Any]] = {}
         #: the boundary conditions per DOF field (``constraint()`` creates them)
         self.constraints: dict[str, Constraint] = {}
+        #: the DOF loads per block (library ``dof_loads``: values on the loaded DOFs; ``load()`` creates them)
+        self.loads: dict[str, Constraint] = {}
         #: the couplings of DOFs (couplings.py): each set shares one value
         self.couplings: list[Any] = []
         self.selection: dict[str, np.ndarray] = {}
@@ -397,6 +396,17 @@ class Model:
     def has_constraints(self, name: str) -> bool:
         return name in self.constraints
 
+    def load(self, name: str) -> Constraint:
+        """The DOF loads of the block @p name (the values on its loaded DOFs; created all unloaded)."""
+        if name not in self.loads:
+            block = self.layout.block(name)
+            self.loads[name] = Constraint(block.fes, block.field.fec)
+        return self.loads[name]
+
+    def _stores(self) -> dict[str, tuple[dict[str, Constraint], Any]]:
+        """The per-block stores saved with the model: file tag -> (store, its creator)."""
+        return {"bc": (self.constraints, self.constraint), "load": (self.loads, self.load)}
+
     # ---- model files ---------------------------------------------------------------------------------------------------
 
     @classmethod
@@ -404,8 +414,8 @@ class Model:
              comm: Any = None, nonconforming: bool = False) -> "Model":
         """The model of an MFEM mesh file (serial: attributes with the id attribute sets, curved geometry, periodic
         identification) and its model data JSON (default: the mesh path with .json), distributed over @p comm. The
-        arrays, boundary conditions and circuit drives listed in the JSON (``"arrays"``, ``"constraints"``,
-        ``"circuit"``, written by write()) are read too.
+        arrays, boundary conditions and DOF loads listed in the JSON (``"arrays"``, ``"constraints"``, ``"loads"``,
+        written by write()) are read too.
         Other formats are converted to this one (convert.to_mfem)."""
         from . import convert
         mesh_path = Path(mesh_path)
@@ -416,8 +426,8 @@ class Model:
             data = json.loads(Path(data).read_text())
         data = dict(data)
         arrays = data.pop("arrays", {})
-        circuit = data.pop("circuit", [])
-        constraints = data.pop("constraints", {})
+        data.pop("circuit", None)   # (the circuit drives of the old solver: couplings and DOF loads now)
+        stored = {"bc": data.pop("constraints", {}), "load": data.pop("loads", {})}
         serial = mfem.Mesh(str(mesh_path))
         if nonconforming:   # adaptive refinement (Model.refine) of hexahedra / quads needs a non-conforming mesh
             serial.EnsureNCMesh(True)
@@ -435,19 +445,19 @@ class Model:
             gs = mfem.GridFunction(serial, str(mesh_path.parent / spec["file"]))
             loaded = mfem.ParGridFunction(pmesh, gs, part.GetData()).GetDataArray().copy()
             model.add_array(loc, name, loaded.reshape((-1, *spec.get("shape", [])[1:])))
-        for name, spec in constraints.items():   # in the model's own field spaces (the same numbering)
-            bc = model.constraint(name)
-            for key, target in (("values", bc.values), ("fixed", bc.fixed)):
-                gs = mfem.GridFunction(serial, str(mesh_path.parent / spec[key]))
-                target[:] = mfem.ParGridFunction(pmesh, gs, part.GetData()).GetDataArray()
-        model.circuit = {(f, int(c)): v for f, c, v in circuit}
+        for tag, (_, make) in model._stores().items():   # in the model's own block spaces (the same numbering)
+            for name, spec in stored[tag].items():
+                bc = make(name)
+                for key, target in (("values", bc.values), ("fixed", bc.fixed)):
+                    gs = mfem.GridFunction(serial, str(mesh_path.parent / spec[key]))
+                    target[:] = mfem.ParGridFunction(pmesh, gs, part.GetData()).GetDataArray()
         return model
 
     def write(self, stem: str | os.PathLike) -> Path:
         """Writes the model files: ``<stem>.mesh`` (one serial MFEM mesh: attributes and their id sets, geometry),
-        ``<stem>.<location>.<array>.gf`` (one serial grid function per array), ``<stem>.bc.<field>.values.gf`` /
-        ``.fixed.gf`` (the boundary conditions) and ``<stem>.json`` (the model data, with the list of arrays and
-        boundary conditions and the circuit drives). Collective. Returns the mesh path. Elements are numbered by
+        ``<stem>.<location>.<array>.gf`` (one serial grid function per array), ``<stem>.bc.<block>.values.gf`` /
+        ``.fixed.gf`` (the boundary conditions; ``.load.`` the DOF loads) and ``<stem>.json`` (the model data, with the
+        list of arrays, boundary conditions and DOF loads). Collective. Returns the mesh path. Elements are numbered by
         rank in the written mesh (the order of the ranks' local elements)."""
         stem = Path(stem)
         stem.parent.mkdir(parents=True, exist_ok=True)
@@ -462,15 +472,17 @@ class Model:
             serial_gfs.append((fname, gf.GetSerialGridFunction(0, serial)))
             shape = [int(comm.allreduce(self._shapes[(loc, name)][0]))] + [int(n) for n in self._shapes[(loc, name)][1:]]
             listed[f"{loc}:{name}"] = {"file": fname, "shape": shape}
-        bcs = {}
-        for name, bc in self.constraints.items():
-            fixed = mfem.ParGridFunction(bc.fes)
-            fixed.GetDataArray()[:] = bc.fixed != 0
-            bcs[name] = {}
-            for key, gf in (("values", bc.gf), ("fixed", fixed)):
-                fname = f"{stem.name}.bc.{name}.{key}.gf"
-                serial_gfs.append((fname, gf.GetSerialGridFunction(0, serial)))
-                bcs[name][key] = fname
+        saved: dict[str, dict[str, dict[str, str]]] = {}
+        for tag, (store, _) in self._stores().items():
+            saved[tag] = {}
+            for name, bc in store.items():
+                fixed = mfem.ParGridFunction(bc.fes)
+                fixed.GetDataArray()[:] = bc.fixed != 0
+                saved[tag][name] = {}
+                for key, gf in (("values", bc.gf), ("fixed", fixed)):
+                    fname = f"{stem.name}.{tag}.{name}.{key}.gf"
+                    serial_gfs.append((fname, gf.GetSerialGridFunction(0, serial)))
+                    saved[tag][name][key] = fname
         if comm.Get_rank() == 0:
             write_attribute_sets(serial, self.regions)
             serial.Save(str(mesh_path))
@@ -478,8 +490,8 @@ class Model:
                 sg.Save(str(stem.parent / fname))
             out = dict(self.data)
             out["arrays"] = listed
-            out["constraints"] = bcs
-            out["circuit"] = [[f, c, v] for (f, c), v in self.circuit.items()]
+            out["constraints"] = saved["bc"]
+            out["loads"] = saved["load"]
             stem.with_suffix(".json").write_text(json.dumps(out, indent=1))
         comm.Barrier()
         return mesh_path
@@ -534,11 +546,13 @@ class Model:
             rot = topo.gridfunction(topo.space("l2", 0, 9))
             rot.GetDataArray()[:] = np.asarray(self.element_rotations, float).reshape(-1)
             carried.append(rot)
+        stores = [store for store, _ in self._stores().values()]
         masks = {}
-        for name, bc in self.constraints.items():
-            m = mfem.ParGridFunction(bc.fes)
-            m.GetDataArray()[:] = bc.fixed != 0
-            masks[name] = m
+        for k, store in enumerate(stores):
+            for name, bc in store.items():
+                m = mfem.ParGridFunction(bc.fes)
+                m.GetDataArray()[:] = bc.fixed != 0
+                masks[(k, name)] = m
         if nonconforming and not self.mesh.Nonconforming():
             nonconforming = False   # a conforming ParMesh cannot become non-conforming (Model.read(nonconforming=True))
         marked = mfem.intArray()
@@ -553,16 +567,17 @@ class Model:
         for fes in topo._spaces.values():
             fes.Update()   # with its transfer operator (the grid functions below)
         gfs = list(self.arrays.values()) + carried + list(masks.values()) + list(gridfunctions)
-        for bc in self.constraints.values():
-            gfs.append(bc.gf)
+        for store in stores:
+            gfs.extend(bc.gf for bc in store.values())
         for gf in gfs:
             gf.Update()
-        for name, bc in self.constraints.items():
-            n = bc.fes.GetVSize()
-            bc.marker = mfem.intArray(n)
-            bc.marker.Assign(0)
-            if n:
-                bc.fixed[:] = (masks[name].GetDataArray() > 0.5).astype(np.int32)
+        for k, store in enumerate(stores):
+            for name, bc in store.items():
+                n = bc.fes.GetVSize()
+                bc.marker = mfem.intArray(n)
+                bc.marker.Assign(0)
+                if n:
+                    bc.fixed[:] = (masks[(k, name)].GetDataArray() > 0.5).astype(np.int32)
         # the topology (tables, caches) of the new mesh; its spaces are the updated ones
         new = entities.Topology(self.mesh)
         new._spaces = topo._spaces
