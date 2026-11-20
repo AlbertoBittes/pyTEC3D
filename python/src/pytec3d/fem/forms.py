@@ -56,7 +56,7 @@ from typing import Any
 import numpy as np
 
 from . import library
-from ._mfem import mfem
+from ._mfem import MPI, hypre_csr, mfem
 from .blocks import Block, BlockLayout
 from .coefficients import Coefficients, Value
 from .model import Model, Region
@@ -323,9 +323,11 @@ class Forms:
                 lf.Assemble()
         else:
             for bf in self.bilinear[form].values():
-                bf.Update()   # drops the previous matrix: Assemble adds into it
+                # Update keeps the matrix of an unchanged space (its values zeroed): Assemble adds into its pattern,
+                # which must keep the entries that were zero (Finalize(0): MFEM's default drops them)
+                bf.Update()
                 bf.Assemble()
-                bf.Finalize()
+                bf.Finalize(0)
             self._matrices.pop(form, None)
         self._assembled[form] = True
 
@@ -383,9 +385,14 @@ class Forms:
         n = len(self.layout.blocks)
         rows = {i for i, _ in sums}
         cols = {j for _, j in sums}
-        for b in self.layout.blocks:   # a block row or column without kernel: a zero diagonal block (its size)
-            if b.index not in rows or b.index not in cols:
-                sums.setdefault((b.index, b.index), self._zero(b))
+        for b in self.layout.blocks:
+            # inactive DOFs (no element touches them) and block rows / columns without kernel: an explicit diagonal of
+            # structural zeros, for MFEM's elimination (it sets the essential diagonals: they must exist) and the
+            # merged sizes; the forms' values are unchanged
+            if b.index not in rows or b.index not in cols or self._has_inactive(b):
+                D = self._diagonal(b)
+                sums[(b.index, b.index)] = D if (b.index, b.index) not in sums else \
+                    mfem.ParAdd(sums[(b.index, b.index)], D)
         blocks = mfem.HypreParMatrixArray2D(n, n)
         for i in range(n):
             for j in range(n):
@@ -394,15 +401,20 @@ class Forms:
         A._blocks = sums
         return A
 
-    def _zero(self, block: Block) -> Any:
-        """A zero HypreParMatrix on a block's true DOFs (an empty form of its space; one per space)."""
-        key = ("zero", id(block.fes))
-        if key not in self._zeros:
-            bf = mfem.ParBilinearForm(block.fes)
-            bf.Assemble()
-            bf.Finalize()
-            self._zeros[key] = (bf, bf.ParallelAssemble())
-        return self._zeros[key][1]
+    def _comm(self) -> Any:
+        comm = self.model.mesh.GetComm()
+        return comm if hasattr(comm, "allreduce") else MPI.COMM_WORLD
+
+    def _has_inactive(self, block: Block) -> bool:
+        return bool(self._comm().allreduce(len(block.inactive_tdofs)))
+
+    def _diagonal(self, block: Block) -> Any:
+        """The diagonal of a block as structural zeros (one per block)."""
+        if block.index not in self._zeros:
+            n = block.size
+            first = self._comm().scan(n) - n
+            self._zeros[block.index] = hypre_csr(self._comm(), np.arange(n + 1), first + np.arange(n), np.zeros(n), n)
+        return self._zeros[block.index]
 
     def matrix(self, form: str) -> Any:
         """A bilinear form as one new HypreParMatrix (n x n: zero blocks where it has no kernel). Collective."""

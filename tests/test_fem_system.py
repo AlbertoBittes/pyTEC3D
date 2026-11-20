@@ -8,7 +8,7 @@ from fem_models import cartesian_model, form_value, project
 
 from pytec3d.fem import periodic
 from pytec3d.fem._mfem import MPI
-from pytec3d.fem.system import LinearSystem, NonlinearSystem, SolveError, System
+from pytec3d.fem.system import LinearSystem, NonlinearSystem, System
 
 pytest.importorskip("numba")
 
@@ -127,8 +127,7 @@ def test_essential_dofs_and_unsupported_systems():
     ess, values = system.essential()
     v = model.layout.block("V")
     assert np.array_equal(ess, v.offset + v.inactive_tdofs) and not values.any()
-    with pytest.raises(SolveError, match="block preconditioner"):
-        system.solve()
+    assert system.mixed()
     with pytest.raises(NotImplementedError):
         System(model).solve()
 

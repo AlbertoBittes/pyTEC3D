@@ -12,6 +12,20 @@ import mfem.par as mfem  # noqa: E402
 HYPRE_INT = "int32"
 
 
+def hypre_csr(comm, row_ptr, cols, data, n_cols: int):
+    """A distributed hypre matrix from this rank's rows in CSR (@p row_ptr, global column indices @p cols, @p data),
+    @p n_cols local columns (the column partition: the ranks' columns one after the other). Collective."""
+    import numpy as np
+    n = len(row_ptr) - 1
+    first, cfirst = comm.scan(n) - n, comm.scan(n_cols) - n_cols
+    A = mfem.HypreParMatrix(comm, n, comm.allreduce(n), comm.allreduce(n_cols),
+                            [np.ascontiguousarray(row_ptr, dtype=np.int32), np.ascontiguousarray(cols, dtype=HYPRE_INT),
+                             np.ascontiguousarray(data, dtype=float), np.array([first, first + n], dtype=HYPRE_INT),
+                             np.array([cfirst, cfirst + n_cols], dtype=HYPRE_INT)])
+    A._arrays = (row_ptr, cols, data)
+    return A
+
+
 def int_array(values) -> "mfem.intArray":
     """An mfem.intArray of integer values, filled through its zero-copy view (no Python list)."""
     import numpy as np
@@ -47,4 +61,4 @@ def ext():
     return module
 
 
-__all__ = ["HYPRE_INT", "MPI", "attribute_marker", "ext", "int_array", "int_values", "mfem"]
+__all__ = ["HYPRE_INT", "MPI", "attribute_marker", "ext", "hypre_csr", "int_array", "int_values", "mfem"]

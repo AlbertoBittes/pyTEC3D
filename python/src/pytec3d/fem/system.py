@@ -10,10 +10,12 @@
   - elimination (``eliminate``): MFEM's ``EliminateRowsCols`` (essential rows and columns replaced by the identity)
     and ``EliminateBC`` (the right-hand side corrected by the eliminated columns, set to the essential values on the
     essential rows): the system keeps its size, the solution its essential values;
-  - linear solves (``linear_solve``): conjugate gradients preconditioned by hypre - BoomerAMG for the H1 / L2
-    blocks of one field (its components as a system, ordered by nodes as the blocks), AMS for one ND block (singular
-    curl-curl when there is no mass term), ADS for one RT block in 3D (with a mass term), AMS for one RT block in 2D
-    (MFEM's practice: 2D H(div) is a rotated H(curl)). Several fields need a block preconditioner: not yet.
+  - linear solves (``linear_solve``): one field - conjugate gradients preconditioned by hypre: BoomerAMG for the
+    H1 / L2 blocks of one field (its components as a system, ordered by nodes as the blocks), AMS for one ND block
+    (singular curl-curl when there is no mass term), ADS for one RT block in 3D (with a mass term), AMS for one RT
+    block in 2D (MFEM's practice: 2D H(div) is a rotated H(curl)); several fields - FGMRES (right preconditioned:
+    the tolerance on the true residual) with the block diagonal preconditioner by field (fieldsplit.py: the same
+    preconditioners per field, an exact solve for global fields).
 
 * Time: the state is the solution ``x`` (u), its rates ``v``, ``a`` and the time ``t``; ``solve()`` is a static
   step (v = a = 0), ``solve(dt)`` a transient step of the time scheme (time_scheme.py: theta method for first order
@@ -48,6 +50,7 @@ import numpy as np
 from ._mfem import MPI, int_array, mfem
 from .coefficients import Coefficients
 from .couplings import prolongation
+from .fieldsplit import FieldSplit
 from .forms import Forms
 from .laws import Laws
 from .model import Model
@@ -94,8 +97,10 @@ class System:
         self.a = self.layout.vector()
         self.t = 0.0
         self.info: SolveInfo | None = None
-        #: the couplings' prolongation (P, local reduced size), None without couplings
+        #: the couplings' prolongation (P, local reduced size, kept DOFs mask), None without couplings
         self.coupling = prolongation(model)
+        #: the matrix being solved (the Jacobian of Newton's method: read by the field split's SetOperator)
+        self.current_matrix: Any = None
 
     def solve(self, dt: float | None = None) -> Any:
         """Solves a static step (@p dt None) or a transient step of @p dt: the solution in ``x`` (returned)."""
@@ -141,7 +146,7 @@ class System:
             L[b.offset + tdofs] = values[tdofs]
             mask[b.offset + tdofs] = 1.0
         if self.coupling is not None:
-            P, n = self.coupling
+            P, n, _ = self.coupling
             m, back, red = self.layout.vector(), self.layout.vector(), mfem.Vector(n)
             m.GetDataArray()[:] = mask
             P.MultTranspose(m, red)
@@ -195,8 +200,7 @@ class System:
         blocks = self.layout.blocks
         fields = {b.field.name for b in blocks}
         if len(fields) != 1:
-            raise SolveError(f"fields {sorted(fields)}: a system of several fields needs a block preconditioner "
-                             "(not yet)")
+            raise SolveError(f"fields {sorted(fields)}: several fields - the field split (linear_solver)")
         field = blocks[0].field
         if field.fec == "ND":
             ams = mfem.HypreAMS(field.fes) if A is None else mfem.HypreAMS(A, field.fes)
@@ -224,11 +228,23 @@ class System:
             return amg
         raise SolveError(f"field {field.name}: no preconditioner for {field.fec} yet")
 
-    def linear_solver(self, A: Any | None = None, singular: bool = True) -> Any:
-        """Preconditioned CG (its preconditioner kept alive by it); without @p A: set up by SetOperator. @p singular:
-        no mass-type term (C, M) in the matrix (AMS)."""
-        prec = self.preconditioner(A, singular)
-        cg = mfem.CGSolver(self.comm)
+    def mixed(self) -> bool:
+        """Whether the system has several fields (GMRES with the field split)."""
+        return len(self.layout.fields) > 1
+
+    def linear_solver(self, A: Any | None = None, singular: bool = True,
+                      weights: dict[str, float] | None = None) -> Any:
+        """The Krylov solver of the step's matrix (its preconditioner kept alive by it); without @p A: set up by
+        SetOperator. One field: preconditioned CG (@p singular: no mass-type term, for AMS); several: GMRES with the
+        field split of the forms of @p weights (their mass terms per field), right preconditioned (FGMRES)."""
+        if self.mixed():
+            # right preconditioned (FGMRES): the tolerance on the true residual (fields of very different scales)
+            prec = FieldSplit(self, weights or {"K": 1.0}, A)
+            cg = mfem.FGMRESSolver(self.comm)
+            cg.SetKDim(100)
+        else:
+            prec = self.preconditioner(A, singular)
+            cg = mfem.CGSolver(self.comm)
         cg.SetPreconditioner(prec)
         cg.SetRelTol(self.rel_tol)
         cg.SetAbsTol(0.0)
@@ -239,9 +255,12 @@ class System:
         cg._prec = prec
         return cg
 
-    def linear_solve(self, A: Any, b: Any, x: Any, singular: bool = True) -> SolveInfo:
-        """Solves A x = b (essential DOFs already eliminated; x: the initial guess) with preconditioned CG."""
-        cg = self.linear_solver(A, singular)
+    def linear_solve(self, A: Any, b: Any, x: Any, singular: bool = True,
+                     weights: dict[str, float] | None = None) -> SolveInfo:
+        """Solves A x = b (essential DOFs already eliminated; x: the initial guess) with the linear solver."""
+        self.current_matrix = A
+        self.last_system = (A, b)   # the solved (eliminated) system: its residual checks the solve
+        cg = self.linear_solver(A, singular, weights)
         cg.Mult(b, x)
         return SolveInfo(bool(cg.GetConverged()), int(cg.GetNumIterations()), float(cg.GetFinalNorm()))
 
@@ -263,7 +282,7 @@ class _Reduction:
     """The couplings' reduction of a system: x = P y (see the module documentation)."""
 
     def __init__(self, system: System, ess: np.ndarray, values: np.ndarray):
-        self.P, self.n = system.coupling
+        self.P, self.n, _ = system.coupling
         self.layout = system.layout
         e, ev = system.layout.vector(), system.layout.vector()
         e.GetDataArray()[ess] = 1.0
@@ -310,12 +329,12 @@ class LinearSystem(System):
         self.x.GetDataArray()[ess] = values
         if self.coupling is None:
             eliminate(A, ess, self.x, b)
-            self.info = self.linear_solve(A, b, self.x, singular=self.singular(scheme))
+            self.info = self.linear_solve(A, b, self.x, singular=self.singular(scheme), weights=self.weights(scheme))
         else:
             red = _Reduction(self, ess, values)
             Ar, br, y = red.matrix(A), red.restrict(b), red.guess(self.x)
             eliminate(Ar, red.ess, y, br)
-            self.info = self.linear_solve(Ar, br, y, singular=self.singular(scheme))
+            self.info = self.linear_solve(Ar, br, y, singular=self.singular(scheme), weights=self.weights(scheme))
             red.prolong(y, self.x)
         if not self.info.converged:
             raise SolveError(f"the linear solve did not converge: {self.info}")
@@ -390,7 +409,7 @@ class NonlinearSystem(System):
         unknowns = x if reduction is None else reduction.guess(x)
         # PyMFEM does not keep the operator and the solver of a NewtonSolver alive: held here during the solve
         residual = _Residual(self, ess, reduction)
-        solver = self.linear_solver(singular=self.singular(scheme))
+        solver = self.linear_solver(singular=self.singular(scheme), weights=self.weights(scheme, tangent=True))
         newton = mfem.NewtonSolver(self.comm)
         newton.iterative_mode = True
         newton.SetSolver(solver)
@@ -442,4 +461,5 @@ class _Residual(mfem.Operator):
             self.J = self.system.jacobian(self.ess)   # kept alive while the solver uses it
         else:
             self.J = self.system.jacobian(self.reduction.ess, self.reduction)
+        self.system.current_matrix = self.J
         return self.J

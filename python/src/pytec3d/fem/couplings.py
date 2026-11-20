@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from . import entities
-from ._mfem import HYPRE_INT, MPI, mfem
+from ._mfem import MPI, hypre_csr
 
 
 class CouplingError(ValueError):
@@ -64,8 +64,10 @@ def _comm(model: Any) -> Any:
     return comm if hasattr(comm, "allreduce") else MPI.COMM_WORLD
 
 
-def prolongation(model: Any) -> tuple[Any, int] | None:
-    """(P, local reduced size) of the model's couplings, None without couplings. Collective."""
+def prolongation(model: Any) -> tuple[Any, int, np.ndarray] | None:
+    """(P, local reduced size, the kept local DOFs - not coupled slaves - as a mask) of the model's couplings, None
+    without couplings. The reduced DOFs keep the order of the block vector's (the fields stay contiguous).
+    Collective."""
     layout = model.layout
     comm = _comm(model)
     _check_global_fields(model)
@@ -89,7 +91,6 @@ def prolongation(model: Any) -> tuple[Any, int] | None:
     kept = master < 0
     n_red = int(kept.sum())
     red_first = comm.scan(n_red) - n_red
-    n_red_global = comm.allreduce(n_red)
     cols = np.full(n, -1, dtype=np.int64)
     cols[kept] = red_first + np.arange(n_red)
     # the reduced column of every master (owned by one rank, used by the slaves of any rank)
@@ -99,13 +100,8 @@ def prolongation(model: Any) -> tuple[Any, int] | None:
     order = np.argsort(keys)
     slaves = ~kept
     cols[slaves] = values[order][np.searchsorted(keys[order], master[slaves])]
-    rows_part = np.array([first, first + n], dtype=HYPRE_INT)
-    cols_part = np.array([red_first, red_first + n_red], dtype=HYPRE_INT)
-    row_ptr = np.arange(n + 1, dtype=np.int32)    # one entry per row: its column, 1
-    P = mfem.HypreParMatrix(comm, n, n_global, n_red_global,
-                            [row_ptr, cols.astype(HYPRE_INT), np.ones(n), rows_part, cols_part])
-    P._arrays = (row_ptr, cols, rows_part, cols_part)
-    return P, n_red
+    P = hypre_csr(comm, np.arange(n + 1), cols, np.ones(n), n_red)    # one entry per row: its column, 1
+    return P, n_red, kept
 
 
 def _check_global_fields(model: Any) -> None:
