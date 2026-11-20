@@ -23,9 +23,10 @@
         },
         "bh_curve_h": {
             "element_types": [
-                "TPHI3D_edge",
-                "TPHI2D_edge",
-                "PHI3D_nodal"
+                "Elem10",
+                "Elem4",
+                "Elem11",
+                "Elem5"
             ],
             "source": "mat",
             "input": "H",
@@ -46,10 +47,10 @@
         },
         "power_law_e": {
             "element_types": [
-                "AVA3D_nodal",
-                "AVA3D_edge",
-                "AVA3D_nodal_timint",
-                "AVA3D_edge_timint"
+                "Elem6",
+                "Elem7",
+                "Elem8",
+                "Elem9"
             ],
             "source": "mat",
             "input": "E",
@@ -70,8 +71,9 @@
         },
         "power_law": {
             "element_types": [
-                "TPHI3D_edge",
-                "TPHI2D_edge"
+                "Elem10",
+                "Elem4",
+                "Elem5"
             ],
             "source": "mat",
             "input": "Jt",
@@ -92,8 +94,9 @@
         },
         "power_law_b": {
             "element_types": [
-                "TPHI3D_edge",
-                "TPHI2D_edge"
+                "Elem10",
+                "Elem4",
+                "Elem5"
             ],
             "source": "mat",
             "input": "Jt",
@@ -125,8 +128,9 @@
         },
         "power_law_jb": {
             "element_types": [
-                "TPHI3D_edge",
-                "TPHI2D_edge"
+                "Elem10",
+                "Elem4",
+                "Elem5"
             ],
             "source": "mat",
             "input": "Jt",

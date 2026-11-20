@@ -37,7 +37,7 @@ class TimeScheme:
 
     @staticmethod
     def make(dt: float, time_order: int, transient_effects: bool, theta: float = 1.0, beta: float = 0.25,
-             gamma: float = 0.5) -> "TimeScheme":
+             gamma: float = 0.5) -> TimeScheme:
         if not transient_effects or time_order == 0:
             return TimeScheme()
         if dt <= 0.0:

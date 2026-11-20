@@ -1,22 +1,33 @@
-"""The element library (``pytec3d_element_library``) read into Python objects for the MFEM solver.
+"""The element library (``pytec3d_element_library``) parsed into the logical objects of the MFEM solver.
 
-An element type (``element_types.json``, after ``inherits`` is resolved) gives:
+An element type (``element_types.json``: ``Elem0``, ``Elem1``, ... - the index of the model data - after ``inherits``
+is resolved section by section) declares:
 
-* its DOF fields (fields.json says scalar or vector) with the domains where each exists, its MFEM space
-  (``"space"``: H1 by default, ND, RT, L2; ``"out_of_plane"``: a 2D z-only field) and the nodal load driving it
-  (``"load"``);
-* its ``parameters`` (values by region: the material of the region, then its real constants), ``element_loads``
-  (element arrays) and ``nodal_loads`` (circuit / nodal loads), constants and expressions (expressions.py);
-* its ``dof_kernels`` by form - ``K`` stiffness, ``C`` damping (the trial's first time derivative), ``M`` mass (the
-  second), ``F`` loads - as :class:`Term` objects (the integrators: integrators.py);
-* its ``output_fields``: coefficient expressions of the solution per domain - ``"value"`` for the domains not given
-  explicitly, sums of ``coefficient @ operand`` (tensor), ``coefficient * operand`` (scalar / vector), operands
-  alone or coefficients alone; ``"0"`` where the field vanishes - read as terms of group ``output:<field>`` (MFEM
-  coefficient sums: fields.py).
+* ``geometry``: ``"3D"``, ``"planar"`` (2D; ``lz`` the model's out-of-plane length) or ``"axisymmetric"`` (2D, x is
+  the radius ``r``; ``lz`` the fraction of the revolution: the measure is ``lz * 2 * pi * r``). The out-of-plane
+  measures are written explicitly in the kernel coefficients, the engine adds no hidden factor;
+* ``dof_fields``: physical fields of ``fields.json`` (scalar, vector, tensor) discretized by a finite element collection
+  ``fec``: ``H1`` / ``L2`` (scalar families: one scalar block per active component, ``components`` - all the
+  components of the mesh dimension by default), ``ND`` / ``RT`` (vector fields), ``global`` (scalar unknowns not
+  attached to the mesh: one per instance, e.g. per coil);
+* ``parameters`` (region values: the material, then the real constants), ``element_loads`` (element arrays) and
+  ``dof_loads`` (right-hand sides on the DOFs of a field);
+* ``constants`` and ``expressions``: NumPy expressions of constants, parameters, loads, other expressions, ``np``,
+  ``pi``, ``I`` (3x3 identity) and the coordinates ``x``, ``y``, ``z`` (plus ``lz`` / ``r`` by geometry). Their rank
+  is declared by ``[]`` suffixes and checked by evaluating them on dummy values;
+* ``dof_kernels`` by form: ``K``, ``C`` (first time derivative), ``M`` (second), ``F`` (right-hand side) and the
+  tangents ``K_t``, ``C_t``, ``M_t`` (the Jacobian of the residual of the form; the form itself when absent). A kernel
+  is ``test . coeff . trial`` (``test . coeff`` for ``F``); ``coeff`` is any expression (``"1"`` by default);
+* ``output_fields``: per domain, sums of ``coefficient @ operand`` (tensor), ``coefficient * operand``, operands or
+  coefficients alone; ``"0"`` where the field vanishes.
+
+Vectors and tensors are always 3D (3, 3x3), also on 2D meshes: a 2D gradient is (d/dx, d/dy, 0), an out-of-plane
+component is z, the 2D curl of an ND field is (0, 0, curl).
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections import OrderedDict
@@ -25,13 +36,29 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-import pytec3d_element_library
+import numpy as np
 
-COMPONENTS = {"x": 0, "y": 1, "z": 2}
+import pytec3d_element_library
 
 
 class LibraryError(ValueError):
     """An element library definition the solver cannot use."""
+
+
+#: the finite element collections of the DOF fields; "global": scalar unknowns not attached to the mesh
+FECS = ("H1", "ND", "RT", "L2", "global")
+#: the operators an operand of each collection supports
+OPERATORS = {"H1": ("value", "grad", "curl", "div"), "L2": ("value",), "ND": ("value", "curl"),
+             "RT": ("value", "div"), "global": ("value",)}
+#: the kernel forms: stiffness, damping (first time derivative), mass (second), right-hand side, tangents
+FORMS = ("K", "C", "M", "F", "K_t", "C_t", "M_t")
+GEOMETRIES = {"3D": 3, "planar": 2, "axisymmetric": 2}
+RANKS = {"scalar": 0, "vector": 1, "tensor": 2}
+AXES = "xyz"
+#: the symbols of the geometry (coordinates, out-of-plane length, radius), defined by the model per quadrature point
+GEOMETRY_SYMBOLS = {"3D": ("x", "y", "z"), "planar": ("x", "y", "z", "lz"),
+                    "axisymmetric": ("x", "y", "z", "r", "lz")}
+BUILTINS = ("np", "pi", "I")
 
 
 def data_dir() -> Path:
@@ -49,10 +76,156 @@ def domains() -> tuple[str, ...]:
 
 
 @cache
-def field_kinds() -> dict[str, str]:
-    """Field name -> "scalar" | "vector" (fields.json)."""
-    return dict(_json("fields.json"))
+def field_ranks() -> dict[str, int]:
+    """Physical field name -> rank (0 scalar, 1 vector, 2 tensor) (fields.json)."""
+    out = {}
+    for name, kind in _json("fields.json").items():
+        if kind not in RANKS:
+            raise LibraryError(f"fields.json: '{name}': unknown kind '{kind}' ({', '.join(RANKS)})")
+        out[name] = RANKS[kind]
+    return out
 
+
+def _key(text: str) -> tuple[str, int]:
+    """'nu[][]' -> ('nu', 2)."""
+    m = re.fullmatch(r"(\w+)((?:\[\])*)", text)
+    if not m:
+        raise LibraryError(f"bad name '{text}'")
+    return m.group(1), len(m.group(2)) // 2
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# logical objects
+# --------------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class DofField:
+    """A physical field discretized by a finite element collection on the domains where it exists."""
+
+    name: str
+    rank: int
+    fec: str                          # H1 | ND | RT | L2 | global
+    components: tuple[str, ...]       # H1 / L2 vector or tensor: the active components ("z", "xy", ...); else ()
+    domains: frozenset[str]
+
+    @property
+    def scalar_family(self) -> bool:
+        """H1 / L2: one scalar block per component (the collection holds scalar functions)."""
+        return self.fec in ("H1", "L2")
+
+
+@dataclass(frozen=True)
+class Operand:
+    """A DOF field under an operator (value, grad, curl, div); dt: the time derivative order (output fields only)."""
+
+    field: str
+    operator: str = "value"
+    dt: int = 0
+
+
+@dataclass(frozen=True)
+class Kernel:
+    """``test . coeff . trial`` integrated over the domains (``test . coeff`` for F)."""
+
+    form: str
+    trial: Operand | None
+    test: Operand
+    coeff: str                        # an expression of the element type
+    coeff_rank: int
+    domains: frozenset[str]           # the declared domains & the supported ones & those of the fields
+
+
+@dataclass(frozen=True)
+class Parameter:
+    name: str
+    rank: int
+    source: str                       # region (material, real constants) | element (element loads)
+    domains: frozenset[str]
+    default: Any = None
+
+
+@dataclass(frozen=True)
+class DofLoad:
+    """A right-hand side given on the DOFs of a field (a vertex, an edge, a global instance)."""
+
+    name: str
+    field: str
+    rank: int
+
+
+@dataclass(frozen=True)
+class Expression:
+    name: str
+    text: str
+    rank: int
+    domains: frozenset[str]
+    symbols: frozenset[str]           # the names it reads directly (constants, parameters, expressions, geometry)
+
+
+@dataclass(frozen=True)
+class OutputTerm:
+    sign: float
+    coeff: str | None                 # an expression / parameter / load name
+    product: str | None               # "@" (tensor coefficient) | "*" | None
+    operand: Operand | None
+
+
+@dataclass(frozen=True)
+class OutputField:
+    name: str
+    rank: int
+    terms: dict[str, tuple[OutputTerm, ...]]  # domain -> terms (no entry: the field vanishes)
+
+
+@dataclass
+class ElementType:
+    name: str
+    index: int
+    description: str
+    geometry: str
+    time_order: int
+    supported_domains: frozenset[str]
+    constants: dict[str, Any] = field(default_factory=dict)
+    parameters: dict[str, Parameter] = field(default_factory=dict)
+    dof_loads: dict[str, DofLoad] = field(default_factory=dict)
+    expressions: dict[str, Expression] = field(default_factory=dict)
+    dof_fields: dict[str, DofField] = field(default_factory=dict)
+    kernels: list[Kernel] = field(default_factory=list)
+    output_fields: dict[str, OutputField] = field(default_factory=dict)
+    #: dummy values of the symbols (constants, parameters, expressions, geometry): the ranks of new expressions
+    samples: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @property
+    def dimension(self) -> int:
+        return GEOMETRIES[self.geometry]
+
+    def fields_in(self, domain: str) -> list[DofField]:
+        return [f for f in self.dof_fields.values() if domain in f.domains]
+
+    def forms(self) -> tuple[str, ...]:
+        return tuple(f for f in FORMS if any(k.form == f for k in self.kernels))
+
+    def form_kernels(self, form: str, domain: str | None = None) -> list[Kernel]:
+        """The kernels of a form (a tangent form falls back to its secant form when the type does not define it)."""
+        if form.endswith("_t") and not any(k.form == form for k in self.kernels):
+            form = form[:-2]
+        return [k for k in self.kernels if k.form == form and (domain is None or domain in k.domains)]
+
+    def symbol_rank(self, name: str) -> int | None:
+        if name in self.parameters:
+            return self.parameters[name].rank
+        if name in self.expressions:
+            return self.expressions[name].rank
+        if name in self.constants:
+            return np.ndim(self.constants[name])
+        if name in GEOMETRY_SYMBOLS[self.geometry]:
+            return 0
+        return None
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# parsing
+# --------------------------------------------------------------------------------------------------------------------
 
 def _resolve(definitions: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Each section of a type with "inherits" replaces its parent's entries key by key."""
@@ -72,8 +245,6 @@ def _resolve(definitions: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]
                 raise LibraryError(f"element type '{name}' inherits the unknown type '{parent_name}'")
             out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in resolve(parent_name, chain + (name,)).items()}
             for key, value in definition.items():
-                if key == "inherits":
-                    continue
                 if isinstance(value, dict) and isinstance(out.get(key), dict):
                     out[key] = {**out[key], **value}
                 else:
@@ -87,296 +258,465 @@ def _resolve(definitions: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]
     return resolved
 
 
-@dataclass(frozen=True)
-class Operand:
-    """A field with an operator: value, grad or curl, and the time derivative order (dt)."""
-
-    field: str
-    operator: str = "value"  # value | grad | curl | div
-    dt: int = 0
-
-
-@dataclass(frozen=True)
-class Term:
-    """One kernel: test^T coeff trial (K, C, M by the dt of the trial), or test^T coeff (F), or a field kernel."""
-
-    group: str                   # "K" | "F" | the nodal / element field it computes
-    trial: Operand | None
-    test: Operand | None
-    coefficient: str | None      # name of a parameter / expression; None = 1
-    sign: float
-    domains: frozenset[str]
-
-    @property
-    def matrix(self) -> str:
-        """K, C or M for a DOF kernel of group K (by the dt order of the trial)."""
-        return "KCM"[self.trial.dt] if self.trial else "F"
-
-
-@dataclass(frozen=True)
-class Parameter:
-    source: str                  # region (a material or real constant value) | element (load) | node (load)
-    name: str
-    rank: int                    # 0 scalar, 1 vector, 2 tensor
-    domains: frozenset[str]
-    default: Any = None
-
-
-@dataclass(frozen=True)
-class FieldDef:
-    name: str
-    kind: str                    # dof | output
-    vector: bool
-    family: str                  # the MFEM space: H1 | ND | RT | L2 (output fields: L2)
-    components: tuple[int, ...]  # components: (2,) a 2D out-of-plane field, () a scalar
-    domains: frozenset[str]
-    nodal_load: str | None = None    # the nodal load driving the field ("load": CURR of VOLT, AMPS of V)
-
-
-@dataclass
-class ElementTypeDef:
-    name: str
-    dimension: int
-    time_order: int
-    supported_domains: frozenset[str]
-    out_of_plane_length: str | None
-    second_order: bool
-    constants: dict[str, Any] = field(default_factory=dict)
-    parameters: dict[str, Parameter] = field(default_factory=dict)
-    expressions: dict[str, tuple[str, frozenset[str], int]] = field(default_factory=dict)  # name -> (text, domains, rank)
-    fields: dict[str, FieldDef] = field(default_factory=dict)
-    terms: list[Term] = field(default_factory=list)
-
-    def dof_fields(self, domain: str) -> list[FieldDef]:
-        return [f for f in self.fields.values() if f.kind == "dof" and domain in f.domains]
-
-    def dof_terms(self, domain: str) -> list[Term]:
-        """The K and F terms of a domain: those of the domain whose trial and test fields exist in it (the domains
-        of a kernel are intersected with those of its fields, as in the C++ generator)."""
-        present = {f.name for f in self.dof_fields(domain)}
-        return [t for t in self.terms if t.group in ("K", "F") and domain in t.domains
-                and (t.trial is None or t.trial.field in present) and t.test.field in present]
-
-
-#: the MFEM space families of the fields (H1_, ND_, RT_, L2_FECollection)
-SPACES = ("H1", "ND", "RT", "L2")
-#: the forms of the DOF kernels: stiffness, damping (first time derivative), mass (second), loads
-FORMS = ("K", "C", "M", "F")
-
-
-def _key(text: str) -> tuple[str, int]:
-    """'nu[][]' -> ('nu', 2)."""
-    m = re.fullmatch(r"(\w+)((?:\[\])*)", text)
-    if not m:
-        raise LibraryError(f"bad name '{text}'")
-    return m.group(1), len(m.group(2)) // 2
-
-
-def _domain_set(spec: dict[str, Any] | None, default: frozenset[str]) -> frozenset[str]:
-    if not spec or "domain" not in spec:
+def _domain_set(spec: Any, default: frozenset[str], where: str) -> frozenset[str]:
+    if not isinstance(spec, dict) or "domain" not in spec:
         return default
     unknown = set(spec["domain"]) - set(domains())
     if unknown:
-        raise LibraryError(f"unknown domains {sorted(unknown)}")
+        raise LibraryError(f"{where}: unknown domains {sorted(unknown)}")
     return frozenset(spec["domain"])
 
+
+def _names(text: str, where: str) -> frozenset[str]:
+    """The free names an expression reads (attributes of np excluded)."""
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError as err:
+        raise LibraryError(f"{where}: '{text}': {err.msg}") from None
+    return frozenset(n.id for n in ast.walk(tree) if isinstance(n, ast.Name))
+
+
+_DUMMY = {0: 1.25, 1: np.array([0.3, -0.7, 1.1]),
+          2: np.array([[2.0, 0.1, 0.2], [0.15, 3.0, 0.3], [0.25, 0.35, 4.0]])}
+
+
+def _dummy(rank: int) -> Any:
+    if rank in _DUMMY:
+        return np.copy(_DUMMY[rank])
+    return np.full((3,) * rank, 0.5)
+
+
+#: the Python built-ins an expression may call
+_FUNCTIONS = {"abs": abs, "min": min, "max": max}
 
 _OPERAND = re.compile(r"^(grad|curl|div|dt)\((.*)\)$")
 
 
-def _operand(text: str | None) -> Operand | None:
-    if text is None:
-        return None
+def _operand(text: str, where: str, allow_dt: bool = False) -> Operand:
     operator, dt, inner = "value", 0, text.strip()
-    while True:
-        m = _OPERAND.match(inner)
-        if not m:
-            break
+    while (m := _OPERAND.match(inner)) is not None:
         if m.group(1) == "dt":
             dt += 1
         else:
             if operator != "value":
-                raise LibraryError(f"operand '{text}': two operators")
+                raise LibraryError(f"{where}: operand '{text}': two operators")
             operator = m.group(1)
         inner = m.group(2).strip()
+    if dt and not allow_dt:
+        raise LibraryError(f"{where}: operand '{text}': a time derivative is the form (C, M), not dt()")
     return Operand(inner, operator, dt)
 
 
-def _coefficient(text: str | None) -> tuple[str | None, float]:
-    if text is None or text == "":
-        return None, 1.0
-    text = text.strip()
-    sign = 1.0
-    if text.startswith("-"):
-        sign, text = -1.0, text[1:].strip()
-    return (text or None), sign
+def _components(rank: int, dimension: int, given: list[str] | None, where: str) -> tuple[str, ...]:
+    if given is None:
+        axes = AXES[:dimension]
+        if rank == 0:
+            return ()
+        if rank == 1:
+            return tuple(axes)
+        return tuple(a + b for a in axes for b in axes)
+    if rank == 0:
+        raise LibraryError(f"{where}: a scalar field has no components")
+    out = tuple(given)
+    if not out or len(set(out)) != len(out) or any(len(c) != rank or set(c) - set(AXES) for c in out):
+        raise LibraryError(f"{where}: components {list(given)}: distinct labels of {rank} axes among x, y, z")
+    return out
 
 
-_OLD_SECTIONS = {"nodal_fields", "element_fields", "nodal_kernels", "element_kernels", "output_kernels"}
+class _Parser:
+    """Parses one resolved element type definition."""
 
+    def __init__(self, name: str, index: int, d: dict[str, Any]):
+        self.d = d
+        self.where = name
+        geometry = d.get("geometry")
+        if geometry not in GEOMETRIES:
+            raise LibraryError(f"{name}: geometry '{geometry}' ({', '.join(GEOMETRIES)})")
+        old = set(d) & {"dimension", "out_of_plane_length", "nodal_loads", "second_order"}
+        if old:
+            raise LibraryError(f"{name}: keys of the old library format {sorted(old)}")
+        self.all = frozenset(domains())
+        self.t = ElementType(name=name, index=index, description=str(d.get("description", "")), geometry=geometry,
+                             time_order=int(d.get("time_order", 1)),
+                             supported_domains=_domain_set({"domain": d["domains"]} if "domains" in d else None,
+                                                           self.all, name))
+        self.values: dict[str, Any] = {"np": np, "pi": np.pi, "I": np.eye(3)}
 
-def _rank_of(t: "ElementTypeDef", name: str) -> int | None:
-    if name in t.parameters:
-        return t.parameters[name].rank
-    if name in t.expressions:
-        return t.expressions[name][2]
-    return None
+    def parse(self) -> ElementType:
+        self._constants()
+        self._parameters()
+        self._expressions()
+        self._dof_fields()
+        self._dof_loads()
+        self._kernels()
+        self._outputs()
+        self.t.samples = {k: v for k, v in self.values.items() if k not in ("np", "pi", "I")}
+        return self.t
 
+    # -- symbols --------------------------------------------------------------------------------------------------
 
-def _expression_terms(text: str, fields: set[str], where: str) -> list[tuple[float, str | None, str | None, str | None]]:
-    """An output expression as a sum of terms (sign, coefficient, '@' / '*', operand text): the coefficient and the
-    operand are optional (a coefficient alone, an operand alone); a coefficient times a sum of operands is
-    distributed; "0" is no term. Operands: a field name, curl / grad / div / dt of one (nested: grad(dt(V)))."""
-    import ast
-    try:
-        tree = ast.parse(text, mode="eval").body
-    except SyntaxError as err:
-        raise LibraryError(f"{where}: '{text}': {err.msg}") from None
+    def _constants(self) -> None:
+        for key, value in self.d.get("constants", {}).items():
+            cname, rank = _key(key)
+            v = eval(value, {"np": np, "pi": np.pi}) if isinstance(value, str) else np.asarray(value, dtype=float)
+            if np.ndim(v) != rank:
+                raise LibraryError(f"{self.where}: constant '{key}' is of rank {np.ndim(v)}")
+            self.t.constants[cname] = v
+            self.values[cname] = v
+        for s in GEOMETRY_SYMBOLS[self.t.geometry]:
+            self.values[s] = 0.7
 
-    def operand_text(node) -> str | None:
-        if isinstance(node, ast.Name) and node.id in fields:
-            return node.id
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("curl", "grad", "div",
-                                                                                                "dt") \
-                and len(node.args) == 1 and operand_text(node.args[0]) is not None:
-            return ast.unparse(node)
-        return None
+    def _parameters(self) -> None:
+        ranks = field_ranks()
+        for section, source in (("parameters", "region"), ("element_loads", "element")):
+            for key, spec in self.d.get(section, {}).items():
+                if section == "element_loads":
+                    if key not in ranks:
+                        raise LibraryError(f"{self.where}: element load '{key}' is not a field of fields.json")
+                    pname, rank = key, ranks[key]
+                else:
+                    pname, rank = _key(key)
+                self._new_symbol(pname)
+                default = (spec or {}).get("default")
+                if default is not None and np.ndim(default) != rank:
+                    raise LibraryError(f"{self.where}: parameter '{key}': default of rank {np.ndim(default)}")
+                self.t.parameters[pname] = Parameter(pname, rank, source,
+                                                     _domain_set(spec, self.all, f"{self.where}: {key}"), default)
+                self.values[pname] = _dummy(rank)
 
-    def terms(node) -> list:
-        if isinstance(node, ast.Constant) and node.value == 0:
-            return []
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
-            right = terms(node.right)
-            if isinstance(node.op, ast.Sub):
-                right = [(-s, c, o, x) for s, c, o, x in right]
-            return terms(node.left) + right
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-            sub = terms(node.operand)
-            return [(-s, c, o, x) for s, c, o, x in sub] if isinstance(node.op, ast.USub) else sub
-        x = operand_text(node)
-        if x is not None:
-            return [(1.0, None, None, x)]
-        if isinstance(node, ast.Name):
-            return [(1.0, node.id, None, None)]
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.MatMult)):
-            # coefficient @ / * operands; "-c @ x" parses as (-c) @ x: the sign of the coefficient
-            left, sign = node.left, 1.0
-            while isinstance(left, ast.UnaryOp) and isinstance(left.op, (ast.USub, ast.UAdd)):
-                sign = -sign if isinstance(left.op, ast.USub) else sign
-                left = left.operand
-            if isinstance(left, ast.Name) and left.id not in fields:
-                op = "@" if isinstance(node.op, ast.MatMult) else "*"
-                out = []
-                for s, c, o, x in terms(node.right):
-                    if c is not None or x is None:
-                        raise LibraryError(f"{where}: '{text}': a coefficient times operands only")
-                    out.append((sign * s, left.id, op, x))
-                return out
-        raise LibraryError(f"{where}: '{text}': not a sum of [coefficient @ / *] operand terms")
+    def _new_symbol(self, name: str) -> None:
+        if name in self.values or name in self.t.parameters or name in self.t.expressions:
+            raise LibraryError(f"{self.where}: '{name}' is defined twice (or is a reserved symbol)")
 
-    return terms(tree)
+    def _expressions(self) -> None:
+        specs = {}
+        for key, spec in self.d.get("expressions", {}).items():
+            ename, rank = _key(key)
+            self._new_symbol(ename)
+            text = spec if isinstance(spec, str) else spec["value"]
+            where = f"{self.where}: expression '{ename}'"
+            specs[ename] = Expression(ename, text, rank, _domain_set(spec, self.all, where), _names(text, where))
+        state: dict[str, int] = {}
 
+        def evaluate(name: str) -> None:
+            if state.get(name) == 2:
+                return
+            if state.get(name) == 1:
+                raise LibraryError(f"{self.where}: expression '{name}' depends on itself")
+            state[name] = 1
+            e = specs[name]
+            for s in e.symbols:
+                if s in specs:
+                    evaluate(s)
+                elif s not in self.values and s not in _FUNCTIONS:
+                    raise LibraryError(f"{self.where}: expression '{name}' = {e.text}: unknown symbol '{s}'")
+            value = self._evaluate(e.text, f"expression '{name}'")
+            if np.ndim(value) != e.rank:
+                raise LibraryError(f"{self.where}: expression '{name}' = {e.text} is of rank {np.ndim(value)}, "
+                                   f"declared {e.rank}")
+            self.values[name] = value
+            self.t.expressions[name] = e
+            state[name] = 2
 
-def _element_type(name: str, d: dict[str, Any]) -> ElementTypeDef:
-    all_domains = frozenset(domains())
-    t = ElementTypeDef(
-        name=name,
-        dimension=int(d["dimension"]),
-        time_order=int(d.get("time_order", 1)),
-        supported_domains=frozenset(d["domains"]) if "domains" in d else all_domains,
-        out_of_plane_length=d.get("out_of_plane_length"),
-        second_order=bool(d.get("second_order", True)),
-    )
-    for key, value in d.get("constants", {}).items():
-        t.constants[_key(key)[0]] = value
-    old = set(d) & _OLD_SECTIONS
-    if old:
-        raise LibraryError(f"{name}: sections of the old library format {sorted(old)}: convert the library")
-    # parameters: values by region (looked up in the material, then the real constants of the region), element loads
-    # (element arrays) and nodal loads (circuit / nodal loads)
-    for section, source in (("parameters", "region"), ("element_loads", "element"), ("nodal_loads", "node")):
-        for key, spec in d.get(section, {}).items():
-            if "." in key:
-                raise LibraryError(f"{name}: '{key}': parameters have bare names (the old mat. / rc. / me. / mn.)")
-            pname, rank = _key(key)
-            t.parameters[pname] = Parameter(source, pname, rank, _domain_set(spec, all_domains),
-                                            (spec or {}).get("default"))
-    for key, spec in d.get("expressions", {}).items():
-        ename, rank = _key(key)
-        text = spec if isinstance(spec, str) else spec["value"]
-        t.expressions[ename] = (text, _domain_set(spec if isinstance(spec, dict) else None, all_domains), rank)
+        for name in specs:
+            evaluate(name)
 
-    kinds = field_kinds()
-    # the DOF fields (an MFEM space: H1 by default, ND, RT, L2; 2D out of plane: the z component only) and the output
-    # fields (coefficient expressions of the solution, per domain; written on L2 spaces)
-    for kind, section in (("dof", "dof_fields"), ("output", "output_fields")):
-        for fname, spec in d.get(section, {}).items():
+    def _evaluate(self, text: str, what: str) -> Any:
+        try:
+            with np.errstate(all="raise"):
+                return eval(text, {"__builtins__": _FUNCTIONS}, dict(self.values))
+        except Exception as err:  # noqa: BLE001 - any failure of the dummy evaluation is a library error
+            raise LibraryError(f"{self.where}: {what} = {text}: {err}") from None
+
+    def _available(self, name: str, domain: str) -> bool:
+        """Whether a symbol is defined in a domain (an expression: also all the symbols it reads)."""
+        if name in self.t.parameters:
+            return domain in self.t.parameters[name].domains
+        if name in self.t.expressions:
+            e = self.t.expressions[name]
+            return domain in e.domains and all(self._available(s, domain) for s in e.symbols)
+        return True
+
+    def _check_available(self, text: str, doms: frozenset[str], what: str) -> None:
+        for name in sorted(_names(text, what)):
+            missing = sorted(d for d in doms if not self._available(name, d))
+            if missing:
+                raise LibraryError(f"{self.where}: {what}: '{name}' is not defined in {missing}")
+
+    # -- fields and loads -----------------------------------------------------------------------------------------
+
+    def _dof_fields(self) -> None:
+        ranks = field_ranks()
+        for fname, spec in self.d.get("dof_fields", {}).items():
             spec = spec or {}
-            if fname not in kinds:
-                raise LibraryError(f"{name}: unknown field '{fname}'")
-            bad = set(spec) & {"finite_elements", "active_components", "nodal_loads"}
-            if bad:
-                raise LibraryError(f"{name}: field '{fname}': old keys {sorted(bad)} (space, out_of_plane, load)")
-            vector = kinds[fname] == "vector"
-            comps = (2,) if spec.get("out_of_plane", False) else (tuple(range(t.dimension)) if vector else ())
-            family = spec.get("space", "H1" if kind == "dof" else "L2")
-            if family not in SPACES:
-                raise LibraryError(f"{name}: field '{fname}': unknown space '{family}' ({', '.join(SPACES)})")
-            key = fname if kind == "dof" else ("output", fname)
-            t.fields[key] = FieldDef(fname, kind, vector, family, comps, _domain_set(spec, all_domains),
-                                     spec.get("load"))
-
-    # the DOF kernels by form: K (stiffness), C (damping: the trial's first time derivative), M (mass: the second),
-    # F (loads); the operands of C / M are written without dt()
-    for group, terms in d.get("dof_kernels", {}).items():
-        if group not in FORMS:
-            raise LibraryError(f"{name}: unknown kernel form '{group}' ({', '.join(FORMS)})")
-        for k in terms:
-            coeff, sign = _coefficient(k.get("coeff"))
-            trial = _operand(k.get("trial"))
-            if trial is not None and trial.dt:
-                raise LibraryError(f"{name}: kernel {k}: a time derivative is the form C / M, not dt() in the trial")
-            if trial is not None and group in ("C", "M"):
-                trial = Operand(trial.field, trial.operator, FORMS.index(group))
-            t.terms.append(Term("F" if group == "F" else "K", trial, _operand(k.get("test")), coeff, sign,
-                                _domain_set(k, all_domains)))
-    # the output fields: their expressions as sums of terms (coefficient [@ *] operand), per domain
-    dof_names = {f.name for f in t.fields.values() if f.kind == "dof"}
-    for (kind, fname), fdef in [(k, v) for k, v in t.fields.items() if isinstance(k, tuple) and k[0] == "output"]:
-        spec = d["output_fields"][fname] or {}
-        exprs = {k: v for k, v in spec.items() if k in all_domains or k == "value"}
-        explicit = {k for k in exprs if k != "value"}
-        unknown = set(spec) - set(exprs) - {"domain", "out_of_plane"}
-        if unknown:
-            raise LibraryError(f"{name}: output field '{fname}': unknown keys {sorted(unknown)}")
-        for key, text in exprs.items():
-            doms = frozenset({key}) if key != "value" else frozenset((fdef.domains & t.supported_domains) - explicit)
+            where = f"{self.where}: DOF field '{fname}'"
+            if fname not in ranks:
+                raise LibraryError(f"{where}: not a field of fields.json")
+            if fname in self.values or fname in self.t.parameters or fname in self.t.expressions:
+                raise LibraryError(f"{where}: the name is also a parameter / expression of the type")
+            unknown = set(spec) - {"fec", "components", "domain"}
+            if unknown:
+                raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
+            fec, rank = spec.get("fec"), ranks[fname]
+            if fec not in FECS:
+                raise LibraryError(f"{where}: fec '{fec}' ({', '.join(FECS)})")
+            if fec in ("ND", "RT") and rank != 1:
+                raise LibraryError(f"{where}: {fec} discretizes vector fields only")
+            if fec == "global" and rank != 0:
+                raise LibraryError(f"{where}: global DOFs discretize scalar fields only")
+            if fec in ("H1", "L2"):
+                components = _components(rank, self.t.dimension, spec.get("components"), where)
+            elif "components" in spec:
+                raise LibraryError(f"{where}: components are for H1 / L2 fields")
+            else:
+                components = ()
+            doms = _domain_set(spec, self.all, where) & self.t.supported_domains
             if not doms:
-                continue
-            for sign, coeff, op, operand in _expression_terms(str(text), dof_names, f"{name}: {fname}"):
-                if coeff is not None and op is not None:
-                    rank = _rank_of(t, coeff)
-                    if rank is not None and (op == "@") != (rank == 2):
-                        raise LibraryError(f"{name}: {fname} = {text}: '{coeff} {op}': '@' for a tensor coefficient, "
-                                           f"'*' for a scalar or vector one")
-                t.terms.append(Term(f"output:{fname}", _operand(operand), None, coeff, sign, doms))
-    return t
+                raise LibraryError(f"{where}: no supported domain")
+            self.t.dof_fields[fname] = DofField(fname, rank, fec, components, doms)
+
+    def _dof_loads(self) -> None:
+        ranks = field_ranks()
+        for lname, spec in self.d.get("dof_loads", {}).items():
+            fname = (spec or {}).get("field")
+            if lname not in ranks:
+                raise LibraryError(f"{self.where}: DOF load '{lname}' is not a field of fields.json")
+            if fname not in self.t.dof_fields:
+                raise LibraryError(f"{self.where}: DOF load '{lname}': 'field' must be a DOF field of the type")
+            f = self.t.dof_fields[fname]
+            # a DOF of ND / RT / global is a scalar (circulation, flux, value); H1 / L2: one value per component
+            expected = f.rank if f.scalar_family else 0
+            if ranks[lname] != expected:
+                raise LibraryError(f"{self.where}: DOF load '{lname}' of rank {ranks[lname]} on the {f.fec} field "
+                                   f"'{fname}' (rank {expected} expected)")
+            self.t.dof_loads[lname] = DofLoad(lname, fname, ranks[lname])
+
+    # -- kernels --------------------------------------------------------------------------------------------------
+
+    def _operand_rank(self, op: Operand, where: str) -> int:
+        f = self.t.dof_fields.get(op.field)
+        if f is None:
+            raise LibraryError(f"{where}: '{op.field}' is not a DOF field of the type")
+        if op.operator not in OPERATORS[f.fec]:
+            raise LibraryError(f"{where}: {op.operator}({op.field}) is not defined on {f.fec}")
+        if op.operator in ("curl", "div") and f.rank != 1:
+            raise LibraryError(f"{where}: {op.operator}({op.field}) of a field of rank {f.rank}")
+        return {"value": f.rank, "grad": f.rank + 1, "curl": 1, "div": 0}[op.operator]
+
+    def _kernels(self) -> None:
+        for form, specs in self.d.get("dof_kernels", {}).items():
+            if form not in FORMS:
+                raise LibraryError(f"{self.where}: unknown kernel form '{form}' ({', '.join(FORMS)})")
+            needed = {"C": 1, "C_t": 1, "M": 2, "M_t": 2}.get(form, 0)
+            if self.t.time_order < needed:
+                raise LibraryError(f"{self.where}: form {form} in a type of time order {self.t.time_order}")
+            for i, spec in enumerate(specs):
+                where = f"{self.where}: {form}[{i}]"
+                unknown = set(spec) - {"trial", "test", "coeff", "domain"}
+                if unknown:
+                    raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
+                if "test" not in spec or (form == "F") == ("trial" in spec):
+                    raise LibraryError(f"{where}: a test and a trial ({form == 'F' and 'no trial in F' or 'trial'})")
+                test = _operand(spec["test"], where)
+                trial = _operand(spec["trial"], where) if "trial" in spec else None
+                coeff = str(spec.get("coeff", "1")).strip()
+                rt = self._operand_rank(test, where)
+                ru = self._operand_rank(trial, where) if trial else None
+                rc = np.ndim(self._evaluate(coeff, f"{form}[{i}] coefficient"))
+                ok = rc == rt if trial is None else (rc == rt + ru or (rc == 0 and rt == ru))
+                if not ok:
+                    raise LibraryError(f"{where}: coefficient '{coeff}' of rank {rc} between a test of rank {rt}"
+                                       + (f" and a trial of rank {ru}" if trial else ""))
+                doms = (_domain_set(spec, self.all, where) & self.t.supported_domains
+                        & self.t.dof_fields[test.field].domains)
+                if trial is not None:
+                    doms &= self.t.dof_fields[trial.field].domains
+                if not doms:
+                    raise LibraryError(f"{where}: no domain where the kernel and its fields exist")
+                self._check_available(coeff, doms, f"{form}[{i}] coefficient '{coeff}'")
+                self.t.kernels.append(Kernel(form, trial, test, coeff, rc, doms))
+
+    # -- output fields --------------------------------------------------------------------------------------------
+
+    def _outputs(self) -> None:
+        ranks = field_ranks()
+        for fname, spec in self.d.get("output_fields", {}).items():
+            spec = spec or {}
+            where = f"{self.where}: output field '{fname}'"
+            if fname not in ranks:
+                raise LibraryError(f"{where}: not a field of fields.json")
+            exprs = {k: v for k, v in spec.items() if k in self.all or k == "value"}
+            unknown = set(spec) - set(exprs) - {"domain"}
+            if unknown:
+                raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
+            field_doms = _domain_set(spec, self.all, where) & self.t.supported_domains
+            explicit = {k for k in exprs if k != "value"}
+            terms: dict[str, tuple[OutputTerm, ...]] = {}
+            for key, text in exprs.items():
+                doms = frozenset({key}) & field_doms if key != "value" else field_doms - explicit
+                if not doms:
+                    continue
+                parsed = tuple(self._output_terms(str(text), f"{where} = {text}", ranks[fname]))
+                for dom in doms:
+                    # a field absent from a domain is zero there: its terms drop out
+                    kept = tuple(t for t in parsed
+                                 if t.operand is None or dom in self.t.dof_fields[t.operand.field].domains)
+                    for t in kept:
+                        if t.coeff is not None:
+                            self._check_available(t.coeff, frozenset({dom}), f"{where} = {text}")
+                    if kept:
+                        terms[dom] = kept
+            self.t.output_fields[fname] = OutputField(fname, ranks[fname], terms)
+
+    def _output_terms(self, text: str, where: str, rank: int) -> list[OutputTerm]:
+        fields = set(self.t.dof_fields)
+        tree = ast.parse(text, mode="eval").body
+
+        def operand(node) -> Operand | None:
+            if isinstance(node, ast.Name) and node.id in fields:
+                return Operand(node.id)
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in ("curl", "grad", "div", "dt") and len(node.args) == 1
+                    and operand(node.args[0]) is not None):
+                return _operand(ast.unparse(node), where, allow_dt=True)
+            return None
+
+        def terms(node) -> list[OutputTerm]:
+            if isinstance(node, ast.Constant) and node.value == 0:
+                return []
+            if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+                right = terms(node.right)
+                if isinstance(node.op, ast.Sub):
+                    right = [OutputTerm(-t.sign, t.coeff, t.product, t.operand) for t in right]
+                return terms(node.left) + right
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+                sub = terms(node.operand)
+                if isinstance(node.op, ast.USub):
+                    sub = [OutputTerm(-t.sign, t.coeff, t.product, t.operand) for t in sub]
+                return sub
+            if (op := operand(node)) is not None:
+                return [OutputTerm(1.0, None, None, op)]
+            if isinstance(node, ast.Name):
+                if self.t.symbol_rank(node.id) is None:
+                    raise LibraryError(f"{where}: unknown name '{node.id}'")
+                return [OutputTerm(1.0, node.id, None, None)]
+            if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.MatMult)):
+                left, sign = node.left, 1.0
+                while isinstance(left, ast.UnaryOp) and isinstance(left.op, (ast.USub, ast.UAdd)):
+                    sign = -sign if isinstance(left.op, ast.USub) else sign
+                    left = left.operand
+                if isinstance(left, ast.Name) and left.id not in fields:
+                    if self.t.symbol_rank(left.id) is None:
+                        raise LibraryError(f"{where}: unknown name '{left.id}'")
+                    product = "@" if isinstance(node.op, ast.MatMult) else "*"
+                    out = []
+                    for t in terms(node.right):
+                        if t.coeff is not None or t.operand is None:
+                            raise LibraryError(f"{where}: a coefficient times operands only")
+                        out.append(OutputTerm(sign * t.sign, left.id, product, t.operand))
+                    return out
+            raise LibraryError(f"{where}: not a sum of [coefficient @ / *] operand terms")
+
+        out = terms(tree)
+        for t in out:
+            rc = self.t.symbol_rank(t.coeff) if t.coeff is not None else None
+            ro = self._operand_rank(t.operand, where) if t.operand is not None else None
+            if t.product == "@":
+                r = 1 if (rc == 2 and ro == 1) else None
+            elif t.product == "*":
+                r = ro if rc == 0 else (rc if ro == 0 else None)
+            else:
+                r = ro if ro is not None else rc
+            if r != rank:
+                raise LibraryError(f"{where}: a term of rank {r}, the field is of rank {rank}")
+        return out
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# nonlinear laws (their binding to the element types)
+# --------------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class LawBinding:
+    """The coefficients a nonlinear law replaces (secant: the coefficient, tangent: ``<name>_t``)."""
+
+    name: str
+    element_types: tuple[str, ...] | None   # None: every type defining its coefficients
+    input: str                              # the output field the law reads
+    coefficients: dict[str, bool]           # coefficient -> has a tangent
 
 
 @cache
-def element_types() -> dict[str, ElementTypeDef]:
-    """All the element types of the library, by name (inheritance resolved)."""
-    resolved = _resolve(_json("element_types.json")["element_types"])
-    return {name: _element_type(name, d) for name, d in resolved.items()}
+def law_bindings() -> dict[str, LawBinding]:
+    out = {}
+    for name, d in _json("nonlinear_laws.json")["nonlinear_laws"].items():
+        coeffs = {_key(k)[0]: "tangent" in v for k, v in d["coefficients"].items()}
+        types = tuple(d["element_types"]) if "element_types" in d else None
+        out[name] = LawBinding(name, types, d["input"], coeffs)
+    return out
 
 
-def element_type(name_or_index: str | int) -> ElementTypeDef:
+def _check_laws(types: dict[str, ElementType]) -> None:
+    for law in law_bindings().values():
+        for tname in law.element_types or ():
+            if tname not in types:
+                raise LibraryError(f"law '{law.name}': unknown element type '{tname}'")
+        for t in types.values():
+            present = [c for c in law.coefficients if c in t.expressions or c in t.parameters]
+            if law.element_types is None:
+                if not present:
+                    continue
+            elif t.name not in law.element_types:
+                continue
+            elif not present:
+                raise LibraryError(f"law '{law.name}' on {t.name}: none of {sorted(law.coefficients)} to replace")
+            for c in present:
+                if law.coefficients[c] and f"{c}_t" not in t.expressions:
+                    raise LibraryError(f"law '{law.name}' on {t.name}: no tangent expression '{c}_t'")
+            if law.input not in t.output_fields:
+                raise LibraryError(f"law '{law.name}' on {t.name}: input '{law.input}' is not an output field")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# API
+# --------------------------------------------------------------------------------------------------------------------
+
+def expression_rank(etype: ElementType, text: str) -> int:
+    """The rank of an expression of the symbols of an element type (evaluated on their dummy values)."""
+    scope = {"np": np, "pi": np.pi, "I": np.eye(3), **etype.samples}
+    try:
+        with np.errstate(all="raise"):
+            return int(np.ndim(eval(text, {"__builtins__": _FUNCTIONS}, scope)))
+    except Exception as err:  # noqa: BLE001
+        raise LibraryError(f"{etype.name}: '{text}': {err}") from None
+
+
+def parse(definitions: dict[str, dict[str, Any]]) -> dict[str, ElementType]:
+    """Element types from their JSON definitions (named Elem<index>)."""
+    out = {}
+    for name, d in _resolve(definitions).items():
+        m = re.fullmatch(r"Elem(\d+)", name)
+        if not m:
+            raise LibraryError(f"element type '{name}': the names are Elem<index>")
+        out[name] = _Parser(name, int(m.group(1)), d).parse()
+    return out
+
+
+@cache
+def element_types() -> dict[str, ElementType]:
+    """All the element types of the library, by name (inheritance resolved, validated)."""
+    types = parse(_json("element_types.json")["element_types"])
+    _check_laws(types)
+    return types
+
+
+def element_type(name_or_index: str | int) -> ElementType:
+    """An element type by name (``Elem3``) or by index (3, the model data's ``element_type``)."""
+    name = f"Elem{name_or_index}" if isinstance(name_or_index, int) else name_or_index
     types = element_types()
-    if isinstance(name_or_index, int):
-        return list(types.values())[name_or_index]
-    if name_or_index not in types:
-        raise LibraryError(f"unknown element type '{name_or_index}'")
-    return types[name_or_index]
+    if name not in types:
+        raise LibraryError(f"unknown element type '{name}'")
+    return types[name]
 
 
 def domain_name(name_or_index: str | int) -> str:

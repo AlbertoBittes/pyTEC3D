@@ -9,12 +9,16 @@ point / cell arrays and the model data JSON of the C++ solver.
   loads Js) and ``"node"`` (the scalar H1 space of the mesh order: one per geometric node); ``array()`` gives a
   zero-copy NumPy view (rows: local elements / nodes, columns: components).
 * Model data: the dict of ``element_types``, ``materials``, ``constants``, ``nonlinear_laws`` (see
-  ``solver/include/model_data.h``); ``element_types`` rows give per TYPE id the element type, the ``domain``, the
-  ``order`` and ``axisymmetric`` (old model data: translated by the converter, convert.model_data).
-* Boundary conditions: per DOF field a ``Constraint`` (``constraints["A"]``), in the field's own space (the model owns
-  the field spaces, the DofSystem uses them): the fixed values (a grid function) and the fixed mask (MFEM's local DOF
-  marker, an ``intArray``); the DofSystem turns the mask into essential true DOFs by MFEM's own path (Synchronize,
-  restriction BooleanMult, MarkerToList). Kept apart from the arrays (no name clash with a field or an array).
+  ``solver/include/model_data.h``); ``element_types`` rows give per TYPE id the element type, the ``domain`` and the
+  ``order`` (old model data: translated by the converter, convert.model_data). One order for the whole model (every
+  row gives the same); ``out_of_plane_length`` (default 1) is the symbol ``lz`` of the 2D element types: the length of
+  a planar model, the fraction of the revolution of an axisymmetric one (1: 360 degrees).
+* Unknowns: the block layout of the DOF fields (``layout``, blocks.py: the spaces, one block per field or H1 / L2
+  component, the inactive DOFs outside the field's regions), built from the regions on first use.
+* Boundary conditions: per block a ``Constraint`` (``constraints["A_z"]``), in the block's space: the fixed values (a
+  grid function) and the fixed mask (MFEM's local DOF marker, an ``intArray``); the DofSystem turns the mask into
+  essential true DOFs by MFEM's own path (Synchronize, restriction BooleanMult, MarkerToList). Kept apart from the
+  arrays (no name clash with a field or an array).
   Circuit drives (VOLT / CURR of a coil, V / AMPS of a conductor) per (field, CONSTANT): ``circuit``. All set through the selections (selection.py), read by the DofSystem at every step; the
   current selection is kept here too (``selection``).
 * Model files (``Model.read`` / ``write``): the input is always an MFEM mesh file (serial: the attributes and their
@@ -31,16 +35,15 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from . import entities
-from . import expressions as ex
-from . import library
+from . import entities, library
 from ._mfem import MPI, ext, mfem
+from .blocks import BlockLayout
 
 ID_NAMES = ("TYPE", "MATERIAL", "CONSTANT", "COORDINATE_SYSTEM")
 LOCATIONS = ("node", "edge", "face", "elem")
@@ -52,26 +55,29 @@ class ModelError(ValueError):
 
 @dataclass(frozen=True)
 class Region:
-    """A distinct (TYPE, MATERIAL, CONSTANT, COORDINATE_SYSTEM) combination: one element attribute."""
+    """A distinct (TYPE, MATERIAL, CONSTANT, COORDINATE_SYSTEM, element geometry) combination: one element attribute.
+    One geometry per attribute: the integrators of a region take the quadrature rule of its geometry."""
 
     attribute: int
     type_id: int
     material: int
     constant: int
     coordinate_system: int
-    element_type: library.ElementTypeDef
+    element_type: library.ElementType
     domain: str
     order: int
-    axisymmetric: bool
+    geometry: int
 
 
 class Constraint:
-    """The boundary conditions of one DOF field, in its space @p fes: ``values`` (zero-copy view of the grid function
-    ``gf``) on the fixed local DOFs, and ``fixed`` (zero-copy int view of ``marker``, MFEM's local DOF marker:
-    nonzero = fixed). The DofSystem fixes the true DOFs of the marker (``true_dofs``) to the ``true_values``."""
+    """The essential conditions of one block, in its space @p fes (collection @p fec: H1, L2, ND, RT): ``values``
+    (zero-copy view of the grid function ``gf``) on the fixed local DOFs, and ``fixed`` (zero-copy int view of
+    ``marker``, MFEM's local DOF marker: nonzero = fixed). The solver fixes the true DOFs of the marker
+    (``true_dofs``) to the ``true_values``."""
 
-    def __init__(self, fes: Any):
+    def __init__(self, fes: Any, fec: str = "H1"):
         self.fes = fes
+        self.fec = fec
         self.gf = mfem.ParGridFunction(fes)
         self.gf.Assign(0.0)
         self.marker = mfem.intArray(fes.GetVSize())
@@ -121,6 +127,61 @@ class Constraint:
         self.fixed[ldofs] = 1
         self.values[ldofs] = values
 
+    def fix_boundary(self, attributes: Any, value: Any = 0.0) -> None:
+        """Fixes the DOFs on the boundary elements of the given boundary attributes to @p value: a number or a function
+        of the point coordinates (H1 / L2: a number; ND / RT: a vector, of which the tangential / normal trace is
+        taken). MFEM's essential boundary DOFs (GetEssentialVDofs) and boundary projections (ProjectBdrCoefficient,
+        ...Tangent, ...Normal)."""
+        from ._mfem import attribute_marker
+        mesh = self.fes.GetParMesh() if hasattr(self.fes, "GetParMesh") else self.fes.GetMesh()
+        n = mesh.bdr_attributes.Max() if mesh.bdr_attributes.Size() else 0
+        if hasattr(mesh, "GetComm") and hasattr(mesh.GetComm(), "allreduce"):
+            n = mesh.GetComm().allreduce(n, op=MPI.MAX)
+        marker = attribute_marker([int(a) for a in np.atleast_1d(attributes)], n)
+        ess = mfem.intArray()
+        self.fes.GetEssentialVDofs(marker, ess)
+        ldofs = np.nonzero(np.asarray(ess.GetDataArray()) != 0)[0] if ess.Size() else np.zeros(0, dtype=np.int64)
+        vector = self.fec in ("ND", "RT")
+        dim = mesh.SpaceDimension()
+        if callable(value):
+            coeff = _VectorFunction(value, dim) if vector else _ScalarFunction(value)
+        elif vector:
+            coeff = mfem.VectorConstantCoefficient(mfem.Vector(np.broadcast_to(np.asarray(value, float), (dim,)).copy()))
+        else:
+            coeff = mfem.ConstantCoefficient(float(value))
+        gf = mfem.ParGridFunction(self.fes)
+        gf.Assign(0.0)
+        if self.fec == "ND":
+            gf.ProjectBdrCoefficientTangent(coeff, marker)
+        elif self.fec == "RT":
+            gf.ProjectBdrCoefficientNormal(coeff, marker)
+        else:
+            gf.ProjectBdrCoefficient(coeff, marker)
+        self.fix(ldofs, np.asarray(gf.GetDataArray())[ldofs])
+
+
+class _ScalarFunction(mfem.PyCoefficient):
+    """A number of the point coordinates (boundary values)."""
+
+    def __init__(self, f: Any):
+        super().__init__()
+        self.f = f
+
+    def EvalValue(self, x: Any) -> float:
+        return float(self.f(np.asarray(x)))
+
+
+class _VectorFunction(mfem.VectorPyCoefficient):
+    """A vector of the point coordinates (boundary values)."""
+
+    def __init__(self, f: Any, dim: int):
+        super().__init__(dim)
+        self.f = f
+        self.dim = dim
+
+    def EvalValue(self, x: Any) -> Any:
+        return np.asarray(self.f(np.asarray(x)), dtype=float)[: self.dim]
+
 
 class Model:
     """The mesh, its arrays and the model data (see the module documentation)."""
@@ -138,7 +199,7 @@ class Model:
         self.arrays: dict[tuple[str, str], Any] = {}
         self._shapes: dict[tuple[str, str], tuple[int, ...]] = {}
         self._keep: list[Any] = []
-        self._spaces: dict[tuple, tuple[Any, Any, Any]] = {}
+        self._layout: BlockLayout | None = None
         #: circuit drives by (field, CONSTANT id): {"fixed": value or None, "load": value}
         self.circuit: dict[tuple[str, int], dict[str, Any]] = {}
         #: the boundary conditions per DOF field (``constraint()`` creates them)
@@ -165,20 +226,8 @@ class Model:
                     self.add_array("elem", name, ncomp=self._load_components(r, name, p))
 
     def _load_components(self, region: Region, name: str, p: Any) -> int:
-        """The components of the element load @p name: 3 for a vector parameter, and in 3D for a load of a vector test
-        operand (Js of the A or Hs equations: the old 3-component element arrays); else 1 (2D: out of plane)."""
-        if p.rank == 1:
-            return 3
-        if self.mesh.Dimension() != 3:
-            return 1
-        fields = {f.name: f for f in region.element_type.dof_fields(region.domain)}
-        for t in region.element_type.terms:
-            if t.coefficient != name or t.trial is not None or t.test is None or t.test.field not in fields:
-                continue
-            kind = field_kind(fields[t.test.field], 3)
-            if t.test.operator in ("curl", "grad") or (t.test.operator == "value" and kind in ("nd", "vh1")):
-                return 3
-        return 1
+        """The components of the element load @p name: 3 ** rank (vectors and tensors are 3D, also in 2D)."""
+        return 3 ** p.rank
 
     # ---- ids: element attributes and attribute sets -----------------------------------------------------------------
 
@@ -200,10 +249,11 @@ class Model:
 
     def set_ids(self, values: Mapping[str, np.ndarray]) -> None:
         """Sets ids of the local elements (full arrays; the others kept): rebuilds the regions, the attributes and the
-        attribute sets. Before the DofSystem is built (the spaces and forms follow the regions)."""
+        attribute sets. Before the DofSystem is built (the layout and forms follow the regions)."""
         current = self.ids if getattr(self, "regions", None) else {}
         ids = {name: np.asarray(values.get(name, current.get(name)), dtype=np.int64) for name in ID_NAMES}
         self._build_regions(ids)
+        self._layout = None
         write_attribute_sets(self.mesh, self.regions)
         if getattr(self, "_auto_rotations", False):   # the element coordinate systems follow COORDINATE_SYSTEM
             self.element_rotations = self._rotations()
@@ -211,20 +261,23 @@ class Model:
     # ---- regions -------------------------------------------------------------------------------------------------
 
     def _build_regions(self, ids: Mapping[str, np.ndarray]) -> None:
-        local = np.stack([ids[k] for k in ID_NAMES], axis=1) if self.mesh.GetNE() else np.zeros((0, 4), np.int64)
+        geometries = self.topology._geometries("elem") if self.mesh.GetNE() else np.zeros(0, np.int64)
+        local = (np.stack([ids[k] for k in ID_NAMES] + [geometries], axis=1) if self.mesh.GetNE()
+                 else np.zeros((0, 5), np.int64))
         unique_rows, inverse = np.unique(local, axis=0, return_inverse=True)
         combos = {tuple(int(v) for v in row) for row in unique_rows}
         all_combos = sorted(set().union(*_comm(self.comm).allgather(combos)))
         self.regions: list[Region] = []
         rows = self.data.get("element_types", {})
-        for attribute, (type_id, material, constant, cs) in enumerate(all_combos, start=1):
+        for attribute, (type_id, material, constant, cs, geometry) in enumerate(all_combos, start=1):
             row = rows.get(str(type_id), rows.get(type_id))
             if row is None:
                 raise ModelError(f"TYPE {type_id} has no row in the model data element_types")
             old = sorted(set(row) & {"option1", "option2", "option3"})
             if old:
-                raise ModelError(f"TYPE {type_id}: old model data keys {old} (domain, order, axisymmetric: "
-                                 f"convert.model_data)")
+                raise ModelError(f"TYPE {type_id}: old model data keys {old} (domain, order: convert.model_data)")
+            if row.get("axisymmetric"):
+                raise ModelError(f"TYPE {type_id}: axisymmetric is the geometry of an element type, not a TYPE option")
             etype = library.element_type(row.get("element_type", 0))
             domain = library.domain_name(row.get("domain", 0))
             if domain not in etype.supported_domains:
@@ -232,9 +285,8 @@ class Model:
             order = int(row.get("order", 1))
             if order < 1:
                 raise ModelError(f"TYPE {type_id}: the order must be >= 1")
-            self.regions.append(Region(attribute, type_id, material, constant, cs, etype, domain, order,
-                                       bool(row.get("axisymmetric", 0))))
-        index = {(r.type_id, r.material, r.constant, r.coordinate_system): r.attribute for r in self.regions}
+            self.regions.append(Region(attribute, type_id, material, constant, cs, etype, domain, order, geometry))
+        index = {(r.type_id, r.material, r.constant, r.coordinate_system, r.geometry): r.attribute for r in self.regions}
         row_attribute = np.array([index[tuple(int(v) for v in row)] for row in unique_rows], dtype=np.int32)
         attributes = row_attribute[np.asarray(inverse).reshape(-1)] if len(local) else np.zeros(0, np.int32)
         ext().set_attributes(self.mesh, np.ascontiguousarray(attributes, dtype=np.int32))
@@ -242,6 +294,12 @@ class Model:
         dims = {r.element_type.dimension for r in self.regions}
         if dims != {self.mesh.Dimension()}:
             raise ModelError(f"element types of dimension {sorted(dims)} on a mesh of dimension {self.mesh.Dimension()}")
+        geometries = {r.element_type.geometry for r in self.regions}
+        if len(geometries) > 1:
+            raise ModelError(f"element types of geometries {sorted(geometries)} in one model")
+        orders = {r.order for r in self.regions}
+        if len(orders) > 1:
+            raise ModelError(f"the TYPE rows give the orders {sorted(orders)}: one order for the whole model")
 
     # ---- arrays -------------------------------------------------------------------------------------------------------
 
@@ -295,55 +353,35 @@ class Model:
         """The element arrays (views): the element loads (``element_loads``) are looked up here."""
         return {name: self.array(loc, name) for (loc, name) in self.arrays if loc == "elem"}
 
-    # ---- fields of the element types and their spaces ------------------------------------------------------------
+    # ---- model-wide values and the unknowns ------------------------------------------------------------------------
 
-    def field_definitions(self, name: str) -> list[tuple[Region, library.FieldDef]]:
-        """The regions where the DOF field @p name exists, with its definition there."""
-        out = []
-        for r in self.regions:
-            for f in r.element_type.dof_fields(r.domain):
-                if f.name == name:
-                    out.append((r, f))
-        return out
+    @property
+    def order(self) -> int:
+        """The order of the finite elements (the same in every TYPE row)."""
+        return self.regions[0].order if self.regions else 1
 
-    def field_space(self, name: str) -> dict[str, Any]:
-        """The finite elements of the DOF field @p name: family, order, kind (h1 | nd | oop | vh1), ncomp, and the
-        MFEM collection / spaces (fes; sfes the scalar space of a component), shared with the DofSystem."""
-        defs = self.field_definitions(name)
-        if not defs:
-            raise ModelError(f"no element type of the model has the DOF field {name}")
-        dim = self.mesh.Dimension()
-        info = None
-        for region, fdef in defs:
-            kind = field_kind(fdef, dim)
-            this = (fdef.family, region.order, kind, dim if kind == "vh1" else 1)
-            if info is not None and info != this:
-                raise ModelError(f"field {name}: different finite elements in TYPE {region.type_id}")
-            info = this
-        family, order, kind, ncomp = info
-        fec, fes, sfes = self.space(family, order, kind, ncomp)
-        return {"family": family, "order": order, "kind": kind, "ncomp": ncomp, "fec": fec, "fes": fes, "sfes": sfes}
+    @property
+    def lz(self) -> float:
+        """``out_of_plane_length`` of the model data (default 1): the length of a planar model, the fraction of the
+        revolution of an axisymmetric one."""
+        return float(self.data.get("out_of_plane_length", 1.0))
 
-    def space(self, family: str, order: int, kind: str, ncomp: int) -> tuple[Any, Any, Any]:
-        """(collection, space, scalar space) of the given finite elements (one per model: cached)."""
-        key = (family, order, kind, ncomp)
-        if key not in self._spaces:
-            dim = self.mesh.Dimension()
-            fec = mfem.ND_FECollection(order, dim) if family == "ND" else mfem.H1_FECollection(order, dim)
-            if kind == "vh1":
-                # byNODES: the true DOFs are those of the scalar space per component, one block after the other
-                fes = mfem.ParFiniteElementSpace(self.mesh, fec, ncomp, mfem.Ordering.byNODES)
-                sfes = mfem.ParFiniteElementSpace(self.mesh, fec)
-            else:
-                fes = mfem.ParFiniteElementSpace(self.mesh, fec)
-                sfes = fes
-            self._spaces[key] = (fec, fes, sfes)
-        return self._spaces[key]
+    @property
+    def layout(self) -> BlockLayout:
+        """The blocks of unknowns of the DOF fields (built on first use; rebuilt after set_ids / refine)."""
+        if self._layout is None:
+            self._layout = BlockLayout(self)
+        return self._layout
+
+    def field_regions(self, name: str) -> list[Region]:
+        """The regions where the DOF field @p name exists."""
+        return [r for r in self.regions if any(f.name == name for f in r.element_type.fields_in(r.domain))]
 
     def constraint(self, name: str) -> Constraint:
-        """The boundary conditions of the DOF field @p name (created all free)."""
+        """The boundary conditions of the block @p name (``A_z``, ``V``; created all free)."""
         if name not in self.constraints:
-            self.constraints[name] = Constraint(self.field_space(name)["fes"])
+            block = self.layout.block(name)
+            self.constraints[name] = Constraint(block.fes, block.field.fec)
         return self.constraints[name]
 
     def has_constraints(self, name: str) -> bool:
@@ -500,15 +538,10 @@ class Model:
             from ._mfem import int_array
             marked = int_array(np.asarray(elements, dtype=np.int32))
             self.mesh.GeneralRefinement(marked, 1 if nonconforming else 0, 0)
-        # every space first, then every grid function (each Update uses its space's update operator)
-        spaces = [fes for fes in topo._spaces.values()]
-        for fec, fes, sfes in self._spaces.values():
-            spaces += [fes] if fes is sfes else [fes, sfes]
-        seen = set()
-        for fes in spaces:
-            if id(fes) not in seen:
-                seen.add(id(fes))
-                fes.Update()   # with its transfer operator (the grid functions below)
+        # every space first (the layout's are the topology's), then every grid function (each Update uses its
+        # space's update operator)
+        for fes in topo._spaces.values():
+            fes.Update()   # with its transfer operator (the grid functions below)
         gfs = list(self.arrays.values()) + carried + list(masks.values()) + list(gridfunctions)
         for bc in self.constraints.values():
             gfs.append(bc.gf)
@@ -526,6 +559,7 @@ class Model:
         new._keep = topo._keep
         self.topology = new
         self._attributes = None
+        self._layout = None
         for key, shape in self._shapes.items():   # the rows follow the refined mesh
             self._shapes[key] = (self._count(key[0]), *shape[1:])
         if num is not None:
@@ -545,38 +579,28 @@ class Model:
 
     # ---- parameters ----------------------------------------------------------------------------------------------
 
-    def region_scope(self, region: Region) -> dict[str, Any]:
-        """The constants, material properties, real constants and expressions of a region (linear values)."""
+    def region_parameters(self, region: Region) -> dict[str, Any]:
+        """The region values of the parameters of a region's element type, in the element coordinate system: from the
+        material of the region, else its real constants (not both), else the default; undefined ones are absent."""
         etype = region.element_type
-        scope: dict[str, Any] = {"axisymmetric": region.axisymmetric}
-        for name, text in etype.constants.items():
-            scope[name] = ex.evaluate(text, scope)
         material = self.data.get("materials", {}).get(str(region.material), {})
         constants = self.data.get("constants", {}).get(str(region.constant), {})
+        out: dict[str, Any] = {}
         for name, p in etype.parameters.items():
             if region.domain not in p.domains or p.source != "region":
                 continue
-            # a region value: the material of the region, then its real constants (not both), else the default
             if name in material and name in constants:
                 raise ModelError(f"{name} of TYPE {region.type_id}: given both in materials[{region.material}] and "
                                  f"in constants[{region.constant}]")
             value = material.get(name, constants.get(name, p.default))
-            if value is None:
-                continue  # undefined: an error only if a term of the region needs it
-            scope[name] = _shaped(value, p.rank, name)
-        for name, (text, doms, _rank) in etype.expressions.items():
-            if region.domain not in doms:
-                continue
-            try:
-                scope[name] = ex.evaluate(text, scope)
-            except ex.ExpressionError:
-                pass  # depends on an undefined parameter: an error only if used
-        return scope
+            if value is not None:
+                out[name] = _shaped(value, p.rank, name)
+        return out
 
     def rotation(self, region: Region) -> np.ndarray | None:
-        """The constant rotation of a region's elements, or None when they differ (or identity everywhere)."""
+        """The rotation (local to global) of a region's elements, None when it varies inside the region."""
         if self.element_rotations is None:
-            return None
+            return np.eye(3)
         mask = self.attributes == region.attribute
         if not mask.any():
             return np.eye(3)
@@ -625,17 +649,6 @@ def ids_from_attribute_sets(mesh: Any) -> dict[str, np.ndarray]:
                 table[a] = ids[name]
         out[name] = table[attrs]
     return out
-
-
-def field_kind(fdef: library.FieldDef, dim: int) -> str:
-    """h1 | nd | oop (2D: the out-of-plane component, a scalar H1) | vh1 (nodal vector: dim components)."""
-    if fdef.family not in ("H1", "ND"):
-        raise ModelError(f"field {fdef.name}: space {fdef.family} not supported yet (H1, ND)")
-    if fdef.family == "ND":
-        return "nd"
-    if dim == 2 and fdef.components == (2,):
-        return "oop"
-    return "vh1" if fdef.vector else "h1"
 
 
 def _shaped(value: Any, rank: int, name: str) -> Any:

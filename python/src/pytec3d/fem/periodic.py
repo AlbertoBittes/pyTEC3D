@@ -12,7 +12,8 @@ The maps are built on the serial mesh, before partitioning (``mfem.ParMesh(comm,
 
 Topological periodicity cannot identify an element with itself: an element with faces on both cuts (a 90 degree
 quadrant meshed with one element around the rotation axis) is invalid. Sector meshes need at least two elements
-around the axis, or no element on it (a hole). Translations need at least two elements across the period.
+around the axis, or no element on it (a hole). Translations need at least three elements across the period: with
+two, the identified edges of a column join the same two vertices as an interior one (MFEM aborts: invalid topology).
 """
 
 from __future__ import annotations
