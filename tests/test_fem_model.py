@@ -65,7 +65,7 @@ def test_block_constraints():
 
 
 def test_tangential_constraint_on_edges():
-    model = cartesian_model(3, 7, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}}})
+    model = cartesian_model(3, 8, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}}})
     bc = model.constraint("A")
     assert bc.fec == "ND"
     bc.fix_boundary([1], [1.0, 0.0, 0.0])               # z = 0: circulation of (1, 0, 0) along its edges

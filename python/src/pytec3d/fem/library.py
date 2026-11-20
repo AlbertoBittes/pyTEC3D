@@ -3,8 +3,10 @@
 An element type (``element_types.json``: ``Elem0``, ``Elem1``, ... - the index of the model data - after ``inherits``
 is resolved section by section) declares:
 
-* ``geometry``: ``"3D"``, ``"planar"`` (2D; ``lz`` the model's out-of-plane length) or ``"axisymmetric"`` (2D, x is
-  the radius ``r``; ``lz`` the fraction of the revolution: the measure is ``lz * 2 * pi * r``). The out-of-plane
+* ``geometry``: ``"3D"``, ``"cyclic"`` (3D, the H1 / L2 vector fields in cylindrical components ``r``, ``phi``,
+  ``z`` about the z axis: invariant under rotations about it, for rotational periodicity; ``r`` the radius),
+  ``"planar"`` (2D; ``lz`` the model's out-of-plane length) or ``"axisymmetric"`` (2D, x is the radius ``r``; ``lz``
+  the fraction of the revolution: the measure is ``lz * 2 * pi * r``). The out-of-plane
   measures are written explicitly in the kernel coefficients, the engine adds no hidden factor;
 * ``dof_fields``: physical fields of ``fields.json`` (scalar, vector, tensor) discretized by a finite element collection
   ``fec``: ``H1`` / ``L2`` (scalar families: one scalar block per active component, ``components`` - all the
@@ -52,11 +54,13 @@ OPERATORS = {"H1": ("value", "grad", "curl", "div"), "L2": ("value",), "ND": ("v
              "RT": ("value", "div"), "global": ("value",)}
 #: the kernel forms: stiffness, damping (first time derivative), mass (second), right-hand side, tangents
 FORMS = ("K", "C", "M", "F", "K_t", "C_t", "M_t")
-GEOMETRIES = {"3D": 3, "planar": 2, "axisymmetric": 2}
+GEOMETRIES = {"3D": 3, "cyclic": 3, "planar": 2, "axisymmetric": 2}
 RANKS = {"scalar": 0, "vector": 1, "tensor": 2}
 AXES = "xyz"
 #: the symbols of the geometry (coordinates, out-of-plane length, radius), defined by the model per quadrature point
-GEOMETRY_SYMBOLS = {"3D": ("x", "y", "z"), "planar": ("x", "y", "z", "lz"),
+#: the cylindrical components of the H1 / L2 vector fields of a cyclic type (about the z axis): A_r, A_phi, A_z
+CYLINDRICAL = ("r", "phi", "z")
+GEOMETRY_SYMBOLS = {"3D": ("x", "y", "z"), "cyclic": ("x", "y", "z", "r"), "planar": ("x", "y", "z", "lz"),
                     "axisymmetric": ("x", "y", "z", "r", "lz")}
 BUILTINS = ("np", "pi", "I")
 
@@ -307,7 +311,15 @@ def _operand(text: str, where: str, allow_dt: bool = False) -> Operand:
     return Operand(inner, operator, dt)
 
 
-def _components(rank: int, dimension: int, given: list[str] | None, where: str) -> tuple[str, ...]:
+def _components(rank: int, dimension: int, given: list[str] | None, where: str,
+                geometry: str = "3D") -> tuple[str, ...]:
+    if geometry == "cyclic" and not (rank == 0 and given is None):   # vector fields in cylindrical components
+        if rank != 1:
+            raise LibraryError(f"{where}: a cyclic type has scalar or vector H1 / L2 fields only")
+        out = CYLINDRICAL if given is None else tuple(given)
+        if not out or len(set(out)) != len(out) or set(out) - set(CYLINDRICAL):
+            raise LibraryError(f"{where}: components {list(out)}: distinct cylindrical components among r, phi, z")
+        return out
     if given is None:
         axes = AXES[:dimension]
         if rank == 0:
@@ -465,7 +477,7 @@ class _Parser:
             if fec == "global" and rank != 0:
                 raise LibraryError(f"{where}: global DOFs discretize scalar fields only")
             if fec in ("H1", "L2"):
-                components = _components(rank, self.t.dimension, spec.get("components"), where)
+                components = _components(rank, self.t.dimension, spec.get("components"), where, self.t.geometry)
             elif "components" in spec:
                 raise LibraryError(f"{where}: components are for H1 / L2 fields")
             else:

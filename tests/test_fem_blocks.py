@@ -25,7 +25,7 @@ def test_h1_components_share_a_space_and_restricted_fields_have_inactive_dofs():
 
 
 def test_nd_and_planar_fields():
-    layout = _model(3, 7, orders=(2, 2)).layout
+    layout = _model(3, 8, orders=(2, 2)).layout
     assert _global(layout) == [("A", 300, 0), ("V", 125, 50)]
     layout = _model(2, 4).layout
     # T (ND_1) on the 7 edges of the conductor's 2 cells, of 12

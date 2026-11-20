@@ -291,7 +291,8 @@ class Coefficients:
         def global_max(x: float) -> float:
             return comm.allreduce(x, op=MPI.MAX) if hasattr(comm, "allreduce") else x
 
-        if all(v.level == "region" for v, _ in parts):
+        # region values (one per region) unless a part is a point value or its transform depends on the point
+        if all(v.level == "region" and not getattr(t, "pointwise", False) for v, t in parts):
             data: dict[int, np.ndarray] = {}
             scale = 0.0
             for v, t in parts:

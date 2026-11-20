@@ -23,9 +23,9 @@
         },
         "bh_curve_h": {
             "element_types": [
-                "Elem10",
+                "Elem12",
                 "Elem4",
-                "Elem11",
+                "Elem13",
                 "Elem5"
             ],
             "source": "mat",
@@ -50,7 +50,9 @@
                 "Elem6",
                 "Elem7",
                 "Elem8",
-                "Elem9"
+                "Elem9",
+                "Elem10",
+                "Elem11"
             ],
             "source": "mat",
             "input": "E",
@@ -71,7 +73,7 @@
         },
         "power_law": {
             "element_types": [
-                "Elem10",
+                "Elem12",
                 "Elem4",
                 "Elem5"
             ],
@@ -94,7 +96,7 @@
         },
         "power_law_b": {
             "element_types": [
-                "Elem10",
+                "Elem12",
                 "Elem4",
                 "Elem5"
             ],
@@ -128,7 +130,7 @@
         },
         "power_law_jb": {
             "element_types": [
-                "Elem10",
+                "Elem12",
                 "Elem4",
                 "Elem5"
             ],

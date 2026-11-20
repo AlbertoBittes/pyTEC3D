@@ -68,7 +68,7 @@ def test_potential_driven_by_selections():
 
 
 def test_edge_field_conditions_and_errors():
-    model = cartesian_model(3, 7, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}}})
+    model = cartesian_model(3, 8, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}}})
     sel.select_all(model, "elem")
     sel.select_ext(model, "edge")
     sel.select_pos(model, 2, (-1e-9, 1e-9), location="edge", mode="r")   # the 12 edges of the face z = 0
@@ -88,12 +88,12 @@ def test_element_and_dof_loads(monkeypatch):
     counts once per coupled set, whatever the number of its selected elements."""
     from pytec3d.fem import library
     types = dict(library.element_types())
-    types["Elem12"] = library.parse({"Elem12": {
+    types["Elem99"] = library.parse({"Elem99": {
         "geometry": "planar", "time_order": 0, "dof_fields": {"VOLT": {"fec": "global"}},
         "dof_loads": {"CURR": {"field": "VOLT"}},
-        "dof_kernels": {"K": [{"trial": "VOLT", "coeff": "4.0", "test": "VOLT"}]}}})["Elem12"]
+        "dof_kernels": {"K": [{"trial": "VOLT", "coeff": "4.0", "test": "VOLT"}]}}})["Elem99"]
     monkeypatch.setattr(library, "element_types", lambda: types)
-    model = cartesian_model(2, 12, n=4)
+    model = cartesian_model(2, 99, n=4)
     for r in model.regions:
         model.couple("VOLT", elements=model.attributes == r.attribute)
     sel.select_pos(model, 0, (0.0, 0.5), location="elem")

@@ -26,7 +26,7 @@ from . import library
 from ._mfem import mfem
 from .blocks import Block, BlockLayout
 from .coefficients import Coefficients
-from .forms import operand_map
+from .forms import operand_terms
 from .model import Region
 
 
@@ -65,10 +65,12 @@ class Outputs:
         """An operand (field, operator, time derivative order) at every quadrature point, (points, 3 ** rank); the
         field is zero where it does not exist. @p vectors: the solution and its rates (u, v, a)."""
         out = None
+        coords = self.quadrature.coordinates
         for b in self.layout.field_blocks(op.field):
-            q, L = operand_map(b, op.operator, self.dim)
-            values = self.quantity(b, q, vectors[op.dt]) @ L.T
-            out = values if out is None else out + values
+            for q, L in operand_terms(b, op.operator, self.dim, coords):
+                quantity = self.quantity(b, q, vectors[op.dt])
+                values = quantity @ L.T if L.ndim == 2 else np.einsum("nk,nik->ni", quantity, L)
+                out = values if out is None else out + values
         if out is None:
             raise ValueError(f"no block of the field {op.field}")
         return out

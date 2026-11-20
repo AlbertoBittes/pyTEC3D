@@ -7,6 +7,7 @@ from fem_models import cartesian_model, form_value, project, true_dot
 
 from pytec3d.fem._mfem import MPI, mfem
 from pytec3d.fem.forms import Forms
+from pytec3d.fem.outputs import Outputs
 
 pytest.importorskip("numba")
 
@@ -20,7 +21,7 @@ def _rotation_field(p):
     return np.array([-p[1], p[0], 0.0]) / 2.0   # curl = (0, 0, 1), div = 0
 
 
-@pytest.mark.parametrize("element_type", [6, 7])   # A: H1 components, ND
+@pytest.mark.parametrize("element_type", [6, 8])   # A: H1 components, ND
 def test_3d_magnetodynamics(element_type):
     data = {"materials": {"1": {"mur": MUR.tolist()},
                           "2": {"mur": MUR.tolist(), "rho": (np.eye(3) / SIGMA).tolist(), "M": [0.0, 0.0, M_Z]}}}
@@ -78,7 +79,7 @@ def test_2d_planar_t_phi():
     assert np.isclose(form_value(K, xp, xp), lz * MU0 * MUR[0, 0], rtol=1e-10)
 
 
-@pytest.mark.parametrize("element_type", [6, 7])
+@pytest.mark.parametrize("element_type", [6, 8])
 def test_element_coordinate_systems_reach_the_integrators(element_type):
     """mur rotated about x by an angle varying inside the regions: element values on the quadrature points."""
     def rx(t):
@@ -170,3 +171,46 @@ def test_tangent_aliases_and_targeted_updates(monkeypatch):
     # (a rank count where no rank has varying systems inside a region: region values only, nothing to update)
     assert point_values == {"lz * nu_br"} or forms.coefficients.value(
         model.regions[0].element_type, "lz * sigma", model.regions).level == "region"
+
+
+def _shift_x(p):
+    return p + np.array([1.0, 0.0, 0.0])[: p.shape[1]]
+
+
+def _cylindrical_field(alpha, beta, gamma):
+    """A = alpha e_r + beta e_phi + gamma x e_z: curl A = (0, -gamma, beta / r), div A = alpha / r."""
+    def field(p):
+        r = np.hypot(p[0], p[1])
+        return (alpha * np.array([p[0], p[1], 0.0]) + beta * np.array([-p[1], p[0], 0.0])) / r + [0, 0, gamma * p[0]]
+    return field
+
+
+def test_3d_cyclic_cylindrical_components():
+    """Elem7 (A in cylindrical components) on the unit cube shifted to x in [1, 2]: A_r, A_phi constant and A_z = x
+    are exact in the spaces; the position-dependent unit vectors bring the 1 / r terms of curl and div."""
+    alpha, beta, gamma = 0.7, 1.3, 0.4
+    mats = {"mur": MUR.tolist(), "M": [0.0, 0.0, M_Z]}
+    model = cartesian_model(3, 7, orders=(2, 2), domains=("HARD_MAGNETIC",) * 2,
+                            data={"materials": {"1": mats, "2": mats}}, vertices=_shift_x)
+    forms = Forms(model)
+    assert [b.name for b in forms.layout.blocks] == ["A_r", "A_phi", "A_z"]
+    xa = project(forms, {"A": _cylindrical_field(alpha, beta, gamma)})
+    t, w = np.polynomial.legendre.leggauss(40)
+    x, y = np.meshgrid(1.5 + t / 2, 0.5 + t / 2, indexing="ij")
+    ww = np.outer(w, w) / 4
+    inv_r2 = float((ww / (x ** 2 + y ** 2)).sum())
+    inv_r = float((ww / np.hypot(x, y)).sum())
+    nu = 1.0 / (MU0 * np.diag(MUR))
+    nu_gauge = np.cbrt(np.prod(nu))
+    energy = nu[1] * gamma ** 2 + nu[2] * beta ** 2 * inv_r2 + nu_gauge * alpha ** 2 * inv_r2
+    # MFEM's quadrature of the 1 / r^2 terms: 3e-6 (5e-8 at half the size)
+    assert np.isclose(form_value(forms.matrix("K"), xa, xa), energy, rtol=1e-5)
+    # F: int nu b_r . curl A = M_z beta int 1 / r (the linear form of a position-dependent operand)
+    assert np.isclose(true_dot(forms.vector("F"), xa), M_Z * beta * inv_r, rtol=1e-5)
+    # B at the quadrature points, exact
+    outputs = Outputs(model.layout, forms.coefficients)
+    zero = model.layout.vector()
+    B = outputs.field(model.regions[0].element_type, "B", tuple(model.regions), (xa, zero, zero))
+    p = outputs.quadrature.coordinates
+    expected = np.stack([0.0 * p[:, 0], -gamma + 0.0 * p[:, 0], beta / np.hypot(p[:, 0], p[:, 1])], axis=1)
+    assert np.allclose(B, expected, rtol=1e-10, atol=1e-12)

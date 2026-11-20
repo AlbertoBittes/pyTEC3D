@@ -41,10 +41,10 @@ def _fix(model, blocks, exact, attributes):
 
 
 def _test_type(monkeypatch, definition):
-    """Registers a test-only element type as Elem12 (the library's types patched for the test)."""
+    """Registers a test-only element type as Elem99 (the library's types patched for the test)."""
     from pytec3d.fem import library
     types = dict(library.element_types())
-    types["Elem12"] = library.parse({"Elem12": definition})["Elem12"]
+    types["Elem99"] = library.parse({"Elem99": definition})["Elem99"]
     monkeypatch.setattr(library, "element_types", lambda: types)
 
 
@@ -101,7 +101,7 @@ def test_h1_vector_potential():
 def test_edge_vector_potential():
     """Edge A (ND, no gauge: singular curl-curl, AMS): A = (0, 0, x (1 - x)), curl nu curl A = (0, 0, 2 nu_yy). The
     discrete A is defined up to a gradient: its curl is checked (energy of the error)."""
-    model = _model(3, 7, [0.0, 0.0, 2 * NU[1]], order=2, n=2)
+    model = _model(3, 8, [0.0, 0.0, 2 * NU[1]], order=2, n=2)
     model.constraint("A").fix_boundary([1, 2, 3, 4, 5, 6], _parabola)
     system = LinearSystem(model)
     x = system.solve()
@@ -178,7 +178,7 @@ def test_second_order_transient(monkeypatch):
     def exact(t):
         return lambda p: p[0] ** 2 + acc * t ** 2 / 2
 
-    model = cartesian_model(2, 12, orders=(2, 2), n=3)
+    model = cartesian_model(2, 99, orders=(2, 2), n=3)
     system = LinearSystem(model)
     assert system.time_order == 2
     system.x.GetDataArray()[:] = project(system.forms, {"PHI": exact(0.0)}).GetDataArray()
@@ -202,7 +202,7 @@ def test_raviart_thomas_div_div(monkeypatch, dim):
         "dof_kernels": {"K": [{"trial": "div(B)", "coeff": "alpha", "test": "div(B)"},
                               {"trial": "B", "coeff": "beta", "test": "B"}],
                         "F": [{"coeff": "beta * np.array([x, y, z])", "test": "B"}]}})
-    model = cartesian_model(dim, 12, n=2)
+    model = cartesian_model(dim, 99, n=2)
     model.constraint("B").fix_boundary(list(range(1, 2 * dim + 1)), lambda p: p)
     _check(LinearSystem(model), {"B": lambda p: np.array([p[0], p[1], p[2] if dim == 3 else 0.0])})
 
@@ -214,7 +214,7 @@ def test_discontinuous_field(monkeypatch):
         "dof_fields": {"PHI": {"fec": "L2"}},
         "dof_kernels": {"K": [{"trial": "PHI", "coeff": "m", "test": "PHI"}],
                         "F": [{"coeff": "m * x", "test": "PHI"}]}})
-    model = cartesian_model(2, 12, orders=(2, 2), n=2)
+    model = cartesian_model(2, 99, orders=(2, 2), n=2)
     _check(LinearSystem(model), {"PHI": lambda p: p[0]})
 
 
@@ -225,3 +225,30 @@ def test_static_steps_do_not_assemble_the_transient_forms():
     system = LinearSystem(model)
     system.solve()
     assert system.forms.has("C") and "C" not in system.forms._assembled
+
+
+def test_cyclic_sector():
+    """Elem7 on an annular sector (1 < r < 2, 30 degrees) periodic under the rotation about z: the cylindrical
+    components are identified across the cuts. A = g(r) e_phi, g = r / 3 + 2 / (3 r) (curl nu curl A = 0, div A = 0)
+    with A = (0, 1, 0) on r = 1, 2."""
+    theta = np.pi / 6
+
+    def sector(p):
+        r, phi = 1.0 + p[:, 0], theta * p[:, 1]
+        return np.stack([r * np.cos(phi), r * np.sin(phi), p[:, 2]], axis=1)
+
+    def make(mesh):
+        return periodic.make_periodic(mesh, periodic.vertex_map(mesh, [2], [4], periodic.rotation([0, 0, 1], theta)))
+
+    def exact(p):
+        r = np.hypot(p[0], p[1])
+        return (r / 3 + 2 / (3 * r)) * np.array([-p[1], p[0], 0.0]) / r
+
+    model = _model(3, 7, [0.0, 0.0, 0.0], order=2, n=3, mur=np.eye(3), vertices=sector, periodic=make)
+    for name, value in (("A_r", 0.0), ("A_z", 0.0), ("A_phi", lambda p: np.hypot(p[0], p[1]) / 3
+                                                       + 2 / (3 * np.hypot(p[0], p[1])))):
+        model.constraint(name).fix_boundary([3, 5], value)
+    system = LinearSystem(model)
+    x = system.solve()
+    xe = project(system.forms, {"A": exact})
+    assert _max(x.GetDataArray() - xe.GetDataArray()) <= 1e-3 * _max(xe.GetDataArray())

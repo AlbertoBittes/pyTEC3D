@@ -24,7 +24,7 @@ def _setup(dim, element_type, data, **kw):
     return model, forms, Outputs(model.layout, forms.coefficients)
 
 
-@pytest.mark.parametrize("element_type", [6, 7])   # nodal, edge A
+@pytest.mark.parametrize("element_type", [6, 8])   # nodal, edge A
 def test_flux_density_field_strength_and_electric_field(element_type):
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": 1e-7}}}
     model, forms, outputs = _setup(3, element_type, data)

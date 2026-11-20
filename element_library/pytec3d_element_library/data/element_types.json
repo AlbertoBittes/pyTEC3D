@@ -165,7 +165,7 @@
         },
         "Elem4": {
             "description": "2D planar T-PHI: in-plane edge (ND) T in conductors, nodal (H1) PHI",
-            "inherits": "Elem10",
+            "inherits": "Elem12",
             "geometry": "planar",
             "dof_kernels": {
                 "K": [{"trial": "curl(T)", "coeff": "lz * rho", "test": "curl(T)", "domain": ["SOLID_CONDUCTOR"]},
@@ -183,7 +183,7 @@
         },
         "Elem5": {
             "description": "2D axisymmetric T-PHI (x = r, y axial; lz: the fraction of the revolution): in-plane edge (ND) T in conductors (toroidal current), nodal (H1) PHI",
-            "inherits": "Elem10",
+            "inherits": "Elem12",
             "geometry": "axisymmetric",
             "dof_kernels": {
                 "K": [{"trial": "curl(T)", "coeff": "lz * 2 * pi * r * rho", "test": "curl(T)", "domain": ["SOLID_CONDUCTOR"]},
@@ -282,6 +282,11 @@
             }
         },
         "Elem7": {
+            "description": "Elem6 in cylindrical components (cyclic: A_r, A_phi, A_z about the z axis, for rotational periodicity)",
+            "inherits": "Elem6",
+            "geometry": "cyclic"
+        },
+        "Elem8": {
             "description": "3D magnetodynamics A-V, edge (ND) A, V in solid conductors, stranded coils (VOLT, EMF)",
             "inherits": "Elem6",
             "dof_loads": {
@@ -307,7 +312,7 @@
                         {"trial": "EMF", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}]
             }
         },
-        "Elem8": {
+        "Elem9": {
             "description": "Elem6 with time-integrated V, VOLT, EMF (all the coupling kernels in C)",
             "inherits": "Elem6",
             "dof_kernels": {
@@ -341,9 +346,14 @@
                 "Jt": {"value": "0", "STRANDED_CONDUCTOR": "Js", "SOLID_CONDUCTOR": "-sigma @ (dt(A) + grad(dt(V)))", "STRANDED_COIL": "coil_j * (dt(VOLT) - dt(EMF))"}
             }
         },
-        "Elem9": {
-            "description": "Elem7 (edge A) with time-integrated V, VOLT, EMF (all the coupling kernels in C)",
-            "inherits": "Elem8",
+        "Elem10": {
+            "description": "Elem9 in cylindrical components (cyclic: A_r, A_phi, A_z about the z axis, for rotational periodicity)",
+            "inherits": "Elem9",
+            "geometry": "cyclic"
+        },
+        "Elem11": {
+            "description": "Elem8 (edge A) with time-integrated V, VOLT, EMF (all the coupling kernels in C)",
+            "inherits": "Elem9",
             "dof_loads": {
                 "CSG": {"field": "A"}
             },
@@ -355,7 +365,7 @@
                 "K_t": [{"trial": "curl(A)", "coeff": "nu_t", "test": "curl(A)"}]
             }
         },
-        "Elem10": {
+        "Elem12": {
             "description": "3D T-PHI: edge (ND) current vector potential T in conductors, nodal (H1) magnetic scalar potential PHI",
             "geometry": "3D",
             "time_order": 1,
@@ -399,7 +409,7 @@
                 "Jt": {"value": "0", "SOLID_CONDUCTOR": "curl(T)"}
             }
         },
-        "Elem11": {
+        "Elem13": {
             "description": "3D magnetostatics: nodal (H1) reduced scalar potential PHI, edge (ND) source field Hs of the stranded conductors",
             "geometry": "3D",
             "time_order": 0,

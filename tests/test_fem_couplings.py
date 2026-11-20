@@ -64,12 +64,12 @@ def test_global_field_instances(monkeypatch):
     instance, VOLT = 3 mean(x) = 0.75, 2.25. Uncoupled global DOFs are refused."""
     from pytec3d.fem import library
     types = dict(library.element_types())
-    types["Elem12"] = library.parse({"Elem12": {
+    types["Elem99"] = library.parse({"Elem99": {
         "geometry": "planar", "time_order": 0, "dof_fields": {"VOLT": {"fec": "global"}},
         "dof_kernels": {"K": [{"trial": "VOLT", "coeff": "2.0", "test": "VOLT"}],
-                        "F": [{"coeff": "6.0 * x", "test": "VOLT"}]}}})["Elem12"]
+                        "F": [{"coeff": "6.0 * x", "test": "VOLT"}]}}})["Elem99"]
     monkeypatch.setattr(library, "element_types", lambda: types)
-    model = cartesian_model(2, 12, n=4)
+    model = cartesian_model(2, 99, n=4)
     with pytest.raises(CouplingError, match="global field VOLT"):
         LinearSystem(model)
     for r in model.regions:
@@ -85,7 +85,7 @@ def test_global_field_instances(monkeypatch):
 
 
 def test_refused_couplings():
-    model = cartesian_model(3, 7, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}}})
+    model = cartesian_model(3, 8, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}}})
     with pytest.raises(CouplingError, match="ND DOFs"):
         model.couple("A", elements=np.ones(model.mesh.GetNE(), dtype=bool))
     model = _potential()

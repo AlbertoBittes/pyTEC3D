@@ -112,6 +112,64 @@ def operand_map(block: Block, operator: str, dim: int) -> tuple[str, np.ndarray]
     raise LoweringError(f"{operator}({block.field.name}) on {fec}")
 
 
+#: the cylindrical components (cyclic types: library.CYLINDRICAL) whose unit vector depends on the position
+_CYLINDRICAL = ("r", "phi")
+
+
+def _cylindrical_frame(coordinates: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(e_r, e_phi, 1 / r) at the points (the z axis: r > 0 expected)."""
+    x, y = coordinates[:, 0], coordinates[:, 1]
+    r = np.hypot(x, y)
+    if (r <= 0.0).any():
+        raise LoweringError("a cylindrical component at a point of the z axis (r = 0): mesh the axis out, or fix the "
+                            "radial and azimuthal components there")
+    c, s = x / r, y / r
+    zero = np.zeros_like(r)
+    return np.stack([c, s, zero], axis=1), np.stack([-s, c, zero], axis=1), 1.0 / r
+
+
+def operand_terms(block: Block, operator: str, dim: int,
+                  coordinates: np.ndarray | None = None) -> list[tuple[str, np.ndarray]]:
+    """The operand on the block as a sum of (shape quantity, L) terms: L constant (3 ** rank x size, operand_map), or
+    per point (points x 3 ** rank x size) for the cylindrical components r, phi of a cyclic type, whose unit vector
+    e_c(x) depends on the position (@p coordinates: the quadrature points): the operand of phi e_c is L_g(x) grad(phi)
+    + L_s(x) phi, with grad e_r = e_phi e_phi^T / r, grad e_phi = -e_r e_phi^T / r, curl e_phi = e_z / r,
+    div e_r = 1 / r."""
+    if block.component not in _CYLINDRICAL:
+        return [operand_map(block, operator, dim)]
+    if coordinates is None:
+        raise LoweringError(f"{block.name}: a cylindrical component needs the quadrature points")
+    e_r, e_phi, inv_r = _cylindrical_frame(coordinates)
+    e = e_r if block.component == "r" else e_phi
+    n = len(e)
+    P = np.eye(3)[:, :dim]
+    if operator == "value":
+        return [("s", e[:, :, None])]
+    if operator == "grad":
+        g = np.einsum("ni,jk->nijk", e, P).reshape(n, 9, dim)
+        if block.component == "r":
+            de = np.einsum("ni,nj->nij", e_phi, e_phi) * inv_r[:, None, None]
+        else:
+            de = -np.einsum("ni,nj->nij", e_r, e_phi) * inv_r[:, None, None]
+        return [("g", g), ("s", de.reshape(n, 9, 1))]
+    if operator == "curl":
+        cross = np.zeros((n, 3, 3))   # [e]x per point
+        cross[:, 0, 1], cross[:, 0, 2], cross[:, 1, 2] = -e[:, 2], e[:, 1], -e[:, 0]
+        cross[:, 1, 0], cross[:, 2, 0], cross[:, 2, 1] = e[:, 2], -e[:, 1], e[:, 0]
+        terms = [("g", -cross @ P)]
+        if block.component == "phi":
+            ez = np.zeros((n, 3, 1))
+            ez[:, 2, 0] = inv_r
+            terms.append(("s", ez))
+        return terms
+    if operator == "div":
+        terms = [("g", e[:, None, :] @ P)]
+        if block.component == "r":
+            terms.append(("s", inv_r[:, None, None]))
+        return terms
+    raise LoweringError(f"{operator}({block.field.name}) on a cylindrical component")
+
+
 # ---- integrators -------------------------------------------------------------------------------------------------
 
 #: (test, trial) quantities -> (coefficient shape: "scalar" | "test" | "trial" | "matrix" | "matrix_t",
@@ -138,12 +196,17 @@ _LINEAR = {"s": ("scalar", "DomainLFIntegrator"), "g": ("vector", "DomainLFGradI
 
 def _bilinear_transform(Lt: np.ndarray, Lu: np.ndarray, coeff_rank: int, shape: str,
                         scalar_curl: bool) -> Callable[[np.ndarray], np.ndarray]:
-    nt, nu = Lt.shape[0], Lu.shape[0]
+    """D = L_test^T C L_trial on a batch of values; L constant, or per point (then the batch is every quadrature point:
+    the transform is ``pointwise``)."""
+    nt, nu = Lt.shape[-2], Lu.shape[-2]
+    Lt3 = Lt if Lt.ndim == 3 else Lt[None]
+    Lu3 = Lu if Lu.ndim == 3 else Lu[None]
 
     def transform(C: np.ndarray) -> np.ndarray:
         n = C.shape[0]
         Cm = C.reshape(n, nt, nu) if coeff_rank else C[:, None, None] * np.eye(nt)[None]
-        D = np.einsum("ai,nab,bj->nij", Lt, Cm, Lu)
+        D = np.einsum("nai,nab,nbj->nij", np.broadcast_to(Lt3, (n,) + Lt3.shape[1:]), Cm,
+                      np.broadcast_to(Lu3, (n,) + Lu3.shape[1:]))
         if shape == "scalar" or scalar_curl:
             return D[:, 0, 0]
         if shape == "trial":
@@ -154,16 +217,20 @@ def _bilinear_transform(Lt: np.ndarray, Lu: np.ndarray, coeff_rank: int, shape: 
             return np.ascontiguousarray(np.swapaxes(D, 1, 2))
         return D
 
+    transform.pointwise = Lt.ndim == 3 or Lu.ndim == 3
     return transform
 
 
 def _linear_transform(Lt: np.ndarray, shape: str) -> Callable[[np.ndarray], np.ndarray]:
-    nt = Lt.shape[0]
+    nt = Lt.shape[-2]
+    Lt3 = Lt if Lt.ndim == 3 else Lt[None]
 
     def transform(C: np.ndarray) -> np.ndarray:
-        d = np.einsum("ai,na->ni", Lt, C.reshape(C.shape[0], nt))
+        n = C.shape[0]
+        d = np.einsum("nai,na->ni", np.broadcast_to(Lt3, (n,) + Lt3.shape[1:]), C.reshape(n, nt))
         return d[:, 0] if shape == "scalar" else d
 
+    transform.pointwise = Lt.ndim == 3
     return transform
 
 
@@ -237,29 +304,31 @@ class Forms:
             if all(v is not value for v in self.values.setdefault(form, [])):
                 self.values[form].append(value)
             attrs = {r.attribute for r in regions}
+            coords = self.coefficients.quadrature.coordinates
             for bt in self.layout.field_blocks(kernel.test.field):
-                qt, Lt = operand_map(bt, kernel.test.operator, self.dim)
-                if kernel.trial is None:
-                    shape, name = _LINEAR[qt]
-                    key = (form, bt.index, None, qt, None)
-                    group = groups.setdefault(key, _Group(name))
-                    group.parts.append((value, _linear_transform(Lt, shape)))
-                    group.regions |= attrs
-                    continue
-                for bu in self.layout.field_blocks(kernel.trial.field):
-                    qu, Lu = operand_map(bu, kernel.trial.operator, self.dim)
-                    if (qt, qu) not in _BILINEAR:
-                        raise LoweringError(f"{etype.name} {form}: {kernel.test.operator}({kernel.test.field}) . "
-                                            f"{kernel.trial.operator}({kernel.trial.field}): no integrator for the "
-                                            f"quantities {qt} / {qu}")
-                    shape, same, mixed = _BILINEAR[(qt, qu)]
-                    one_space = bt.fes is bu.fes
-                    name = same if one_space or mixed is None else mixed
-                    key = (form, bt.index, bu.index, qt, qu)
-                    group = groups.setdefault(key, _Group(name))
-                    scalar_curl = (qt, qu) == ("c", "c") and self.dim == 2
-                    group.parts.append((value, _bilinear_transform(Lt, Lu, kernel.coeff_rank, shape, scalar_curl)))
-                    group.regions |= attrs
+                for qt, Lt in operand_terms(bt, kernel.test.operator, self.dim, coords):
+                    if kernel.trial is None:
+                        shape, name = _LINEAR[qt]
+                        key = (form, bt.index, None, qt, None)
+                        group = groups.setdefault(key, _Group(name))
+                        group.parts.append((value, _linear_transform(Lt, shape)))
+                        group.regions |= attrs
+                        continue
+                    for bu in self.layout.field_blocks(kernel.trial.field):
+                        for qu, Lu in operand_terms(bu, kernel.trial.operator, self.dim, coords):
+                            if (qt, qu) not in _BILINEAR:
+                                raise LoweringError(f"{etype.name} {form}: {kernel.test.operator}({kernel.test.field}) "
+                                                    f". {kernel.trial.operator}({kernel.trial.field}): no integrator "
+                                                    f"for the quantities {qt} / {qu}")
+                            shape, same, mixed = _BILINEAR[(qt, qu)]
+                            one_space = bt.fes is bu.fes
+                            name = same if one_space or mixed is None else mixed
+                            key = (form, bt.index, bu.index, qt, qu)
+                            group = groups.setdefault(key, _Group(name))
+                            scalar_curl = (qt, qu) == ("c", "c") and self.dim == 2
+                            group.parts.append((value, _bilinear_transform(Lt, Lu, kernel.coeff_rank, shape,
+                                                                           scalar_curl)))
+                            group.regions |= attrs
         return groups
 
     def _add(self, key: tuple, group: _Group) -> None:

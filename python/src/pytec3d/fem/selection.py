@@ -47,6 +47,8 @@ import numpy as np
 
 from . import entities
 from ._mfem import mfem
+from .forms import operand_terms
+from .library import CYLINDRICAL
 from .model import ID_NAMES, Model, ModelError
 
 MODES = ("s", "a", "r", "u")
@@ -353,7 +355,10 @@ def _dof_load_field(model: Model, name: str) -> str | None:
 
 
 def _component_index(label: str) -> int:
-    """The flattened index of a component label in a 3D value ("" a scalar: 0, "z": 2, "xy": 1)."""
+    """The flattened index of a component label in a 3D value ("" a scalar: 0, "z": 2, "xy": 1; the cylindrical
+    components of a cyclic type: "r" 0, "phi" 1, "z" 2 of a value in cylindrical components)."""
+    if label in CYLINDRICAL:
+        return CYLINDRICAL.index(label)
     k = 0
     for axis in label:
         k = 3 * k + "xyz".index(axis)
@@ -593,8 +598,13 @@ def _system_values(system: Any, name: str, location: str) -> np.ndarray:
             points = outputs.operand(Operand(name), vectors)
         else:
             b = layout.block(name)
-            k = _component_index(b.component) if b.component else 0
-            points = outputs.operand(Operand(b.field.name), vectors)[:, k:k + 1]
+            points = outputs.operand(Operand(b.field.name), vectors)
+            if b.component in ("r", "phi"):   # the Cartesian value on the position-dependent unit vector
+                e = operand_terms(b, "value", outputs.dim, outputs.quadrature.coordinates)[0][1][:, :, 0]
+                points = np.einsum("ni,ni->n", points, e)[:, None]
+            else:
+                k = _component_index(b.component) if b.component else 0
+                points = points[:, k:k + 1]
     else:
         points = outputs.model_field(model, name, vectors)
         if points is None:

@@ -20,7 +20,8 @@ def test_shipped_library():
     a2d = types["Elem0"].dof_fields["A"]
     assert (a2d.fec, a2d.components) == ("H1", ("z",))
     assert types["Elem0"].dof_fields["V"].fec == "global"
-    assert types["Elem7"].dof_fields["A"].fec == "ND"
+    assert types["Elem8"].dof_fields["A"].fec == "ND"
+    assert types["Elem7"].geometry == "cyclic" and types["Elem7"].dof_fields["A"].components == ("r", "phi", "z")
     assert types["Elem1"].geometry == "axisymmetric" and types["Elem1"].dof_fields["A"].components == ("z",)
     # Elem2 has no C_t: its tangent is its secant damping
     assert types["Elem2"].form_kernels("C_t") == types["Elem2"].form_kernels("C")
@@ -33,6 +34,10 @@ def test_components(monkeypatch):
     assert s.dof_fields["S"].components == ("xx", "xy", "yx", "yy")
     with pytest.raises(L.LibraryError, match="components"):
         _type(dof_fields={"A": {"fec": "H1", "components": ["xy"]}})
+    assert _type(geometry="cyclic", dof_fields={"A": {"fec": "H1", "components": ["phi"]}}).dof_fields["A"].components \
+        == ("phi",)
+    with pytest.raises(L.LibraryError, match="cylindrical"):
+        _type(geometry="cyclic", dof_fields={"A": {"fec": "H1", "components": ["x"]}})
     with pytest.raises(L.LibraryError, match="components are for H1"):
         _type(dof_fields={"A": {"fec": "ND", "components": ["z"]}})
 
