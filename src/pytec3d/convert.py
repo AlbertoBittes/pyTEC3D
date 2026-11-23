@@ -36,12 +36,14 @@ except ImportError:
 # ---- ANSYS .cdb -> VTU -------------------------------------------------------------------------------------------
 
 #: VTK cell type -> (its linear cell type, the number of corners): quadratic and Lagrange cells by their corners
+#: (linear; quadratic 21-29, 32; VTK Lagrange 68-74 of any order)
 LINEAR = {3: (3, 2), 5: (5, 3), 9: (9, 4), 10: (10, 4), 12: (12, 8), 13: (13, 6), 14: (14, 5),
           21: (3, 2), 22: (5, 3), 23: (9, 4), 28: (9, 4), 24: (10, 4), 25: (12, 8), 29: (12, 8), 26: (13, 6),
-          32: (13, 6), 27: (14, 5)}
+          32: (13, 6), 27: (14, 5),
+          68: (3, 2), 69: (5, 3), 70: (9, 4), 71: (10, 4), 72: (12, 8), 73: (13, 6), 74: (14, 5)}
 
 
-def _linear(grid: Any) -> tuple[Any, np.ndarray]:
+def linear_grid(grid: Any) -> tuple[Any, np.ndarray]:
     """The linear grid of the corner nodes of the cells (the corners come first in VTK's node order) and, per point of
     it, its point in @p grid."""
     import pyvista as pv
@@ -79,7 +81,7 @@ def cdb_to_vtu(cdb: str | Path, vtu: str | Path | None = None) -> Path:
         raise ValueError(f"{cdb} holds no grid")
     if "ansys_material_type" not in source.cell_data:
         raise ValueError(f"{cdb}: no material ids (ansys_material_type)")
-    grid, used = _linear(source)   # the mesh only, linear
+    grid, used = linear_grid(source)   # the mesh only, linear
     grid.cell_data["material"] = np.asarray(source.cell_data["ansys_material_type"], dtype=np.int32)
     elems = np.asarray(source.cell_data["ansys_elem_num"])
     nodes = np.asarray(source.point_data["ansys_node_num"])[used]

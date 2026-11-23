@@ -40,6 +40,6 @@ def test_linear_corner_grid():
     conn = [np.r_[c, len(pts) + 12 * i + np.arange(12)] for i, c in enumerate(cells)]
     hex20 = pv.UnstructuredGrid(np.concatenate([[20, *c] for c in conn]), np.full(len(cells), 25, np.uint8),
                                 np.vstack([pts, mids]))
-    out, used = convert._linear(hex20)
+    out, used = convert.linear_grid(hex20)
     assert out.celltypes.tolist() == [12] * len(cells) and out.n_points == len(pts)
     assert np.allclose(out.points, pts) and np.array_equal(used, np.arange(len(pts)))
