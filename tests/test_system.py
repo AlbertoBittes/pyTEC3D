@@ -259,3 +259,34 @@ def test_cyclic_sector():
     x = system.solve()
     xe = project(system.forms, {"A": exact})
     assert _max(x.GetDataArray() - xe.GetDataArray()) <= 1e-3 * _max(xe.GetDataArray())
+
+
+def test_step_matrix_reuse():
+    """The linear system's step matrix and preconditioner are set up again only when the weights (dt), the essential
+    DOFs or the couplings change; reused, the steps solve as a fresh system would."""
+    sigma, k = 1e7, 1e-3
+
+    def exact_z(t):
+        return lambda p: k * (p[0] ** 2 + 2 * NU[1] * t / sigma)
+
+    data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
+
+    def run(steps, reset_every_step=False):
+        model = cartesian_model(2, 0, order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3)
+        system = LinearSystem.of(model)
+        counts = []
+        for dt, sides in steps:
+            if reset_every_step:
+                system._step = None
+            bc = model.constraint("A_z")
+            bc.free(np.arange(bc.values.size))
+            bc.fix_boundary(sides, exact_z(system.t + dt))
+            system.solve(dt)
+            counts.append(system.setups)
+        return system, counts
+
+    steps = [(1e-3, [1, 2, 3, 4]), (1e-3, [1, 2, 3, 4]), (2e-3, [1, 2, 3, 4]), (2e-3, [2, 4]), (2e-3, [2, 4])]
+    reused, counts = run(steps)
+    assert counts == [1, 1, 2, 3, 3]          # same dt: reused; another dt, another essential set: set up again
+    fresh, _ = run(steps, reset_every_step=True)
+    assert _max(reused.x.GetDataArray() - fresh.x.GetDataArray()) <= 1e-9 * _max(fresh.x.GetDataArray())

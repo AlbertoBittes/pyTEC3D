@@ -66,8 +66,9 @@ def _comm(model: Any) -> Any:
 
 def prolongation(model: Any) -> tuple[Any, int, np.ndarray] | None:
     """(P, local reduced size, the kept local DOFs - not coupled slaves - as a mask) of the model's couplings, None
-    without couplings. The reduced DOFs keep the order of the block vector's (the fields stay contiguous).
-    Collective."""
+    without couplings. The reduced DOFs keep the order of the block vector's (the fields stay contiguous). The
+    inactive DOFs of the global fields (their L2 space outside their regions: zero) are dropped - their rows of P are
+    empty -, so a coupled global field has one reduced DOF per instance. Collective."""
     layout = model.layout
     comm = _comm(model)
     _check_global_fields(model)
@@ -88,7 +89,12 @@ def prolongation(model: Any) -> tuple[Any, int, np.ndarray] | None:
         m = comm.allreduce(int(gids.min()) if len(gids) else n_global, op=MPI.MIN)
         master[c.tdofs[gids != m]] = m
         is_master[c.tdofs[gids == m]] = True
-    kept = master < 0
+    dropped = np.zeros(n, dtype=bool)
+    for name, field in layout.fields.items():
+        if field.fec == "global":
+            for b in layout.field_blocks(name):
+                dropped[b.offset + b.inactive_tdofs.astype(np.int64)] = True
+    kept = (master < 0) & ~dropped
     n_red = int(kept.sum())
     red_first = comm.scan(n_red) - n_red
     cols = np.full(n, -1, dtype=np.int64)
@@ -98,9 +104,10 @@ def prolongation(model: Any) -> tuple[Any, int, np.ndarray] | None:
     keys = np.concatenate(comm.allgather(first + own))
     values = np.concatenate(comm.allgather(cols[own]))
     order = np.argsort(keys)
-    slaves = ~kept
+    slaves = master >= 0
     cols[slaves] = values[order][np.searchsorted(keys[order], master[slaves])]
-    P = hypre_csr(comm, np.arange(n + 1), cols, np.ones(n), n_red)    # one entry per row: its column, 1
+    rows = ~dropped   # one entry per row (its column, 1); none for a dropped DOF
+    P = hypre_csr(comm, np.concatenate([[0], np.cumsum(rows)]), cols[rows], np.ones(int(rows.sum())), n_red)
     return P, n_red, kept
 
 

@@ -7,7 +7,9 @@ preconditioned: the tolerance on the true residual) with a block diagonal precon
   essential DOFs already eliminated: their identity rows stay) with S_f the injection of the field's DOFs (a hypre
   matrix, hypre's RAP);
 * its preconditioner is that of a single field: AMS (ND; singular when the field has no mass-type term on its
-  diagonal), ADS (RT in 3D; AMS in 2D), BoomerAMG (H1 - its components as a system -, L2), and an exact dense solve for
+  diagonal; with one - usually on the conductors only, a curl-curl block singular in the air -, AMS works on the block
+  plus a small unit mass, ``AMS_REGULARIZATION`` of the block's largest diagonal entry: an SPD preconditioner of the
+  exact block, ``ams``), ADS (RT in 3D; AMS in 2D), BoomerAMG (H1 - its components as a system -, L2), and an exact dense solve for
   a global field (one unknown per instance: a few, gathered on every rank);
 * MFEM's BlockDiagonalPreconditioner applies them on the fields' contiguous ranges of the vector.
 
@@ -45,6 +47,62 @@ def _injection(comm: Any, n: int, lo: int, hi: int) -> Any:
     rows = np.arange(n)
     inside = (rows >= lo) & (rows < hi)
     return hypre_csr(comm, np.concatenate([[0], np.cumsum(inside)]), m_first + rows[inside] - lo, np.ones(m), m)
+
+
+#: the unit mass added to the matrix AMS works on (an ND block with a mass term), relative to its largest diagonal
+AMS_REGULARIZATION = 1e-4
+
+
+def _unit_mass(system: Any, field: Any, ess: np.ndarray) -> Any:
+    """The unit mass matrix of an ND field (true DOFs) with the essential rows and columns @p ess (field-local)
+    eliminated; cached per field and essential set."""
+    cache = system.__dict__.setdefault("_ams_masses", {})
+    key = (field.name, ess.tobytes())
+    if key not in cache:
+        for k in [k for k in cache if k[0] == field.name]:   # (the field's previous essential set)
+            del cache[k]
+        form = mfem.ParBilinearForm(field.fes)
+        form.AddDomainIntegrator(mfem.VectorFEMassIntegrator())
+        form.Assemble()
+        form.Finalize()
+        M = form.ParallelAssemble()
+        M.EliminateRowsCols(int_array(ess.astype(np.int32)))
+        cache[key] = (form, M)
+    return cache[key][1]
+
+
+def _largest_diagonal(comm: Any, A: Any) -> float:
+    from ._mfem import MPI
+    d = mfem.Vector(A.Height())
+    A.GetDiag(d)
+    a = np.abs(np.asarray(d.GetDataArray()))
+    return comm.allreduce(float(a.max(initial=0.0)), op=MPI.MAX)
+
+
+def ams(system: Any, field: Any, A: Any, singular: bool) -> tuple[Any, list[Any]]:
+    """hypre's AMS for the ND block @p A of @p field (its true DOFs; essential rows: identity): on A itself when
+    @p singular (SetSingularProblem), else on A plus the regularizing unit mass (see the module documentation; not when
+    couplings reduce the field). Returns it and the objects to keep alive."""
+    keep: list[Any] = []
+    target = A
+    layout = system.layout
+    blocks = layout.field_blocks(field.name)
+    lo, hi = blocks[0].offset, blocks[-1].offset + blocks[-1].size
+    reduced = system.coupling is not None and not np.all(system.coupling[2][lo:hi])
+    if not singular and not reduced:
+        ess = system.essential()[0].astype(np.int64)
+        ess = ess[(ess >= lo) & (ess < hi)] - lo
+        M = _unit_mass(system, field, ess)
+        comm = system.comm
+        alpha = AMS_REGULARIZATION * _largest_diagonal(comm, A) / max(_largest_diagonal(comm, M), 1e-300)
+        target = mfem.Add(1.0, A, alpha, M)
+        keep += [M, target]
+    solver = mfem.HypreAMS(target, field.fes)
+    solver.SetPrintLevel(0)
+    if singular:
+        solver.SetSingularProblem()
+    keep.append(solver)
+    return solver, keep
 
 
 class _DenseSolve(mfem.Solver):
@@ -92,6 +150,7 @@ class FieldSplit(mfem.Solver):
         self.setup(self.system.current_matrix)
 
     def setup(self, A: Any) -> None:
+        self._keep_ams: list[Any] = []
         layout = self.system.layout
         offsets = int_array([r[1] for r in self.ranges] + [self.ranges[-1][2]])
         bdp = mfem.BlockDiagonalPreconditioner(offsets)
@@ -113,12 +172,16 @@ class FieldSplit(mfem.Solver):
         fec = field.fec
         if fec == "global":
             return _DenseSolve(A, self.comm)
-        if fec == "ND" or (fec == "RT" and self.system.model.mesh.Dimension() == 2):
-            ams = mfem.HypreAMS(A, field.fes)
-            ams.SetPrintLevel(0)
+        if fec == "ND":
+            solver, keep = ams(self.system, field, A, singular)
+            self._keep_ams += keep
+            return solver
+        if fec == "RT" and self.system.model.mesh.Dimension() == 2:
+            solver = mfem.HypreAMS(A, field.fes)
+            solver.SetPrintLevel(0)
             if singular:
-                ams.SetSingularProblem()
-            return ams
+                solver.SetSingularProblem()
+            return solver
         if fec == "RT":
             ads = mfem.HypreADS(A, field.fes)
             ads.SetPrintLevel(0)

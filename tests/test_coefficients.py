@@ -103,6 +103,18 @@ def test_varying_coordinate_systems_and_coordinates_are_point_values():
     assert np.isclose(_at(model, coeffs, coeffs.mfem(xm), e, 1, ()), q.coordinates[q.offsets[e] + 1, 0] * MU0)
 
 
+def test_numbers_in_a_curvilinear_frame():
+    """The scalar properties of a material in a cylindrical frame: region values (numbers do not rotate)."""
+    coil = {"mur": MUR.tolist(), "cross_section": 0.5, "turns": 10.0, "resistance": 2.0, "symmetry": 1.0,
+            "T": [0.0, 1.0, 0.0]}
+    data = {"materials": {"1": {"mur": MUR.tolist()}, "2": coil}}
+    model, coeffs, etype = _setup(frame=CYLINDER, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data)
+    regions = [r for r in model.regions if r.domain == "STRANDED_COIL"]
+    density = coeffs.value(etype, "turns / (cross_section * resistance)", regions)
+    assert density.level == "region"
+    assert all(np.isclose(v, 10.0) for v in density.region_values.values())
+
+
 def test_element_loads_follow_the_model_arrays():
     model, coeffs, etype = _setup(domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
     conductor = [r for r in model.regions if r.domain == "STRANDED_CONDUCTOR"]

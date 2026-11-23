@@ -91,6 +91,20 @@ in ``src/pytec3d/element_library/`` (no separate distribution), the model data t
 - Open: T-phi cut layers (proposal: the cut as a global unknown I with the field I grad(zeta) in the layer, zeta 0 to 1
   across it - no ND coupling).
 
+## Solver work from the 3D benchmarks (2026-11-23)
+
+- No MUMPS, no tree gauge (user): iterative hypre preconditioners only.
+- Step matrix reuse (``LinearSystem._step_matrix``): K, C, M assembled once; the combined, eliminated (and reduced)
+  matrix with its Krylov solver and preconditioner set up again only when the weights (dt, theta), the essential DOF
+  set or the couplings change (``System.setups`` counts them). Needed for the plasma algorithm and the ITER cases.
+- Global fields: their inactive DOFs are dropped by the couplings' prolongation (one reduced unknown per instance;
+  the dense solve of the field split was 3921 x 3921 on a sector).
+- Open: AMS with zero-conductivity regions. The A block's AMS works on the block plus a small unit mass
+  (``fieldsplit.AMS_REGULARIZATION`` = 1e-4 of its largest diagonal; the exact block is solved). hypre's
+  ``HYPRE_AMSSetInteriorNodes`` is not reachable through MFEM / PyMFEM (no MFEM patch, user); later perhaps an AMS
+  on hypre's C API through ctypes (interior nodes, a cylindrical Pi for rotational sectors).
+- Benchmark default rel_tol 1e-10 (the 3D edge cases stall near 1e-11 relative; pyTEC3D's default 1e-12 kept).
+
 ## Axisymmetric formulations: expansion in the parser (2026-11-23)
 
 - ``axisymmetric: true`` on a ``3D`` or ``planar`` element type (``cyclic`` / ``axisymmetric`` geometries removed):

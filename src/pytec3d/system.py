@@ -36,8 +36,10 @@
   system P^T A P y = P^T b (hypre's RAP), the essential DOFs mapped through P (a fixed member fixes its set) and
   x = P y; without couplings, P is absent and nothing changes.
 
-* ``LinearSystem``: ``solve(dt)`` solves the step's linear system (the matrices assembled once, reused by the steps;
-  the right-hand side reassembled at every step: element loads).
+* ``LinearSystem``: ``solve(dt)`` solves the step's linear system (the matrices assembled once; the right-hand side
+  reassembled at every step: element loads). The step matrix - the forms combined by the time scheme, eliminated,
+  reduced - and its preconditioner are set up again only when the weights (dt, theta), the essential DOFs or the
+  couplings change: the steps of equal dt and the static steps reuse them (only the right-hand side is eliminated).
 * ``NonlinearSystem``: ``solve(dt)`` is MFEM's NewtonSolver on the residual R(u) = K u + C v(u) + M a(u) - F (zero
   on the essential DOFs; the forms at the current state) with the tangent K_t + c_v C_t + c_a M_t (essential rows and
   columns eliminated: the Newton steps keep the essential values), its linear systems solved by the same
@@ -108,6 +110,10 @@ class System:
         self.info: SolveInfo | None = None
         #: the matrix being solved (the Jacobian of Newton's method: read by the field split's SetOperator)
         self.current_matrix: Any = None
+        #: the linear systems' step matrix (reused while it does not change: LinearSystem._step_matrix) and the number
+        #: of times it was set up
+        self._step: Any = None
+        self.setups = 0
         self._coupling: Any = False
         self._coupling_key = 0
         if model is not None:
@@ -386,23 +392,67 @@ class LinearSystem(System):
         scheme = self.scheme(dt)
         self.forms.update(("F",))           # the loads of this step; the matrices are kept
         h_v, h_a = self.history(scheme)
-        A = self.forms.combined(self.weights(scheme))
         b = self.rhs(scheme, h_v, h_a)
         ess, values = self.essential()
         self.x.GetDataArray()[ess] = values
-        if self.coupling is None:
-            eliminate(A, ess, self.x, b)
-            self.info = self.linear_solve(A, b, self.x, singular=self.singular(scheme), weights=self.weights(scheme))
+        step = self._step_matrix(scheme, ess, values)
+        red = step.reduction
+        if red is None:
+            mfem.EliminateBC(step.A, step.Ae, step.ess_list, self.x, b)
+            x = self.x
         else:
-            red = _Reduction(self, ess, values)
-            Ar, br, y = red.matrix(A), red.restrict(b), red.guess(self.x)
-            eliminate(Ar, red.ess, y, br)
-            self.info = self.linear_solve(Ar, br, y, singular=self.singular(scheme), weights=self.weights(scheme))
-            red.prolong(y, self.x)
+            red = _Reduction(self, ess, values)   # (the essential values of this step)
+            b, x = red.restrict(b), red.guess(self.x)
+            mfem.EliminateBC(step.A, step.Ae, step.ess_list, x, b)
+        self.current_matrix = step.A
+        self.last_system = (step.A, b)   # the solved (eliminated) system: its residual checks the solve
+        step.solver.Mult(b, x)
+        s = step.solver
+        self.info = SolveInfo(bool(s.GetConverged()), int(s.GetNumIterations()), float(s.GetFinalNorm()))
+        if red is not None:
+            red.prolong(x, self.x)
         if not self.info.converged:
             raise SolveError(f"the linear solve did not converge: {self.info}")
         self.advance(scheme, h_v, h_a, dt)
         return self.x
+
+    def _step_matrix(self, scheme: TimeScheme, ess: np.ndarray, values: np.ndarray) -> _StepMatrix:
+        """The step's eliminated (and reduced) matrix with its solver and preconditioner: made again only when what
+        defines it changes - the weights of the forms (dt, theta: rounded to 12 digits, the same step to the rounding
+        of the step times), the essential DOFs (not their values) or the couplings; else the previous step's, set up
+        once (``setups`` counts them). Collective."""
+        weights = self.weights(scheme)
+        coupling = self.coupling
+        key = (tuple((f, float(f"{w:.12g}")) for f, w in weights.items()), ess.tobytes(),
+               None if coupling is None else self._coupling_key)
+        if self._step is not None and self._step.key == key:
+            return self._step
+        self._step = None   # (the previous matrix and its preconditioner released first)
+        A = self.forms.combined(weights)
+        red = None
+        if coupling is not None:
+            red = _Reduction(self, ess, values)
+            A = red.matrix(A)
+            ess = red.ess
+        ess_list = int_array(ess)
+        Ae = A.EliminateRowsCols(ess_list)
+        self.current_matrix = A   # (read by the field split when the solver sets its operator)
+        solver = self.linear_solver(A, self.singular(scheme), weights)
+        self.setups += 1
+        self._step = _StepMatrix(key, A, Ae, ess_list, solver, red)
+        return self._step
+
+
+@dataclass
+class _StepMatrix:
+    """The matrix of a linear system's steps, eliminated (and reduced), its Krylov solver and preconditioner."""
+
+    key: tuple
+    A: Any
+    Ae: Any
+    ess_list: Any
+    solver: Any
+    reduction: _Reduction | None
 
 
 class NonlinearSystem(System):

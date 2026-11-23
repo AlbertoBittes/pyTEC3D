@@ -77,6 +77,9 @@ def test_coil_with_circuit_scalars():
     sel.set_load(model, "CURR", current)
     system = LinearSystem.of(model)
     assert [r[0] for r in field_ranges(system)] == ["A", "VOLT", "EMF"]
+    # one reduced unknown per coil and global field (their DOFs outside the coil dropped)
+    sizes = {name: MPI.COMM_WORLD.allreduce(hi - lo) for name, lo, hi in field_ranges(system)}
+    assert sizes["VOLT"] == 1 and sizes["EMF"] == 1
     system.solve()
     assert system.info.converged and _residual(system) <= 1e-7
     volt = system.gridfunction("VOLT").GetDataArray()[coil]

@@ -162,6 +162,8 @@ class Coefficients:
         if leaf not in params:
             raise ModelError(f"MATERIAL {region.material} ({region.domain}): the property '{leaf}' is undefined, "
                              f"{etype.name} needs it in the {region.domain} domain")
+        if p.rank == 0:   # (a number: the same in every frame)
+            return np.asarray(params[leaf], dtype=float)
         kind, rotation = self._frame(region)
         if kind == "elements":
             raise ModelError(f"MATERIAL {region.material}: '{leaf}' in a curvilinear frame taken as a region value")
