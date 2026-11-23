@@ -6,9 +6,8 @@ need it as a literal.
     python tools/set_version.py --check   exit 1 if a copy differs from VERSION (tests/test_version.py, the CI);
                                           with GITHUB_REF=refs/tags/v<X> (a tag build) also when X differs
 
-The copies: the version of the three distributions (python/, element_library/, solver/pyproject.toml: setuptools
-cannot read a file outside the folder of its pyproject), the pin of pytec3d-element-library in python/pyproject.toml,
-the context version of conda/recipe.yaml. solver/CMakeLists.txt reads solver/pyproject.toml, docs/conf.py reads VERSION.
+The copies: the version of the two distributions (python/, element_library/pyproject.toml: setuptools cannot read a
+file outside the folder of its pyproject) and the pin of pytec3d-element-library in python/pyproject.toml.
 """
 import os
 import re
@@ -22,8 +21,6 @@ COPIES = {
     "python/pyproject.toml": [(r'^(version = ")(' + NUMBER + ')(")', 1),
                               (r'^(\s*"pytec3d-element-library==)(' + NUMBER + ')(")', 1)],
     "element_library/pyproject.toml": [(r'^(version = ")(' + NUMBER + ')(")', 1)],
-    "solver/pyproject.toml": [(r'^(version = ")(' + NUMBER + ')(")', 1)],
-    "conda/recipe.yaml": [(r'^(  version: ")(' + NUMBER + ')(")', 1)],
 }
 
 

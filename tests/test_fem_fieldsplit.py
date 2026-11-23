@@ -40,7 +40,7 @@ def test_nodal_a_v(cls):
     for c in "xyz":
         model.constraint(f"A_{c}").fix_boundary([1, 2, 3, 4, 5, 6], lambda p, c=c: p[0] if c == "z" else 0.0)
     model.constraint("V").fix_boundary([5], 3.0)                     # x = 0: a face of the conductor x < 0.5
-    system = cls(model)
+    system = cls.of(model)
     assert [r[0] for r in field_ranges(system)] == ["A", "V"]
     system.solve()
     xe = project(system.forms, {"A": lambda p: np.array([0.0, 0.0, p[0]]), "V": lambda p: 3.0}).GetDataArray()
@@ -57,7 +57,7 @@ def test_planar_t_phi_step():
     data = {"materials": {"1": {"mur": 1.0, "M": [1e5, 0.0, 0.0]}, "2": {"mur": 1.0, "rho": 1e-6}}}
     model = cartesian_model(2, 4, domains=("HARD_MAGNETIC", "SOLID_CONDUCTOR"), data=data, n=4)
     model.constraint("PHI").fix_boundary([1, 2, 3, 4], 0.0)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     system.solve(1e-3)
     assert system.info.converged and _residual(system) <= 1e-7
 
@@ -66,17 +66,16 @@ def test_coil_with_circuit_scalars():
     """A planar stranded coil (x < 0.5) driven by its current: VOLT, EMF one per coil (couplings); static: the coil's
     resistance gives VOLT = CURR R / symmetry, EMF = 0, and A follows from the coil's current density."""
     R, symmetry, current = 2.0, 1.0, 5.0
-    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}},
-            "constants": {"2": {"cross_section": 0.5, "turns": 10.0, "resistance": R, "symmetry": symmetry,
-                                "T": [0.0, 0.0, 1.0]}}}
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "cross_section": 0.5, "turns": 10.0, "resistance": R,
+                                                   "symmetry": symmetry, "T": [0.0, 0.0, 1.0]}}}
     model = cartesian_model(2, 0, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data, n=4)
     coil = model.attributes == [r for r in model.regions if r.domain == "STRANDED_COIL"][0].attribute
     model.couple("VOLT", elements=coil)
     model.couple("EMF", elements=coil)
     model.constraint("A_z").fix_boundary([1, 2, 3, 4], 0.0)
-    sel.select(model, "TYPE", 2, location="elem")
+    sel.select(model, "MATERIAL", 2, location="elem")
     sel.set_load(model, "CURR", current)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     assert [r[0] for r in field_ranges(system)] == ["A", "VOLT", "EMF"]
     system.solve()
     assert system.info.converged and _residual(system) <= 1e-7

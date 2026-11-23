@@ -12,7 +12,7 @@ so that a step is (K + c_v C + c_a M) u = F - C h_v - M h_a; v and a follow from
   a = (u - u_n - dt v_n) / (beta dt^2) - (1 / (2 beta) - 1) a_n,  v = v_n + dt ((1 - gamma) a_n + gamma a).
 * A static step (no transient effects, or time_order 0): v = a = 0.
 
-Same definitions as the C++ solver (``solver/include/time_step.h``).
+Same definitions as the retired C++ solver of pyTEC3D 0.5.
 """
 
 from __future__ import annotations

@@ -1,15 +1,7 @@
-"""The pyTEC3D element library: the JSON definitions of the domains, fields, element types and nonlinear laws.
+"""The pyTEC3D element library: the JSON definitions of the domains, fields, element types (the formulations) and
+nonlinear laws, read by the solver (:mod:`pytec3d.fem.library`).
 
-The single source of the element library, shared by the two other parts of pyTEC3D:
-
-* the C++ solver (``pytec3d-solver``) compiles it into its module when it is built
-  (``solver/tools/generate_registries.py``): the kernels and expressions of the element types become C++ code;
-* the Python API (``pytec3d``) reads it at run time (:mod:`pytec3d.element_library`) to know the element types, their
-  fields and the arrays a model needs, with or without a solver installed.
-
-Files (in :func:`data_dir`): ``domains.json``, ``fields.json``, ``element_types.json``, ``nonlinear_laws.json``. A
-solver and an API of the same element library agree on every name; the API checks it against the registries compiled
-into the solver (:func:`pytec3d.validation.solver_registries`).
+Files (in :func:`data_dir`): ``domains.json``, ``fields.json``, ``element_types.json``, ``nonlinear_laws.json``.
 """
 
 import json
@@ -44,5 +36,5 @@ def load(name: str) -> dict[str, Any]:
 
 
 def main() -> None:
-    """``python -m pytec3d_element_library``: print the directory of the files (used by the build of the solver)."""
+    """``python -m pytec3d_element_library``: print the directory of the files."""
     print(data_dir())

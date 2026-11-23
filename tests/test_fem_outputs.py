@@ -28,7 +28,7 @@ def _setup(dim, element_type, data, **kw):
 def test_flux_density_field_strength_and_electric_field(element_type):
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": 1e-7}}}
     model, forms, outputs = _setup(3, element_type, data)
-    etype = model.regions[0].element_type
+    etype = model.element_type
     a = project(forms, {"A": _rotation_field})
     zero = model.layout.vector()
     q = outputs.quadrature
@@ -46,11 +46,11 @@ def test_flux_density_field_strength_and_electric_field(element_type):
 
 
 def test_axisymmetric_flux_density_and_coefficient_terms():
-    """u = r A_z = r^2 (order 2): B = curl(u e_z) / r = (0, -2, 0); Jt = Js in a stranded conductor."""
+    """A_z = r (order 2): B = (0, -dA_z/dr - A_z / r, 0) = (0, -2, 0); Jt = Js in a stranded conductor."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
-    model, forms, outputs = _setup(2, 1, data, orders=(2, 2), domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
-    etype = model.regions[0].element_type
-    u = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0] ** 2])})
+    model, forms, outputs = _setup(2, 1, data, order=2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
+    etype = model.element_type
+    u = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
     zero = model.layout.vector()
     assert np.allclose(outputs.field(etype, "B", tuple(model.regions), (u, zero, zero)), [0.0, -2.0, 0.0])
     js = model.array("elem", "Js")

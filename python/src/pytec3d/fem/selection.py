@@ -1,7 +1,8 @@
 """Selections and values on them, in the style of the APDL selection commands - the commands of the VTK-based API on
 the MFEM model (``Model``: the mesh with its arrays and the model data).
 
-The current selection is kept on the model, one mask per location over the local entities of each rank:
+The current selection is kept on the model, one mask per location over the local entities of each rank - working
+state, not saved with the model (the components are: ``cm``):
 
 * ``"node"``: all the geometric nodes of the mesh (vertices, mid-edge, face and cell nodes of a curved mesh);
 * ``"elem"``: the elements;
@@ -12,22 +13,24 @@ it, ``"u"`` remove from it. A typical sequence (an edge field fixed on the outer
 
     from pytec3d.fem import selection as sel
 
+    solver.load_model(model)                            # the formulation of the solver: the fields, the loads
     sel.select_all(model)
     sel.select_ext(model, "edge")                       # the edges on the outside of the selected elements
     sel.set_boundary_condition(model, "A", 0.0, location="edge")
     sel.select(model, "MATERIAL", 2, location="elem")
     sel.set_load(model, "Js", 1e6, component=2, location="elem")
 
-Components (``cm``, ``cmsel``): named selections stored as arrays of the model (saved with it), combined with the
-current selection by the modes.
+Components (``cm``, ``cmsel``): named selections stored as arrays of the model (saved with it; +1 on their entities,
+-1 elsewhere, selected by > 0 - the components of an ANSYS mesh come so from the converter, convert.py), combined with
+the current selection by the modes.
 
 Values on the selection - three commands, each with its own meaning:
 
-* ``set_attribute``: the element ids TYPE / MATERIAL / CONSTANT / COORDINATE_SYSTEM (integers: the element attributes);
+* ``set_material``: the MATERIAL of the elements (the element attribute, an integer), before the model is loaded;
 * ``set_boundary_condition``: a DOF field (or one component block, ``component``) fixed on the DOFs of the selected
   entities - nodes for H1 fields, edges / faces for ND / RT ones, elements for L2 and global ones (``None`` frees
   them); kept per block in ``model.constraints``;
-* ``set_load``: element loads (Js, ...: the element arrays), DOF loads (``dof_loads`` of the element types: AMPS,
+* ``set_load``: element loads (Js, ...: the element arrays), DOF loads (``dof_loads`` of the formulation: AMPS,
   CURR, CSG, VLTG on the DOFs of their field, per block in ``model.loads``; on a coupled set - a conductor's or a
   coil's global DOFs - the value counts once per set), or any other array of the model.
 
@@ -35,8 +38,9 @@ Global fields (VOLT, EMF, the 2D V) are ordinary blocks (one value per element o
 couplings (``Model.couple``): fixing or loading the elements of a conductor fixes or loads its instance.
 
 ``get_selection_values`` reads arrays, ids and, with a system, the solution (a field or one of its blocks) and the
-output fields (B, H, E, Jt, ...): at the nodes (interpolated) or element means. Collective calls: every rank must call
-the same commands (shared entities are made consistent across the ranks).
+output fields (B, H, E, Jt, ...): at the nodes (interpolated) or element means. Boundary conditions and loads need the
+formulation: the model loaded into a solver (Solver.load_model). Collective calls: every rank must call the same
+commands (shared entities are made consistent across the ranks).
 """
 
 from __future__ import annotations
@@ -47,16 +51,21 @@ import numpy as np
 
 from . import entities
 from ._mfem import mfem
-from .forms import operand_terms
 from .library import CYLINDRICAL
-from .model import ID_NAMES, Model, ModelError
+from .model import Model, ModelError
 
 MODES = ("s", "a", "r", "u")
+#: the name selecting by material (the element attribute)
+MATERIAL = "MATERIAL"
 LOCATIONS = ("node", "edge", "face", "elem")
-#: the pseudo array name of the element numbers of the original mesh (Model.element_numbers)
-ID = "ID"
 def _model(obj: Any) -> Model:
+    """The model of a Model, a Solver or a system."""
     return obj if isinstance(obj, Model) else obj.model
+
+
+def _system(obj: Any) -> Any:
+    """The system of a Solver (or the system itself)."""
+    return obj.system if hasattr(obj, "load_model") and hasattr(obj, "system") else obj
 
 
 def _check_location(model: Model, location: str) -> str:
@@ -118,15 +127,11 @@ def _matches(values: np.ndarray, value: Any) -> np.ndarray:
 
 
 def _values(model: Model, name: str, component: int | str, location: str) -> np.ndarray:
-    """One value per local entity: the ids, the element numbers ("ID"), or a component / the magnitude of an array."""
-    if name == ID:
-        if location != "elem" or model.element_numbers is None:
-            raise ModelError("'ID' selects elements by their number in the original mesh (Model.element_numbers)")
-        return model.element_numbers
-    if name in ID_NAMES:
+    """One value per local entity: the materials, or a component / the magnitude of an array."""
+    if name == MATERIAL:
         if location != "elem":
-            raise ModelError(f"{name} is an element id: location='elem'")
-        return model.ids[name]
+            raise ModelError("MATERIAL is the element attribute: location='elem'")
+        return model.materials
     values = model.array(location, name)
     if component == "magnitude":
         return np.abs(values) if values.ndim == 1 else np.linalg.norm(values, axis=1)
@@ -139,7 +144,7 @@ def _values(model: Model, name: str, component: int | str, location: str) -> np.
 def select(model: Any, array_name: str, value: Any, component: int | str = 0, location: str = "node",
            mode: str = "s") -> None:
     """Selects the entities whose array value matches @p value: one value, a tuple (low, high) (inclusive), or a
-    list / set / 1D array of values. @p array_name: an id (location 'elem'), "ID", or an array of the model."""
+    list / set / 1D array of values. @p array_name: an id (location 'elem') or an array of the model."""
     model = _model(model)
     _check_location(model, location)
     apply_mask(model, _matches(_values(model, array_name, component, location), value), location, mode)
@@ -255,7 +260,7 @@ def select_ext(model: Any, location: str = "node", mode: str = "s") -> None:
 
 def select_one(model: Any, location: str = "node") -> None:
     """Keeps one entity of the selection: the one of lowest global number (nodes: their global DOF number in the
-    node space; elements: Model.element_numbers, else the parallel global number) - one node of a conductor, e.g. to
+    node space; elements: their parallel global number) - one node of a conductor, e.g. to
     fix a floating potential. Selects nothing if nothing is selected."""
     model = _model(model)
     if location not in ("node", "elem"):
@@ -275,10 +280,9 @@ def select_one(model: Any, location: str = "node") -> None:
         lt = model.topology.ldof_to_ltdof(fes)[idx]
         idx = idx[lt >= 0]
         numbers = lt[lt >= 0] + (fes.GetMyTDofOffset() if hasattr(fes, "GetMyTDofOffset") else 0)
-    elif model.element_numbers is not None:
-        numbers = model.element_numbers[idx]
     else:
-        numbers = idx + (model.mesh.GetGlobalElementNum(0) if model.mesh.GetNE() else 0)
+        first = model.mesh.GetGlobalElementNum(0) if model.distributed and model.mesh.GetNE() else 0
+        numbers = idx + first
     best = int(numbers.min()) if numbers.size else np.iinfo(np.int64).max
     best_all = comm.allreduce(best, op=MPI.MIN)
     out = np.zeros_like(mask)
@@ -288,21 +292,21 @@ def select_one(model: Any, location: str = "node") -> None:
 
 def cm(model: Any, name: str, location: str = "elem") -> np.ndarray:
     """Stores the current selection of @p location as the component @p name: an array of the model at that location
-    (1 on the selected entities; saved with the model). Returns its view."""
+    (+1 on the selected entities, -1 elsewhere; saved with the model). Returns its view."""
     model = _model(model)
     mask = selection_mask(model, location)
-    if (location, name) not in model.arrays:
+    if not model.has_array(location, name):
         model.add_array(location, name)
     view = model.array(location, name)
-    view[:] = mask
+    view[:] = np.where(mask, 1.0, -1.0)
     return view
 
 
 def cmsel(model: Any, name: str, location: str = "elem", mode: str = "s") -> None:
-    """Selects the component @p name by @p mode: "s" its entities, "a" adds them, "r" reselects within them, "u"
-    removes them - the boolean combinations of components and selections."""
+    """Selects the component @p name (its entities: value > 0) by @p mode: "s" its entities, "a" adds them, "r"
+    reselects within them, "u" removes them - the boolean combinations of components and selections."""
     model = _model(model)
-    apply_mask(model, model.array(location, name) != 0.0, location, mode)
+    apply_mask(model, model.array(location, name) > 0.0, location, mode)
 
 
 def nsel_ext(model: Any, mode: str = "s") -> None:
@@ -323,35 +327,24 @@ def _per_selected(value: Any, n: int, ncomp: int | None, what: str) -> np.ndarra
                          f"entity)") from None
 
 
-def set_attribute(model: Any, name: str, value: Any, location: str = "elem") -> None:
-    """Sets the element id @p name (TYPE, MATERIAL, CONSTANT, COORDINATE_SYSTEM) of the selected elements: one value
-    or one per selected element. Rebuilds the regions: before the DofSystem is built."""
+def set_material(model: Any, value: Any) -> None:
+    """Sets the MATERIAL (the element attribute) of the selected elements: one id or one per selected element. Before
+    the model is loaded (the materials are fixed by Solver.load_model)."""
     model = _model(model)
-    if name not in ID_NAMES:
-        raise ModelError(f"{name} is not an element id ({', '.join(ID_NAMES)})")
-    if location != "elem":
-        raise ModelError("the ids are element attributes: location='elem'")
-    ids = model.ids
+    values = model.materials
     sel = selected_ids(model, "elem")
-    ids[name][sel] = _per_selected(value, sel.size, None, f"set_attribute({name})").astype(np.int64)
-    model.set_ids(ids)
+    values[sel] = _per_selected(value, sel.size, None, "set_material").astype(np.int64)
+    model.set_materials(values)
 
 
 def _load_parameter(model: Model, name: str):
-    for r in model.regions:
-        p = r.element_type.parameters.get(name)
-        if p is not None:
-            return p
-    return None
+    return model.element_type.parameters.get(name)
 
 
 def _dof_load_field(model: Model, name: str) -> str | None:
-    """The DOF field of a DOF load of the model's element types (AMPS -> V, CURR -> VOLT, CSG -> A, VLTG -> T)."""
-    for r in model.regions:
-        load = r.element_type.dof_loads.get(name)
-        if load is not None:
-            return load.field
-    return None
+    """The DOF field of a DOF load of the formulation (AMPS -> V, CURR -> VOLT, CSG -> A, VLTG -> T)."""
+    load = model.element_type.dof_loads.get(name)
+    return None if load is None else load.field
 
 
 def _component_index(label: str) -> int:
@@ -419,10 +412,10 @@ def _selected_dofs(model: Model, name: str, component: int | str | None,
 def set_load(model: Any, name: str, value: Any, component: int | None = None, location: str | None = None) -> None:
     """Sets a load on the selection.
 
-    * Element loads (``element_loads`` of the element types, e.g. Js; location 'elem'): the element array @p name
+    * Element loads (``element_loads`` of the formulation, e.g. Js; location 'elem'): the element array @p name
       (created at zero; 3D vectors also in 2D) on the selected elements, @p component or all of them; one value /
       vector or one per element.
-    * DOF loads (``dof_loads`` of the element types: AMPS, CURR, CSG, VLTG): the value on each DOF of their field on
+    * DOF loads (``dof_loads`` of the formulation: AMPS, CURR, CSG, VLTG): the value on each DOF of their field on
       the selection (nodes, edges / faces, elements as set_boundary_condition; @p component: one block); on a coupled
       set (a conductor's global DOFs) the value counts once per set. ``None`` removes them.
     * Any other array of the model at @p location (default 'elem'; Model.add_array): its values on the selection."""
@@ -432,23 +425,23 @@ def set_load(model: Any, name: str, value: Any, component: int | None = None, lo
         location = location or "elem"
         if location != "elem":
             raise ModelError(f"{name} is an element load: location='elem'")
-        if ("elem", name) not in model.arrays:
+        if not model.has_array("elem", name):
             model.add_array("elem", name, ncomp=3 ** p.rank)
         _set_array(model, "elem", name, value, component)
         return
     field = _dof_load_field(model, name)
     if field is not None:
         for b, ldofs, same_nodes, mask, _ in _selected_dofs(model, field, component, location):
-            load = model.load(b.name)
+            load = model.load_values(b.name)
             if value is None:
                 load.free(ldofs)
             else:
                 load.fix(ldofs, _per_dof(value, ldofs, same_nodes, mask, f"set_load({name})"))
         return
-    if (location or "elem", name) in model.arrays:   # any other array of the model (one value or one per entity)
+    if model.has_array(location or "elem", name):   # any other array of the model (one value or one per entity)
         _set_array(model, location or "elem", name, value, component)
         return
-    raise ModelError(f"{name} is neither an element load, a DOF load of the model's element types, nor an array of "
+    raise ModelError(f"{name} is neither an element load, a DOF load of {model.element_type.name}, nor an array of "
                      f"the model at {location or 'elem'!r}")
 
 
@@ -550,27 +543,27 @@ class _VectorFunction(mfem.VectorPyCoefficient):
 
 
 def get_values(model: Any, array_name: str, location: str = "elem") -> np.ndarray:
-    """The whole array (zero-copy view; ids: an int copy) of the local entities."""
+    """The whole array (zero-copy view; MATERIAL: the materials, a copy) of the local entities."""
     model = _model(model)
-    if array_name in ID_NAMES:
-        return model.ids[array_name]
+    if array_name == MATERIAL:
+        return model.materials
     return model.array(location, array_name)
 
 
 def get_selection_values(obj: Any, array_name: str, component: int | str | None = 0,
                          location: str = "node") -> np.ndarray:
-    """The values at the selected entities (a copy, increasing index): ids, "ID", arrays of the model; with a system
-    also its solution (a DOF field, 3D vectors, or one block) and the output fields of the element types (B, H, E,
+    """The values at the selected entities (a copy, increasing index): ids, arrays of the model; with a solver
+    also its solution (a DOF field, 3D vectors, or one block) and the output fields of the formulation (B, H, E,
     Jt, ...): at the nodes (interpolated) or element means (location 'elem'). @p component: of a vector, "magnitude",
     or None (all)."""
     model = _model(obj)
     sel = selected_ids(model, location)
-    if array_name in ID_NAMES or array_name == ID:
+    if array_name == MATERIAL:
         return _values(model, array_name, 0, location)[sel]
-    if isinstance(obj, Model) or (location, array_name) in model.arrays:
+    if isinstance(obj, Model) or model.has_array(location, array_name):
         values = model.array(location, array_name)
     else:
-        values = _system_values(obj, array_name, location)
+        values = _system_values(_system(obj), array_name, location)
     values = values[sel]
     if values.ndim == 1 or component is None:
         return values.copy()
@@ -596,15 +589,9 @@ def _system_values(system: Any, name: str, location: str) -> np.ndarray:
     if name in layout.fields or name in [b.name for b in layout.blocks]:
         if name in layout.fields:
             points = outputs.operand(Operand(name), vectors)
-        else:
+        else:   # one block: its own values (a component in its frame: A_r, A_phi, A_z)
             b = layout.block(name)
-            points = outputs.operand(Operand(b.field.name), vectors)
-            if b.component in ("r", "phi"):   # the Cartesian value on the position-dependent unit vector
-                e = operand_terms(b, "value", outputs.dim, outputs.quadrature.coordinates)[0][1][:, :, 0]
-                points = np.einsum("ni,ni->n", points, e)[:, None]
-            else:
-                k = _component_index(b.component) if b.component else 0
-                points = points[:, k:k + 1]
+            points = outputs.quantity(b, "s", vectors[0])
     else:
         points = outputs.model_field(model, name, vectors)
         if points is None:
@@ -626,7 +613,7 @@ def _system_values(system: Any, name: str, location: str) -> np.ndarray:
 
 
 __all__ = [
-    "ID", "apply_mask", "cm", "cmsel", "esln", "get_selection_values", "get_values", "inv", "nsel_ext", "nsle",
+    "apply_mask", "cm", "cmsel", "esln", "get_selection_values", "get_values", "inv", "nsel_ext", "nsle",
     "select", "select_all", "select_ext", "select_from", "select_one", "select_pos", "select_where", "selected_ids",
-    "selection_mask", "set_attribute", "set_boundary_condition", "set_load", "unselect_all",
+    "selection_mask", "set_material", "set_boundary_condition", "set_load", "unselect_all",
 ]

@@ -1,48 +1,58 @@
-"""Periodic meshes (pytec3d.fem.periodic): vertex maps of translations and rotations, MakePeriodic."""
+"""Periodic boundaries (pytec3d.fem.periodic.PeriodicBoundary): the selected vertices identified with their images
+(a translation, a rotation in a cylindrical system) on the serial model, the arrays carried."""
 
 import numpy as np
 import pytest
+from fem_models import cartesian_model
 
 pytest.importorskip("mfem.par")
-from pytec3d.fem import periodic  # noqa: E402
-from pytec3d.fem._mfem import mfem  # noqa: E402
+from pytec3d.fem import selection as sel  # noqa: E402
 from pytec3d.fem.model import ModelError  # noqa: E402
+from pytec3d.fem.periodic import PeriodicBoundary  # noqa: E402
 
 
-def _square(n=2, size=1.0):
-    return mfem.Mesh.MakeCartesian2D(n, n, mfem.Element.QUADRILATERAL, True, size, size)
+def _dofs(model, order):
+    """The H1 DOFs of the serial model (every rank holds all of it: no sum over the ranks)."""
+    return model.topology.space("h1", order).GetNDofs()
 
 
-def test_transforms():
-    assert np.allclose(periodic.translation([0.0, 2.0])(np.array([[1.0, 1.0]])), [[1.0, 3.0]])
-    r = periodic.rotation([0, 0, 1], np.pi / 2, center=[1.0, 0.0, 0.0])
-    assert np.allclose(r(np.array([[2.0, 0.0]])), [[1.0, 1.0]])
+def _select_y(model, y):
+    sel.select_pos(model, 1, (y - 1e-9, y + 1e-9), location="node")
 
 
-def test_translation_map_and_periodic_mesh():
-    mesh = _square(n=3)       # at least three elements across the period
-    v2v = periodic.vertex_map(mesh, [1], [3], periodic.translation([0.0, 1.0]))   # y = 0 (master) -> y = 1
-    x = periodic.vertices(mesh)
-    slaves = np.nonzero(np.asarray(v2v) != np.arange(mesh.GetNV()))[0]
-    assert len(slaves) == 4
-    assert np.allclose(x[slaves], x[np.asarray(v2v)[slaves]] + [0.0, 1.0])
-    pmesh = periodic.make_periodic(mesh, v2v)
-    assert pmesh.GetNV() == 12 and pmesh.GetNE() == 9
-    fes = mfem.FiniteElementSpace(pmesh, mfem.H1_FECollection(2, 2))
-    assert fes.GetNDofs() == 7 * 6
+def test_translation_carries_the_arrays():
+    model = cartesian_model(2, n=3)              # at least three elements across the period
+    model.add_array("elem", "w", np.arange(model.mesh.GetNE(), dtype=float))
+    x = model.topology.centres("node")
+    model.add_array("node", "f", np.where(np.isclose(x[:, 0], 0.0), 1.0, -1.0))
+    _select_y(model, 0.0)
+    boundary = PeriodicBoundary(model, dy=1.0)   # y = 0 (masters) -> y = 1
+    assert boundary.pairs == 4
+    assert _dofs(model, 2) == 7 * 6              # the H1_2 nodes: the top row identified with the bottom one
+    assert np.array_equal(model.array("elem", "w"), np.arange(model.mesh.GetNE()))   # carried, element by element
+    f, x = model.array("node", "f"), model.topology.centres("node")
+    assert np.allclose(f, np.where(np.isclose(x[:, 0], 0.0), 1.0, -1.0))
+    assert not sel.selected_ids(model, "node").size                                    # the selection cleared
 
 
-def test_rotation_map():
-    mesh = _square(size=2.0)
-    rot = periodic.rotation([0, 0, 1], np.pi, center=[1.0, 1.0, 0.0])     # y = 0 (master) -> y = 2, reversed
-    v2v = np.asarray(periodic.vertex_map(mesh, [1], [3], rot))
-    x = periodic.vertices(mesh)
-    slaves = np.nonzero(v2v != np.arange(len(v2v)))[0]
-    assert len(slaves) == 3
-    assert np.allclose(rot(x[v2v[slaves]]), x[slaves])
+def test_rotation_in_a_cylindrical_system():
+    """180 degrees about the centre of the unit square: y = 0 -> y = 1 reversed (3 x 3 cells: at least three across
+    the period)."""
+    model = cartesian_model(2, n=3)
+    _select_y(model, 0.0)
+    boundary = PeriodicBoundary(model, dy=180.0, coordinate_system={"type": "z_axis_cylindrical",
+                                                                    "origin": [0.5, 0.5, 0.0]})
+    assert boundary.pairs == 4 and _dofs(model, 1) == 16 - 4
 
 
-def test_unmatched_cut():
-    mesh = _square()
-    with pytest.raises(ModelError, match="no master image"):
-        periodic.vertex_map(mesh, [1], [3], periodic.translation([0.0, 0.7]))
+def test_errors():
+    model = cartesian_model(2)
+    _select_y(model, 0.0)
+    with pytest.raises(ModelError, match="no vertex at their image"):
+        PeriodicBoundary(model, dy=0.7)
+    sel.unselect_all(model)
+    with pytest.raises(ModelError, match="no vertex selected"):
+        PeriodicBoundary(model, dy=1.0)
+    loaded = cartesian_model(2, 0)
+    with pytest.raises(ModelError, match="serial model, before it is loaded"):
+        PeriodicBoundary(loaded, dy=1.0)

@@ -52,13 +52,18 @@ def int_values(a) -> "np.ndarray":
     return np.array(a.GetDataArray(), dtype=np.int64) if a.Size() else np.zeros(0, dtype=np.int64)
 
 
-def ext():
-    """The compiled extension (python/ext/mfem_ext.cpp)."""
-    try:
-        from pytec3d import _mfem_ext as module
-    except ImportError:
-        import _mfem_ext as module  # development build outside the package
-    return module
+def set_attributes(mesh, attributes) -> None:
+    """Sets the attribute of every element of @p mesh (one int per element), then MFEM's attribute list
+    (SetAttributes: collective on a ParMesh - every rank calls it). PyMFEM's attribute array is a copy: the elements
+    whose attribute changes are set one by one (SetAttribute, ~0.4 us each)."""
+    import numpy as np
+    new = np.asarray(attributes, dtype=np.int32).reshape(-1)
+    if new.size != mesh.GetNE():
+        raise ValueError(f"set_attributes: {new.size} attributes for {mesh.GetNE()} elements")
+    current = np.asarray(mesh.GetAttributeArray(), dtype=np.int32).reshape(-1) if new.size else new
+    for e in np.nonzero(current != new)[0].tolist():
+        mesh.SetAttribute(e, int(new[e]))
+    mesh.SetAttributes()
 
 
-__all__ = ["HYPRE_INT", "MPI", "attribute_marker", "ext", "hypre_csr", "int_array", "int_values", "mfem"]
+__all__ = ["HYPRE_INT", "MPI", "attribute_marker", "hypre_csr", "int_array", "int_values", "mfem", "set_attributes"]

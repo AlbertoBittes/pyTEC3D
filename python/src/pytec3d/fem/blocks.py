@@ -7,9 +7,9 @@
 * Blocks: a field becomes unknowns here, not when its space is created. H1 / L2 fields have one scalar block per active
   component (``A_z``, ``S_xy``), ND / RT fields one block; a block is sized by the true DOFs of its space on this rank
   and placed at ``offsets`` - those of MFEM's BlockOperator / BlockVector.
-* Domains: a field exists on the regions whose element type has it in the region's domain. The DOFs of its space that
-  no element of these regions touches (on any rank) are inactive: fixed to zero like homogeneous Dirichlet DOFs
-  (``Block.inactive_tdofs``).
+* Domains: a field exists on the regions whose domain (their material's) has it in the formulation. The DOFs of its
+  space that no element of these regions touches (on any rank) are inactive: fixed to zero like homogeneous Dirichlet
+  DOFs (``Block.inactive_tdofs``).
 * Global fields (scalar unknowns per instance, e.g. coil voltages): an L2 field of order 0 on their regions; their
   instances are couplings of its DOFs (couplings.py).
 """
@@ -66,27 +66,19 @@ class Block:
 
 
 class BlockLayout:
-    """The fields of a model and their blocks (in the order of the element types, then of their fields)."""
+    """The fields of a loaded model and their blocks (in the order of the formulation's fields)."""
 
     def __init__(self, model: Any):
         self.model = model
         self.order = model.order
         self.fields: dict[str, FieldLayout] = {}
         self.blocks: list[Block] = []
-        definitions: dict[str, tuple[Any, list[int]]] = {}
-        for region in model.regions:
-            for f in region.element_type.fields_in(region.domain):
-                if f.name in definitions:
-                    first, attrs = definitions[f.name]
-                    if (first.fec, first.components) != (f.fec, f.components):
-                        raise LayoutError(f"field {f.name}: {f.fec} {list(f.components)} in TYPE {region.type_id}, "
-                                          f"{first.fec} {list(first.components)} elsewhere")
-                    attrs.append(region.attribute)
-                else:
-                    definitions[f.name] = (f, [region.attribute])
         offset = 0
-        for name, (f, attrs) in definitions.items():
-            field = self._field(f, tuple(sorted(attrs)))
+        for name, f in model.element_type.dof_fields.items():
+            attrs = tuple(sorted(r.attribute for r in model.regions if r.domain in f.domains))
+            if not attrs:
+                continue
+            field = self._field(f, attrs)
             self.fields[name] = field
             size = field.fes.GetTrueVSize()
             for comp in f.components or ("",):
@@ -125,6 +117,11 @@ class BlockLayout:
         if name not in self._by_name:
             raise LayoutError(f"no block {name!r} (blocks: {', '.join(self._by_name)})")
         return self._by_name[name]
+
+    def quantity_block(self, quantity: Any) -> Block | None:
+        """The block of a library quantity (its field and component), None if the field has no block here."""
+        name = f"{quantity.field}_{quantity.component}" if quantity.component else quantity.field
+        return self._by_name.get(name)
 
     def field_blocks(self, field: str) -> list[Block]:
         return [b for b in self.blocks if b.field.name == field]

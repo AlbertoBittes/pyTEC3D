@@ -25,7 +25,7 @@ def test_h1_components_share_a_space_and_restricted_fields_have_inactive_dofs():
 
 
 def test_nd_and_planar_fields():
-    layout = _model(3, 8, orders=(2, 2)).layout
+    layout = _model(3, 8, order=2).layout
     assert _global(layout) == [("A", 300, 0), ("V", 125, 50)]
     layout = _model(2, 4).layout
     # T (ND_1) on the 7 edges of the conductor's 2 cells, of 12
@@ -33,8 +33,10 @@ def test_nd_and_planar_fields():
 
 
 def test_model_errors_and_global_fields():
-    with pytest.raises(ModelError, match="one order"):
-        _model(3, 6, orders=(1, 2))
+    with pytest.raises(ModelError, match="2D formulation"):
+        _model(3, 0)
+    with pytest.raises(ModelError, match="has no domain"):
+        _model(3, 13, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"))
     # a global field: L2 of order 0 on its regions (one value per element of the coil, inactive elsewhere)
     layout = _model(3, 6, domains=("NON_CONDUCTING", "STRANDED_COIL")).layout
     volt = layout.block("VOLT")

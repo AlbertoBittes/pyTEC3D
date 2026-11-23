@@ -11,6 +11,80 @@ VTK cells and point/cell arrays. VTK and ParaView become optional viewers; GLVis
 Results are compared with the MAPDL benchmarks by matching fields (sampling), not by reproducing the APDL elements:
 serendipity cells (HEX20, WEDGE15, PYRAMID13) are no longer represented; meshes are converted.
 
+## Materials, formulation and order (2026-11-23)
+
+Supersedes the TYPE / MATERIAL / CONSTANT ids and the model data ``element_types`` / ``constants`` described further
+down (history kept below).
+
+- One id per element, the **material**: it is the MFEM element attribute (as MFEM's readers give it: VTU ``attribute``,
+  Gmsh physical group, MFEM mesh attribute). A material with elements of several geometries gets one extra internal
+  attribute per further geometry (above every material id: one quadrature rule per integrator); the files keep
+  attribute = material.
+- A material is a flat dict of properties: its ``domain`` (NON_CONDUCTING by default; a name or its index in
+  domains.json) and every parameter of the element types - the old real constants (``turns``, ``cross_section``,
+  ``resistance``, ``T``, ...) are material properties.
+- Model data: ``materials``, ``dof_couplings``, ``nonlinear_laws`` (by material id: a nonlinearity always comes from a
+  material; the laws' ``source`` key removed) - nothing else (old sections refused, no translation; the
+  ``coordinate_systems`` section removed later, see "API structure").
+- The formulation (element type, e.g. ``Elem8``; axisymmetric = an axisymmetric formulation), the order and the
+  out-of-plane length ``lz`` are system arguments: ``LinearSystem("Elem8", order=2)``, then
+  ``system.load_model(model)`` (``Model.load``): from then on the materials (ids and properties: frozen read-only data)
+  and the coordinate systems are fixed, the layout and the coefficients are built (material coefficients evaluated
+  once; only point values reading element loads or law overrides are re-evaluated); loads, boundary conditions and
+  couplings are set on the model after loading and may change between steps.
+- COORDINATE_SYSTEM: a separate int id per element (not an attribute), saved as ``<stem>.COORDINATE_SYSTEM.gf``; to be
+  revisited.
+- Model files: ``<stem>.mesh``, ``<stem>.json`` (model data only), ``<stem>.files.json`` (the saved grid functions:
+  arrays, coordinate system ids, boundary conditions and DOF loads, applied when the model is loaded).
+- ``dof_couplings`` is kept in the model data but not consumed yet (couplings: ``Model.couple``).
+- No compiled code: the pybind11 extension (python/ext/mfem_ext.cpp) is removed; its only remaining use, the element
+  attributes, is PyMFEM's SetAttribute per changed element + SetAttributes (_mfem.set_attributes). MUMPS, AMS options
+  and the fused vector H1 integrators of the extension were unused (recoverable from history).
+
+## API structure (2026-11-23, later)
+
+- Model files (storage.py): one MFEM ``VisItDataCollection`` ``<stem>`` (cycle 0: ``<stem>_000000.mfem_root`` and
+  ``<stem>_000000/`` with the serial mesh and one file per field, 17 digits), read by VisIt / GLVis as it is; the
+  root JSON also holds ``"pytec3d"``: the model data and the kind of each field (array at a location, or a block's
+  boundary condition / DOF load). The model's arrays are the fields of an MFEM ``DataCollection`` (non-owning: an
+  owning collection deletes the mesh too). Pitfalls: cycle -1 breaks VisIt's root / directory names; this MFEM has no
+  zlib: VTU must be uncompressed; VTK voxels are not read by MFEM.
+- Mesh formats: the API reads its model files only (``Model.read``);
+  ``convert.py`` is a serial format converter, independent of the rest: ANSYS ``.cdb`` -> VTU (the mesh as it is, the
+  materials as ``material``, the components as +1 / -1 cell / point data) -> MFEM (MFEM reads the VTU / Gmsh mesh;
+  the components saved as grid functions: L2_0 per element, H1 of the mesh order per node, matched by position).
+  ``vtu.py`` and the old converter (serendipity geometry, id combinations, element matching) removed. MFEM does not
+  read serendipity cells (HEX20, WEDGE15, QUAD8): to be handled when needed.
+- Distribution: MFEM's partitioning (GeneratePartitioning, ParMesh with it): the local elements are the serial ones
+  of the rank's part, in order; serial grid functions distributed with the same partitioning.
+- No element numbers (the "ID" of the selections) and no COORDINATE_SYSTEM ids.
+- Coordinate systems belong to the materials: a material's property ``coordinate_system`` names a definition of the
+  model data ``coordinate_systems`` (pytec3d.coordinate_system: type, origin, angles / matrix / points). The rotation
+  stays internal (coefficients.py), the mechanics of pyTEC3D 0.5: a Cartesian frame is one rotation (region values),
+  a curvilinear one a rotation per element at its centre (element values, evaluated once). The element loads (Js) of
+  a material's elements are in its frame too (rotated per element at every step: a coil current in cylindrical
+  components).
+  ``element_rotations`` removed.
+- Components: +1 / -1 arrays, selected by > 0 (``cm`` / ``cmsel``).
+- Modules: ``quadrature.py`` (Quadrature, independent of the coefficients), ``constraint.py`` (Constraint).
+
+## Axisymmetric formulations: expansion in the parser (2026-11-23)
+
+- ``axisymmetric: true`` on a ``3D`` or ``planar`` element type (``cyclic`` / ``axisymmetric`` geometries removed):
+  ``Elem1`` / ``Elem3`` / ``Elem5`` / ``Elem7`` / ``Elem10`` are their planar / 3D parents plus the flag (``Elem1``,
+  ``Elem3`` override ``coil_volume`` with the coil's mean ``radius``). 2D: the mesh in the x-y plane, x = r, y the axis,
+  z = -phi (the meridian plane phi = 0); the unknown is A itself (no more u = r A).
+- Kernels, outputs and materials stay Cartesian. The parser expands each operand on its blocks' quantities
+  (``ElementType.parts``: value / grad / curl / div of an H1 / L2 component through its frame, the frame's derivatives
+  adding value terms: grad e_r = e_phi e_phi^T / r, grad e_phi = -e_r e_phi^T / r, curl e_phi = e_axis / r, div e_r =
+  1 / r; 2D ND / RT: div + v_r / r) and makes the kernels terms on block quantities (``ElementType.terms``: C shared by
+  the kernel's terms, L_t / L_u maps). Built-ins: ``dl`` (``lz`` planar, ``lz * 2 * pi * r`` axisymmetric, written in
+  the kernels), ``e_r``, ``e_phi`` (3D). Cartesian components go the same way (constant frames): forms.py has one
+  constant map per quantity (``quantity_map``) and no component logic; ``operand_terms`` is gone.
+- Evaluation: C as before (region / point values); the maps L by ``Coefficients.matrix`` (constant, or numba at the
+  points, once); the lowering forms P_t^T L_t^T C L_u P_u with NumPy. Every quadrature point of an axisymmetric model
+  at r > 0 (checked).
+
 ## Decisions
 
 | Topic | Decision |

@@ -23,7 +23,7 @@ def _components(gf, n):
 
 def test_vector_potential_and_constant_flux_density(tmp_path):
     model = cartesian_model(3, 6, data=DATA)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     system.x.GetDataArray()[:] = project(system.forms, {"A": lambda p: np.array([-p[1], p[0], 0.0]) / 2}) \
         .GetDataArray()
     writer = Writer(system, "w", tmp_path, fields=("B", "H"))
@@ -39,7 +39,7 @@ def test_planar_component_and_electric_field_from_rates(tmp_path):
     """A_z = x in 2D: B = (0, -1, 0); its rate dA_z/dt = x: E = (0, 0, -x) in the conductor (x < 0.5), zero in the air
     (L2 of order 1 holds both, region by region)."""
     model = cartesian_model(2, 0, data=DATA)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     field = project(system.forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])}).GetDataArray()
     system.x.GetDataArray()[:] = field
     system.v.GetDataArray()[:] = field
@@ -68,7 +68,7 @@ def test_planar_component_and_electric_field_from_rates(tmp_path):
 def test_files(tmp_path, fmt):
     directory = Path(MPI.COMM_WORLD.bcast(str(tmp_path), root=0))
     model = cartesian_model(2, 0, data=DATA)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     writer = Writer(system, "res", directory, format=fmt, fields=("B",))
     writer.write()
     system.t = 0.5

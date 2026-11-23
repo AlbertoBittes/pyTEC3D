@@ -7,6 +7,7 @@ import pytest
 from fem_models import cartesian_model, form_value, project
 
 from pytec3d.fem import periodic
+from pytec3d.fem import selection as sel
 from pytec3d.fem._mfem import MPI
 from pytec3d.fem.system import LinearSystem, NonlinearSystem, System
 
@@ -22,13 +23,17 @@ def _parabola(p):
     return np.array([0.0, 0.0, p[0] * (1 - p[0])])
 
 
+def _square(p):
+    return np.array([0.0, 0.0, p[0] ** 2])
+
+
 def _cubic(p):
     return np.array([0.0, 0.0, p[0] ** 3])
 
 
 def _model(dim, element_type, js, order, n=3, mur=MUR, **kw):
     data = {"materials": {"1": {"mur": mur.tolist()}, "2": {"mur": mur.tolist()}}, **kw.pop("data", {})}
-    model = cartesian_model(dim, element_type, orders=(order, order), domains=CONDUCTORS, data=data, n=n, **kw)
+    model = cartesian_model(dim, element_type, order=order, domains=CONDUCTORS, data=data, n=n, **kw)
     model.array("elem", "Js")[:] = js
     return model
 
@@ -63,7 +68,7 @@ def test_planar_potential():
     """-d/dx(nu_yy dA_z/dx) = Js_z with A_z = x (1 - x): Js_z = 2 nu_yy (anisotropic: the y entry of nu)."""
     model = _model(2, 0, [0.0, 0.0, 2 * NU[1]], order=2)
     _fix(model, ["A_z"], _parabola, [1, 2, 3, 4])
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     _check(system, {"A": _parabola})
     assert system.info.converged
     # a block of the solution as a grid function: A_z(0.5, y) = 1/4
@@ -72,20 +77,22 @@ def test_planar_potential():
 
 
 def test_axisymmetric_potential():
-    """u = r A_z = r^3: -d/dr(nu_yy / r du/dr) = Js_z gives Js_z = -3 nu_yy (lz 2 pi on both sides)."""
-    model = _model(2, 1, [0.0, 0.0, -3 * NU[1]], order=3, data={"out_of_plane_length": 0.5})
-    _fix(model, ["A_z"], _cubic, [1, 2, 3, 4])
-    _check(LinearSystem(model), {"A": _cubic})
+    """A_z = r^2 (A_phi = -r^2): B_axis = -(1/r) d(r A_z)/dr = -3 r, Js_z = -d(nu_yy B_axis)/dr... = -3 nu_yy (lz 2 pi
+    r on both sides; the integrands are polynomials: the discrete solution is the exact one)."""
+    model = _model(2, 1, [0.0, 0.0, -3 * NU[1]], order=2, lz=0.5)
+    _fix(model, ["A_z"], _square, [1, 2, 3, 4])
+    _check(LinearSystem.of(model), {"A": _square})
 
 
 def test_periodic_planar_potential():
     """The same potential on a mesh periodic in y (MakePeriodic): fixed on x = 0, 1 only."""
-    def make(mesh):
-        return periodic.make_periodic(mesh, periodic.vertex_map(mesh, [1], [3], periodic.translation([0.0, 1.0])))
+    def make(model):
+        sel.select_pos(model, 1, (-1e-9, 1e-9), location="node")
+        periodic.PeriodicBoundary(model, dy=1.0)
 
     model = _model(2, 0, [0.0, 0.0, 2 * NU[1]], order=2, periodic=make)
     _fix(model, ["A_z"], _parabola, [2, 4])
-    _check(LinearSystem(model), {"A": _parabola})
+    _check(LinearSystem.of(model), {"A": _parabola})
     # 7 x 7 H1_2 nodes, the top row identified with the bottom one
     assert MPI.COMM_WORLD.allreduce(model.layout.block("A_z").size) == 7 * 6
 
@@ -95,7 +102,7 @@ def test_h1_vector_potential():
     -nu Laplacian A = (0, 0, 2 nu); AMG on the components as a system."""
     model = _model(3, 6, [0.0, 0.0, 2 / MU0], order=2, n=2, mur=np.eye(3))
     _fix(model, ["A_x", "A_y", "A_z"], _parabola, [1, 2, 3, 4, 5, 6])
-    _check(LinearSystem(model), {"A": _parabola})
+    _check(LinearSystem.of(model), {"A": _parabola})
 
 
 def test_edge_vector_potential():
@@ -103,7 +110,7 @@ def test_edge_vector_potential():
     discrete A is defined up to a gradient: its curl is checked (energy of the error)."""
     model = _model(3, 8, [0.0, 0.0, 2 * NU[1]], order=2, n=2)
     model.constraint("A").fix_boundary([1, 2, 3, 4, 5, 6], _parabola)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     x = system.solve()
     xe = project(system.forms, {"A": _parabola})
     e = model.layout.vector()
@@ -116,20 +123,20 @@ def test_newton_on_a_linear_problem():
     """Newton (tangent = secant without laws) solves a linear problem in one iteration, as the linear system."""
     model = _model(2, 0, [0.0, 0.0, 2 * NU[1]], order=2)
     _fix(model, ["A_z"], _parabola, [1, 2, 3, 4])
-    system = NonlinearSystem(model)
+    system = NonlinearSystem.of(model)
     _check(system, {"A": _parabola})
     assert system.newton_info.converged and system.newton_info.iterations == 1
 
 
 def test_essential_dofs_and_unsupported_systems():
     model = cartesian_model(3, 6, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}})
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     ess, values = system.essential()
     v = model.layout.block("V")
     assert np.array_equal(ess, v.offset + v.inactive_tdofs) and not values.any()
     assert system.mixed()
     with pytest.raises(NotImplementedError):
-        System(model).solve()
+        System.of(model).solve()
 
 
 @pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
@@ -146,10 +153,9 @@ def test_first_order_transient(cls, theta):
     def exact_z(t):
         return lambda p: exact(t)(p)[2]
 
-    data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}},
-            "out_of_plane_length": 2.0}
-    model = cartesian_model(2, 0, orders=(2, 2), domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3)
-    system = cls(model, theta=theta)
+    data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
+    model = cartesian_model(2, 0, order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
+    system = cls.of(model, theta=theta)
     assert system.time_order == 1
     system.x.GetDataArray()[:] = project(system.forms, {"A": exact(0.0)}).GetDataArray()
     system.v.GetDataArray()[:] = rate     # the initial rate (theta < 1 uses it)
@@ -178,8 +184,8 @@ def test_second_order_transient(monkeypatch):
     def exact(t):
         return lambda p: p[0] ** 2 + acc * t ** 2 / 2
 
-    model = cartesian_model(2, 99, orders=(2, 2), n=3)
-    system = LinearSystem(model)
+    model = cartesian_model(2, 99, order=2, n=3)
+    system = LinearSystem.of(model)
     assert system.time_order == 2
     system.x.GetDataArray()[:] = project(system.forms, {"PHI": exact(0.0)}).GetDataArray()
     system.a.GetDataArray()[:] = acc
@@ -204,7 +210,7 @@ def test_raviart_thomas_div_div(monkeypatch, dim):
                         "F": [{"coeff": "beta * np.array([x, y, z])", "test": "B"}]}})
     model = cartesian_model(dim, 99, n=2)
     model.constraint("B").fix_boundary(list(range(1, 2 * dim + 1)), lambda p: p)
-    _check(LinearSystem(model), {"B": lambda p: np.array([p[0], p[1], p[2] if dim == 3 else 0.0])})
+    _check(LinearSystem.of(model), {"B": lambda p: np.array([p[0], p[1], p[2] if dim == 3 else 0.0])})
 
 
 def test_discontinuous_field(monkeypatch):
@@ -214,15 +220,15 @@ def test_discontinuous_field(monkeypatch):
         "dof_fields": {"PHI": {"fec": "L2"}},
         "dof_kernels": {"K": [{"trial": "PHI", "coeff": "m", "test": "PHI"}],
                         "F": [{"coeff": "m * x", "test": "PHI"}]}})
-    model = cartesian_model(2, 99, orders=(2, 2), n=2)
-    _check(LinearSystem(model), {"PHI": lambda p: p[0]})
+    model = cartesian_model(2, 99, order=2, n=2)
+    _check(LinearSystem.of(model), {"PHI": lambda p: p[0]})
 
 
 def test_static_steps_do_not_assemble_the_transient_forms():
     data = {"materials": {"1": {"mur": 1.0, "rho": 1e-7}, "2": {"mur": 1.0, "rho": 1e-7}}}
     model = cartesian_model(2, 0, domains=("SOLID_CONDUCTOR",) * 2, data=data)
     model.constraint("A_z").fix_boundary([1, 2, 3, 4], lambda p: p[0])
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     system.solve()
     assert system.forms.has("C") and "C" not in system.forms._assembled
 
@@ -237,8 +243,9 @@ def test_cyclic_sector():
         r, phi = 1.0 + p[:, 0], theta * p[:, 1]
         return np.stack([r * np.cos(phi), r * np.sin(phi), p[:, 2]], axis=1)
 
-    def make(mesh):
-        return periodic.make_periodic(mesh, periodic.vertex_map(mesh, [2], [4], periodic.rotation([0, 0, 1], theta)))
+    def make(model):   # the masters: the cut phi = 0 (y = 0); 30 degrees about z
+        sel.select_pos(model, 1, (-1e-9, 1e-9), location="node")
+        periodic.PeriodicBoundary(model, dy=30.0, coordinate_system={"type": "z_axis_cylindrical"})
 
     def exact(p):
         r = np.hypot(p[0], p[1])
@@ -248,7 +255,7 @@ def test_cyclic_sector():
     for name, value in (("A_r", 0.0), ("A_z", 0.0), ("A_phi", lambda p: np.hypot(p[0], p[1]) / 3
                                                        + 2 / (3 * np.hypot(p[0], p[1])))):
         model.constraint(name).fix_boundary([3, 5], value)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     x = system.solve()
     xe = project(system.forms, {"A": exact})
     assert _max(x.GetDataArray() - xe.GetDataArray()) <= 1e-3 * _max(xe.GetDataArray())

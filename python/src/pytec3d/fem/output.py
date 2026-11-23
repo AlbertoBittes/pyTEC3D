@@ -4,7 +4,7 @@ No nodal or centroidal averaging:
 
 * DOF fields in their own spaces: ND / RT fields as they are, the components of an H1 / L2 field as one vector grid
   function (its blocks share one space: ordered by nodes), a single component as a scalar named after it (``A_z``);
-* output fields (B, H, E, Jt, ... of the element types: outputs.py) L2-projected element by element on a
+* output fields (B, H, E, Jt, ... of the formulation: outputs.py) L2-projected element by element on a
   discontinuous space of the model order: their values at the quadrature points integrated against the L2 basis with
   the quadrature's rules (one linear form per component, per element geometry), then MFEM's ``DGMassInverse``.
 
@@ -29,7 +29,7 @@ from .system import System
 
 
 class Writer:
-    """Writes a system's solution and output fields (default: every output field of the model's element types)."""
+    """Writes a system's solution and output fields (default: every output field of the formulation)."""
 
     def __init__(self, system: System, name: str, directory: str | Path = "output", format: str = "paraview",
                  fields: tuple[str, ...] | None = None):
@@ -37,8 +37,8 @@ class Writer:
         model = system.model
         mesh = model.mesh
         self.outputs = Outputs(system.layout, system.forms.coefficients)
-        types = {r.element_type.name: r.element_type for r in model.regions}
-        available = list(dict.fromkeys(f for t in types.values() for f in t.output_fields))
+        etype = model.element_type
+        available = list(etype.output_fields)
         self.fields = available if fields is None else [f for f in fields if f in available]
         Path(directory).mkdir(parents=True, exist_ok=True)
         if format == "paraview":
@@ -67,8 +67,7 @@ class Writer:
         self.projection = Projection(model, system.forms.coefficients)
         self.l2 = self.projection.l2
         for f in self.fields:
-            rank = next(t.output_fields[f].rank for t in types.values() if f in t.output_fields)
-            n = 3 ** rank
+            n = 3 ** etype.output_fields[f].rank
             self._register(f, mfem.ParGridFunction(self._space(self.l2, n) if n > 1 else self.l2))
 
     def _keep_(self, obj: Any) -> Any:
@@ -102,7 +101,7 @@ class Writer:
             self.gridfunctions[f].GetDataArray()[:] = self.project(self.values(f)).reshape(-1)
 
     def values(self, name: str) -> np.ndarray:
-        """An output field at every quadrature point, (points, components): the sum over the element types having it."""
+        """An output field at every quadrature point, (points, components)."""
         s = self.system
         return self.outputs.model_field(s.model, name, (s.x, s.v, s.a))
 

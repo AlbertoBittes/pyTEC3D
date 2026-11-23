@@ -1,5 +1,5 @@
-# pytec3d-element-library: the JSON element library of pyTEC3D (domains, fields, element types, nonlinear laws), shared by
-# the C++ solver (pytec3d-solver, which compiles it into its module) and the Python API (pytec3d, which reads it).
+# pytec3d-element-library: the JSON element library of pyTEC3D (domains, fields, element types, nonlinear laws), read by
+# the solver (pytec3d.fem.library).
 # Data only: pip install ./element_library
 [build-system]
 requires = ["setuptools>=77"]

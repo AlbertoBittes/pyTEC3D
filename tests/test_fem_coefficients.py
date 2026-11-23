@@ -22,8 +22,12 @@ def _rz(angle):
     return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
 
 
-def _setup(rotations=None, element_type=6, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=DATA):
-    model = cartesian_model(3, element_type, domains=domains, data=data, rotations=rotations)
+#: a cylindrical frame about the z axis through (-1, -1): its rotation varies with the element centre
+CYLINDER = {"type": "z_axis_cylindrical", "origin": [-1.0, -1.0, 0.0]}
+
+
+def _setup(frame=None, element_type=6, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=DATA):
+    model = cartesian_model(3, element_type, domains=domains, data=data, frame=frame)
     return model, Coefficients(model), library.element_type(element_type)
 
 
@@ -57,15 +61,15 @@ def test_quadrature_matches_the_quadrature_space():
 
 
 def test_region_values_rotate_parameters_before_the_expressions():
+    """A Cartesian frame (one rotation): region values, the properties rotated before the expressions."""
     R = _rz(0.3)
-    model, coeffs, etype = _setup(rotations=lambda c: np.tile(R, (len(c), 1, 1)))
+    model, coeffs, etype = _setup(frame={"type": "cartesian", "matrix": R.tolist()})
     solid = [r for r in model.regions if r.domain == "SOLID_CONDUCTOR"]
     nu = coeffs.value(etype, "nu", model.regions)
     assert nu.level == "region"
     nu_global = R @ np.linalg.inv(MU0 * MUR) @ R.T
     for r in model.regions:
-        if len(_local(model, [r])):   # a region without local elements has no rotation on this rank
-            assert np.allclose(nu.region_values[r.attribute], nu_global)
+        assert np.allclose(nu.region_values[r.attribute], nu_global)
     # the global z column of the rotated conductivity, not the rotated local column
     sz = coeffs.value(etype, "sigma[:, 2]", solid)
     c = coeffs.mfem(nu)
@@ -80,11 +84,14 @@ def test_region_values_rotate_parameters_before_the_expressions():
 
 
 def test_varying_coordinate_systems_and_coordinates_are_point_values():
-    model, coeffs, etype = _setup(rotations=lambda c: np.array([_rz(np.pi * y) for y in c[:, 1]]))
+    """A cylindrical frame: one rotation per element, at its centre (the element values on its points)."""
+    from pytec3d.coordinate_system import coordinate_system_from_dict
+    model, coeffs, etype = _setup(frame=CYLINDER)
     nu = coeffs.value(etype, "nu", model.regions)
     assert nu.level == "point"
     q = coeffs.quadrature
-    R = model.element_rotations[q.element]
+    centres = model.topology.centres("elem")
+    R = coordinate_system_from_dict(CYLINDER).local_to_global_matrices(centres)[q.element]
     expected = np.einsum("nij,jk,nlk->nil", R, np.linalg.inv(MU0 * MUR), R)
     assert np.allclose(nu.points, expected)
     c = coeffs.mfem(nu)
@@ -110,6 +117,25 @@ def test_element_loads_follow_the_model_arrays():
     assert np.allclose(js.points[~inside], 0.0)
     for e in _local(model, conductor)[-1:]:
         assert np.allclose(_at(model, coeffs, c, int(e), 0, (3,)), loads[e])
+
+
+def test_element_loads_in_the_material_frame():
+    """An azimuthal coil current given in cylindrical components ([0, J, 0]): the global J e_phi of each element, at its
+    centre, re-rotated at every update."""
+    from pytec3d.coordinate_system import coordinate_system_from_dict
+    model, coeffs, etype = _setup(frame=CYLINDER, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
+    conductor = [r for r in model.regions if r.domain == "STRANDED_CONDUCTOR"]
+    js = coeffs.value(etype, "Js", conductor)
+    loads = model.array("elem", "Js")
+    loads[:] = [0.0, 2.0, 0.0]
+    coeffs.update()
+    q = coeffs.quadrature
+    inside = np.isin(model.attributes[q.element], [r.attribute for r in conductor])
+    R = coordinate_system_from_dict(CYLINDER).local_to_global_matrices(model.topology.centres("elem"))
+    assert np.allclose(js.points[inside], 2.0 * R[q.element[inside], :, 1])   # 2 e_phi at the element centre
+    loads[:] = [0.0, 0.0, 3.0]                                               # a later step: along the axis
+    coeffs.update()
+    assert np.allclose(js.points[inside], [0.0, 0.0, 3.0])
 
 
 def test_overrides_replace_an_expression_on_their_regions():

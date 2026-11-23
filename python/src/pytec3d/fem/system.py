@@ -1,7 +1,14 @@
 """The discrete system of a model: its unknowns, forms, essential DOFs and solution, solved by ``System.solve()``.
 
-* ``System(model)``: the block layout of the model's DOF fields (blocks.py), the forms of their kernels (forms.py),
-  the solution ``x`` (a block vector of true DOFs) and the shared machinery of the solves:
+* ``System(formulation, order, out_of_plane_length)``: the formulation is an element type of the library (``"Elem8"``
+  or 8: 3D A-V with edge A, ``"Elem1"``: 2D axisymmetric A-V, ...: an axisymmetric model is an axisymmetric
+  formulation), of finite elements of one ``order``; ``out_of_plane_length`` is ``lz`` of the 2D formulations (the
+  length of a planar model, the fraction of the revolution of an axisymmetric one).
+* ``load_model(model)``: the model is loaded (Model.load: its materials and coordinate systems frozen), then the block
+  layout of its DOF fields (blocks.py), the coefficients of the materials (evaluated once, coefficients.py), the forms
+  of their kernels (forms.py), the solution ``x`` (a block vector of true DOFs) and the shared machinery of the solves.
+  Loads, boundary conditions and couplings are set on the model after it (selection.py), and may change between the
+  steps:
 
   - essential true DOFs (``essential``): the inactive DOFs of every block (zero: outside the field's regions) and the
     fixed DOFs of the block constraints of the model (``Model.constraint(block).fix_boundary(...)``). Periodicity is
@@ -19,7 +26,7 @@
 
 * Time: the state is the solution ``x`` (u), its rates ``v``, ``a`` and the time ``t``; ``solve()`` is a static
   step (v = a = 0), ``solve(dt)`` a transient step of the time scheme (time_scheme.py: theta method for first order
-  types, Newmark for second order ones; the order of the model is the highest of its element types). The scheme writes
+  formulations, Newmark for second order ones). The scheme writes
   v = c_v u + h_v and a = c_a u + h_a with the history h of the state at the start of the step: a step solves
   M a + C v + K u = F, i.e. the effective matrix K + c_v C + c_a M with the right-hand side F - C h_v - M h_a; v and
   a follow from u. Initial conditions: set ``x``, ``v``, ``a`` before the first step; loads and essential values are
@@ -47,6 +54,7 @@ from typing import Any
 
 import numpy as np
 
+from . import library
 from ._mfem import MPI, int_array, mfem
 from .coefficients import Coefficients
 from .couplings import prolongation
@@ -54,6 +62,7 @@ from .fieldsplit import FieldSplit
 from .forms import Forms
 from .laws import Laws
 from .model import Model
+from .quadrature import Quadrature
 from .time_scheme import TimeScheme
 
 
@@ -78,29 +87,81 @@ def eliminate(A: Any, ess: np.ndarray, x: Any, b: Any) -> Any:
 
 
 class System:
-    """The discrete system of a model (see the module documentation); ``solve()`` by the subclasses."""
+    """The discrete system of a formulation on a model (see the module documentation); ``solve()`` by the
+    subclasses."""
 
-    def __init__(self, model: Model, forms: Forms | None = None, rel_tol: float = 1e-12, max_iter: int = 2000,
-                 print_level: int = 0, theta: float = 1.0, beta: float = 0.25, gamma: float = 0.5):
-        self.model = model
-        self.layout = model.layout
-        self.forms = forms or Forms(model)
+    def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0,
+                 quadrature_order: int | None = None, rel_tol: float = 1e-12, max_iter: int = 2000,
+                 print_level: int = 0, theta: float = 1.0, beta: float = 0.25, gamma: float = 0.5,
+                 model: Model | None = None):
+        self.element_type = library.element_type(formulation)
+        self.order = int(order)
+        self.out_of_plane_length = float(out_of_plane_length)
+        self.quadrature_order = quadrature_order
         self.rel_tol, self.max_iter, self.print_level = rel_tol, max_iter, print_level
         self.theta, self.beta, self.gamma = theta, beta, gamma
+        #: the time order of the formulation
+        self.time_order = self.element_type.time_order
+        self.model: Model | None = None
+        self.info: SolveInfo | None = None
+        #: the matrix being solved (the Jacobian of Newton's method: read by the field split's SetOperator)
+        self.current_matrix: Any = None
+        self._coupling: Any = False
+        self._coupling_key = 0
+        if model is not None:
+            self.load_model(model)
+
+    def load_model(self, model: Model, forms: Forms | None = None, comm: Any = None) -> None:
+        """Loads @p model (Model.load: its materials are fixed from now on; a model already loaded with the system's
+        formulation, order and out-of-plane length is taken as it is; a serial model is distributed over @p comm,
+        default COMM_WORLD): the layout, the coefficients and the forms, the state (zero). @p forms: forms built on the
+        loaded model. Collective."""
+        if self.model is not None:
+            raise SolveError("the system has a model already")
+        mine = (self.element_type.name, self.order, self.out_of_plane_length)
+        if model.loaded is None:
+            model.load(self.element_type, self.order, self.out_of_plane_length, comm)
+        elif (model.loaded.element_type.name, model.loaded.order, model.loaded.out_of_plane_length) != mine:
+            raise SolveError(f"the model is loaded with {model.loaded}, the system is {mine}")
+        if forms is None:
+            forms = self._forms(model, Coefficients(model, Quadrature(model, self.quadrature_order)))
+        elif forms.model is not model:
+            raise SolveError("the forms are not built on this model")
+        self.model = model
+        self.layout = model.layout
+        self.forms = forms
         comm = model.mesh.GetComm()
         self.comm = comm if hasattr(comm, "allreduce") else MPI.COMM_WORLD
-        #: the time order of the model: the highest of its element types
-        self.time_order = max((r.element_type.time_order for r in model.regions), default=0)
         #: the state: the solution u, its first and second time derivatives (true DOFs of the block vector), the time
         self.x = self.layout.vector()
         self.v = self.layout.vector()
         self.a = self.layout.vector()
         self.t = 0.0
-        self.info: SolveInfo | None = None
-        #: the couplings' prolongation (P, local reduced size, kept DOFs mask), None without couplings
-        self.coupling = prolongation(model)
-        #: the matrix being solved (the Jacobian of Newton's method: read by the field split's SetOperator)
-        self.current_matrix: Any = None
+
+    def _forms(self, model: Model, coefficients: Coefficients) -> Forms:
+        return Forms(model, coefficients)
+
+    @classmethod
+    def of(cls, target: Model | Forms, **kwargs: Any) -> System:
+        """A system of the formulation, order and out-of-plane length a model is loaded with, on the model (@p
+        target) or on forms built on it."""
+        forms = target if isinstance(target, Forms) else None
+        model = target.model if forms is not None else target
+        loaded = model.loaded
+        if loaded is None:
+            raise SolveError("System.of: the model is not loaded")
+        system = cls(loaded.element_type.name, loaded.order, loaded.out_of_plane_length, **kwargs)
+        system.load_model(model, forms)
+        return system
+
+    @property
+    def coupling(self) -> Any:
+        """The couplings' prolongation (P, local reduced size, kept DOFs mask), None without couplings: made on first
+        use and again when couplings are added (they are set after the model is loaded). Collective."""
+        key = len(self.model.couplings)
+        if self._coupling is False or self._coupling_key != key:
+            self._coupling, self._coupling_key = prolongation(self.model), key
+        return self._coupling
 
     def solve(self, dt: float | None = None) -> Any:
         """Solves a static step (@p dt None) or a transient step of @p dt: the solution in ``x`` (returned)."""
@@ -139,7 +200,7 @@ class System:
         system gets the given value once per set (a conductor's current set on its elements). Collective."""
         L = np.zeros(self.layout.size)
         mask = np.zeros(self.layout.size)
-        for name, load in self.model.loads.items():
+        for name, load in self.model.loads.items():   # (Model.load_values)
             b = self.layout.block(name)
             tdofs = load.true_dofs()
             values = load.true_values()   # collective: on every rank
@@ -346,17 +407,18 @@ class NonlinearSystem(System):
     """MFEM's NewtonSolver on R(u) = K u + C v(u) + M a(u) - F with the tangent K_t + c_v C_t + c_a M_t: converged
     when ||R|| <= newton_rel_tol ||R(u_0)|| or <= newton_abs_tol."""
 
-    def __init__(self, model: Model, forms: Forms | None = None, newton_rel_tol: float = 1e-10,
-                 newton_abs_tol: float = 0.0, newton_max_iter: int = 20, **kwargs: Any):
+    def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0,
+                 newton_rel_tol: float = 1e-10, newton_abs_tol: float = 0.0, newton_max_iter: int = 20,
+                 **kwargs: Any):
         self.laws: Laws | None = None
-        if forms is None:   # the laws override their coefficients before the forms are built
-            coefficients = Coefficients(model)
-            self.laws = Laws(model, coefficients)
-            forms = Forms(model, coefficients)
-        super().__init__(model, forms, **kwargs)
         self.newton_rel_tol, self.newton_abs_tol, self.newton_max_iter = newton_rel_tol, newton_abs_tol, newton_max_iter
         self.newton_info: SolveInfo | None = None
         self._step: tuple[TimeScheme, Any, Any] | None = None
+        super().__init__(formulation, order, out_of_plane_length, **kwargs)
+
+    def _forms(self, model: Model, coefficients: Coefficients) -> Forms:
+        self.laws = Laws(model, coefficients)   # the laws override their coefficients before the forms are built
+        return Forms(model, coefficients)
 
     def update(self, x: Any) -> None:
         """Evaluates the laws at the iterate @p x (with its rates v(x), a(x) of the step) and re-evaluates the

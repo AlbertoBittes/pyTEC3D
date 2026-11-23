@@ -1,74 +1,48 @@
 # pyTEC3D
 
-python Tokamak Eddy-currents Code 3D: A finite-element code for electromagnetic simulation of plasma equilibria and disruptions.
+python Tokamak Eddy-currents Code 3D: a finite-element code for the electromagnetic simulation of plasma equilibria
+and disruptions.
 
-Formulations: A, V-A (2D and 3D, nodal and edge elements, stranded coils with circuits, time-integrated variants), the
-reduced scalar potential with its source field (`PHI3D_nodal`), and the T-phi (H) formulation in 3D, 2D and
-axisymmetric (`TPHI3D_edge`, `TPHI2D_edge`: cuts, fixed-T coils, superconductor power laws with Jc(B)); nonlinear
-laws (B-H curves, power laws) solved by Newton.
+This branch (`pymfem-api`) is the new major version: a pure Python solver on MFEM through PyMFEM (no VTK, no C++
+solver). The previous implementation (pyTEC3D 0.5: VTK API, C++ / libMesh / MFEM solver, conda packages, examples and
+documentation) lives on `main` and in the history of this branch.
 
-## Supported platforms
+## Structure
 
-- Linux and Windows (x86_64), through the conda packages
-- Python 3.12 (the Python of ParaView)
+- `python/src/pytec3d/fem/`: the solver. The model (`model.py`: an MFEM parallel mesh, the material of each element as
+  its attribute, the model data), the selections (`selection.py`), the solver (`solver.py`: the orchestrator of an
+  analysis - formulation, order, `load_model`, steps, output), the systems (`system.py`: linear and Newton solves,
+  time steps), the element library lowered to MFEM integrators
+  (`library.py`, `coefficients.py`, `forms.py`, `blocks.py`), nonlinear laws (`laws.py`), couplings, periodicity,
+  outputs (`outputs.py`, `output.py`: ParaView / VisIt), mesh conversion to MFEM (`convert.py`, serial).
+- `python/src/pytec3d/coordinate_system.py`: coordinate systems (for the element rotations of an analysis).
+- `python/src/pytec3d/resources/model_data.json`: an example of model data.
+- `element_library/`: the JSON element library (distribution `pytec3d-element-library`): domains, fields, element types
+  (the formulations), nonlinear laws.
+- `tests/`: the tests of the solver (`pytest`, also under `mpirun -np N`).
+- `pyTEC3D_APDL_benchmarks/`: the MAPDL benchmarks (submodule).
+- `docs/design_pymfem_api.md`: the design of the transition and its decisions.
 
-## Project structure
+## Usage
 
-Three independent distributions, built from this repository:
+```python
+from pytec3d.fem import selection as sel
+from pytec3d.fem.solver import Solver
 
-- `python/`: the Python API (distribution `pytec3d`, `python/pyproject.toml`), pure Python
-  (`from pytec3d import Solver, Model, selection`). In `python/src/pytec3d`:
-
-  - `model`, `solver`: the model (mesh + model data) and its solution;
-  - `selection`, `mesh`, `model_edit`, `coordinate_system`, `tree_gauge`: model preparation;
-  - `algorithm`: plasma equilibrium and evolution;
-  - `solver_input`: the NumPy views of the mesh arrays handed to the solver;
-  - `pytec3d_paraview_plugin`: ParaView filter Set Value On Selection and console helpers;
-  - `mesh_converter`: ANSYS `.cdb` to `.vtu` conversion (`pytec3d-convert-cdb`);
-  - `resources`: an example of model data.
-
-- `solver/`: the C++ solver, its own project (distribution `pytec3d-solver`, `solver/pyproject.toml`): a core library
-  that depends neither on Python nor on VTK (it works on views of the caller's arrays, `solver/include/model_input.h`),
-  its pybind11 module `pytec3d_solver.pytec3d_solver`, the MFEM build it links (`solver/mfem/`) and a C++ example.
-  See `docs/solver_interface.rst`.
-- `element_library/`: the JSON element library (distribution `pytec3d-element-library`), shared by the API, which reads
-  it, and the solver, which compiles it into its module.
-
-And around them:
-
-- `conda/`: the conda packages (`recipe.yaml`, rattler-build): `pytec3d` = `pytec3d-base` (the API) + `pytec3d-solver`
-  (+ `pytec3d-element-library`, `pytec3d-mfem`), with the build scripts of the solver (`build_windows.sh`: the MSYS2
-  build of the Windows solver); `.github/workflows/conda.yml` builds them for Linux and Windows.
-- `examples/`: commented example analyses (2D and 3D coils, an electromagnet, ITER equilibria and vertical
-  displacements in 2D and 3D, the scalar-potential formulations: an iron frame, a ring with a cut, a fixed-T coil, a
-  superconducting wire and bulk), each with its mesh, model data and `macro.py`.
-- `docs/`: the documentation (Sphinx), with the tutorial notebooks in `docs/tutorials`.
-- `tests/test_benchmarks.py`: the validation of an installation, which runs the benchmark repository.
-- `VERSION`: the version of pyTEC3D, its single source. `python tools/set_version.py X.Y.Z` writes it and copies it into
-  the build files (the three `pyproject.toml`, `conda/recipe.yaml`); `tests/test_version.py` and the CI check that they
-  agree, and that a release tag `vX.Y.Z` matches it.
-- `pyTEC3D_APDL_benchmarks/` (git submodule): the benchmarks against ANSYS MAPDL and APEC, with the stored reference
-  results (no ANSYS needed to validate pyTEC3D) and the tools for parametric studies.
-- `environment.yml`: the conda environment to develop pyTEC3D (`docs/installation.rst`, "Development").
-
-## Installation (conda, Linux and Windows)
-
-```bash
-conda create -n pytec3d -c <channel> -c conda-forge python=3.12 pytec3d   # API + solver + MPI
-conda install -c <channel> -c conda-forge pytec3d-base                     # or the Python API alone
+solver = Solver("Elem8", order=2)               # the formulation (element type) and the order
+model = solver.load_model("coil")               # the model files (an MFEM data collection); materials fixed from here
+sel.select_all(model)
+sel.select_ext(model, "edge")
+sel.set_boundary_condition(model, "A", 0.0)
+solver.solve()
+solver.write_output("coil")
 ```
 
-The Python API alone also installs with pip, from the root of the repository: `pip install ./element_library ./python`.
-The `.cdb` converter needs `pip install --no-deps ansys-mapdl-reader appdirs tqdm` after pytec3d.
+Model data (JSON): `materials` (per material id: its `domain`, its properties, its `coordinate_system`),
+`dof_couplings`, `nonlinear_laws` (per material id), `coordinate_systems`, stored with the mesh and the arrays in the model files: one MFEM data collection (VisIt / GLVis
+open it). ANSYS `.cdb`, VTU and Gmsh meshes are converted to it (`python -m pytec3d.fem.convert mesh.cdb`: the mesh,
+the materials, the components).
 
-## Development
+## Requirements
 
-```bash
-git clone https://github.com/AlbertoBittes/pyTEC3D.git && cd pyTEC3D
-git submodule update --init pyTEC3D_APDL_benchmarks
-conda env create -f environment.yml && conda activate pytec3d-dev
-pip install --no-deps -e ./element_library -e ./python       # the API from the sources
-rattler-build build -r conda/recipe.yaml -c conda-forge       # the packages, solver included, into output/
-conda install -c ./output -c conda-forge pytec3d-solver       # the solver just built
-python pyTEC3D_APDL_benchmarks/bench.py validate              # the validation against the benchmarks
-```
+Python 3.12, NumPy, mpi4py, numba, MFEM 4.10 (parallel, with hypre and MUMPS) and PyMFEM 4.10 built against it.

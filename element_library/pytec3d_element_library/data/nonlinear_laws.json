@@ -1,7 +1,6 @@
 {
     "nonlinear_laws": {
         "bh_curve": {
-            "source": "mat",
             "input": "B",
             "curve": {
                 "x": "B",
@@ -28,7 +27,6 @@
                 "Elem13",
                 "Elem5"
             ],
-            "source": "mat",
             "input": "H",
             "curve": {
                 "x": "H",
@@ -54,7 +52,6 @@
                 "Elem10",
                 "Elem11"
             ],
-            "source": "mat",
             "input": "E",
             "curve": {
                 "x": "E",
@@ -77,7 +74,6 @@
                 "Elem4",
                 "Elem5"
             ],
-            "source": "mat",
             "input": "Jt",
             "curve": {
                 "x": "J",
@@ -100,7 +96,6 @@
                 "Elem4",
                 "Elem5"
             ],
-            "source": "mat",
             "input": "Jt",
             "inputs": [
                 "H"
@@ -134,7 +129,6 @@
                 "Elem4",
                 "Elem5"
             ],
-            "source": "mat",
             "input": "Jt",
             "inputs": [
                 "H"

@@ -1,27 +1,35 @@
 """The coefficients of the kernels: expressions of the element types evaluated on the model, as MFEM coefficients.
 
-A kernel coefficient is an expression of its element type (``"lz * nu"``). On a set of regions it is a :class:`Value`,
-always the full 3D value (a number, a 3-vector, a 3 x 3 tensor) in global coordinates, at one of two levels:
+A kernel coefficient is an expression of the formulation (the model's element type, ``"lz * nu"``). On a set of
+regions it is a :class:`Value`, always the full 3D value (a number, a 3-vector, a 3 x 3 tensor) in global coordinates,
+at one of two levels:
 
-* ``region``: one value per region, evaluated once with NumPy - constants, region parameters (material, real constants)
-  and expressions of them;
+* ``region``: one value per region, evaluated once with NumPy - constants, material properties and expressions of
+  them;
 * ``point``: one value per quadrature point, evaluated by numba-compiled code (the expressions translated as they are:
   ``@``, ``np.linalg``, ``a if c else b``) - needed as soon as the value reads an element load, a vector / tensor
-  parameter whose element coordinate systems vary inside a region, the coordinates ``x``, ``y``, ``z``, ``r`` or a
+  material property in a curvilinear frame (its rotation varies per element), the coordinates ``x``, ``y``, ``z``,
+  ``r`` or a
   point override (the secant / tangent of a nonlinear law). Per region, the compiled code runs once per element when
   only element values vary (loads, rotated parameters: broadcast to the element's points), else once per point.
 
-The level is decided over all the ranks (``value`` is collective).
+The level is decided over all the ranks (``value`` is collective). The values are evaluated when they are built (the
+model is loaded: its materials are fixed); a point value is *dynamic* when it reads an element load or a point override
+(a law): only those are re-evaluated by ``update`` - the coefficients of linear materials are computed once.
 
-Parameters are given in the element coordinate system and rotated to global before the expressions are evaluated
-(vector R v, tensor R T R^T): ``sigma[:, 2]`` is the global z column. Element loads likewise, per element.
+Material properties are given in the material's frame (Model.frame: its ``coordinate_system``) and rotated to global
+before the expressions are evaluated (vector R v, tensor R T R^T): ``sigma[:, 2]`` is the global z column. A Cartesian
+frame is one rotation (region values stay region values), a curvilinear one a rotation per element at its centre
+(evaluated once). The element loads (Js, ...) of a material's elements are in its frame too: rotated the same way at
+every update (a coil current in cylindrical components).
 
 ``Coefficients.mfem(value, transform)`` makes the MFEM coefficient of a linear ``transform`` of the 3D value (the
 projection of the kernel lowering, a batched NumPy function; identity by default): region values become piecewise
 constant coefficients (PWConst / PWVector / PWMatrixCoefficient), point values QuadratureFunction coefficients on the
 model's :class:`Quadrature` (a matrix: a MatrixArrayCoefficient of scalar ones). The integrators using point
 coefficients must integrate with ``Quadrature.rule(geometry)``: a QuadratureFunction coefficient reads its values by
-point index. ``Coefficients.update()`` re-evaluates the point values in place (element loads, law overrides).
+point index. ``Coefficients.update()`` re-evaluates the dynamic point values in place (element loads, law
+overrides).
 
 PyMFEM does not keep the objects a coefficient refers to alive: the :class:`Coefficients` holder keeps them.
 """
@@ -38,48 +46,11 @@ from . import expressions as ex
 from . import library
 from ._mfem import MPI, mfem
 from .model import Model, ModelError, Region
+from .quadrature import Quadrature
 
-#: the symbols of the quadrature point coordinates (r: the radius x of an axisymmetric model)
+#: the symbols of the quadrature point coordinates (r: the radius of an axisymmetric model, hypot(x, y) in 3D, x in 2D)
 POINT_SYMBOLS = ("x", "y", "z", "r")
 _BUILTINS = frozenset(ex.NAMESPACE)
-
-
-class Quadrature:
-    """The quadrature of a model: one rule per element geometry of one order, its QuadratureSpace, and per point its
-    element and its coordinates (3D: zero beyond the space dimension)."""
-
-    def __init__(self, model: Model, order: int | None = None):
-        self.model = model
-        mesh = model.mesh
-        q = order if order is not None else model.data.get("quadrature_order")
-        self.order = int(q) if q is not None else 2 * model.order + model.topology.mesh_order
-        self.space = mfem.QuadratureSpace(mesh, self.order)
-        ne = mesh.GetNE()
-        geometries = model.topology._geometries("elem") if ne else np.zeros(0, dtype=np.int64)
-        counts = np.zeros(ne, dtype=np.int64)
-        for g in np.unique(geometries):
-            counts[geometries == g] = self.rule(int(g)).GetNPoints()
-        self.offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-        self.size = int(self.offsets[-1])
-        if self.size != self.space.GetSize():
-            raise ModelError(f"quadrature: {self.size} points counted, {self.space.GetSize()} in the QuadratureSpace")
-        #: the local element of each point
-        self.element = np.repeat(np.arange(ne), counts)
-        sdim = mesh.SpaceDimension()
-        qf = mfem.QuadratureFunction(self.space, sdim)
-        position = mfem.PositionVectorCoefficient(sdim)
-        position.Project(qf)
-        self.coordinates = np.zeros((self.size, 3))
-        self.coordinates[:, :sdim] = np.asarray(qf.GetDataArray()).reshape(self.size, sdim)
-
-    def rule(self, geometry: int) -> Any:
-        """The integration rule of an element geometry (the one of the QuadratureSpace)."""
-        return mfem.IntRules.Get(int(geometry), self.order)
-
-    def points(self, attributes: Iterable[int]) -> np.ndarray:
-        """The points of the local elements of the given attributes."""
-        elems = np.isin(self.model.attributes, np.fromiter(attributes, dtype=np.int64))
-        return np.nonzero(elems[self.element])[0]
 
 
 @dataclass
@@ -93,9 +64,12 @@ class Value:
     level: str                                                # "region" | "point"
     region_values: dict[int, np.ndarray] = field(default_factory=dict)
     points: np.ndarray | None = None                          # (N, 3 ...): every point of the model, zero elsewhere
+    dynamic: bool = False                                     # reads element loads / point overrides (laws)
     _evaluators: list[tuple[np.ndarray, Callable[[], np.ndarray]]] = field(default_factory=list, repr=False)
 
     def update(self) -> None:
+        if not self.dynamic:
+            return
         for idx, evaluate in self._evaluators:
             self.points[idx] = evaluate()
 
@@ -104,13 +78,17 @@ class Coefficients:
     """Evaluates the expressions of the element types on a model and makes their MFEM coefficients (kept alive)."""
 
     def __init__(self, model: Model, quadrature: Quadrature | None = None):
+        self.etype = model.element_type   # (the model is loaded)
         self.model = model
         self.quadrature = quadrature or Quadrature(model)
         self.keep: list[Any] = []
         #: point overrides: name -> (values on every point, attributes where they replace the expression)
         self.overrides: dict[str, tuple[np.ndarray, frozenset[int]]] = {}
         self._parameters = {r.attribute: model.region_parameters(r) for r in model.regions}
+        #: the frame of each region's material (_frame)
+        self._frames: dict[int, tuple[str, Any]] = {}
         self._values: dict[tuple, Value] = {}
+        self._matrices: dict[tuple, np.ndarray] = {}
         #: (the ids of the values a point coefficient is made of, its refresh)
         self._refreshers: list[tuple[frozenset[int], Callable[[], None]]] = []
 
@@ -147,7 +125,8 @@ class Coefficients:
             e = etype.expressions.get(name)
             if e is not None and name not in overridden:
                 if region.domain not in e.domains:
-                    raise ModelError(f"TYPE {region.type_id}: '{name}' is not defined in the {region.domain} domain")
+                    raise ModelError(f"MATERIAL {region.material}: '{name}' is not defined in the {region.domain} "
+                                     "domain")
                 for s in sorted(e.symbols):
                     visit(s)
                 chain.append(name)
@@ -167,22 +146,47 @@ class Coefficients:
         p = etype.parameters.get(leaf)
         if p is None:
             return False
-        return p.source == "element" or (p.rank > 0 and self.model.rotation(region) is None)
+        return p.source == "element" or (p.rank > 0 and self._frame(region)[0] == "elements")
 
     def _uniform(self, etype: library.ElementType, region: Region, leaf: str) -> Any:
         """The value of a leaf constant in the region (parameters rotated to global)."""
         if leaf in etype.constants:
             return etype.constants[leaf]
-        if leaf == "lz" and etype.geometry in ("planar", "axisymmetric"):
+        if leaf == "lz" and etype.geometry == "planar":
             return self.model.lz
         p = etype.parameters.get(leaf)
         if p is None:
-            raise ModelError(f"TYPE {region.type_id}: unknown symbol '{leaf}' of {etype.name}")
+            raise ModelError(f"MATERIAL {region.material}: unknown symbol '{leaf}' of {etype.name}")
         params = self._parameters[region.attribute]
         if leaf not in params:
-            raise ModelError(f"TYPE {region.type_id} (MATERIAL {region.material}, CONSTANT {region.constant}): "
-                             f"the parameter '{leaf}' is undefined, a kernel of the {region.domain} domain needs it")
-        return _rotate(np.asarray(params[leaf], dtype=float), self.model.rotation(region))
+            raise ModelError(f"MATERIAL {region.material} ({region.domain}): the property '{leaf}' is undefined, "
+                             f"{etype.name} needs it in the {region.domain} domain")
+        kind, rotation = self._frame(region)
+        if kind == "elements":
+            raise ModelError(f"MATERIAL {region.material}: '{leaf}' in a curvilinear frame taken as a region value")
+        return _rotate(np.asarray(params[leaf], dtype=float), rotation)
+
+    def _frame(self, region: Region) -> tuple[str, Any]:
+        """The frame of a region's material: ("constant", R) - the global system (R None) or a Cartesian one - or
+        ("elements", R) - a curvilinear one, one rotation per element at its centre (R: every local element, 3, 3,
+        the identity outside the region; local to global, evaluated once)."""
+        if region.attribute not in self._frames:
+            from pytec3d.coordinate_system import CartesianCoordinateSystem
+            cs = self.model.frame(region)
+            if cs is None:
+                self._frames[region.attribute] = ("constant", None)
+            elif isinstance(cs, CartesianCoordinateSystem):
+                self._frames[region.attribute] = ("constant", np.asarray(cs.local_to_global_cart, dtype=float))
+            else:
+                ne = self.model.mesh.GetNE()
+                rotations = np.tile(np.eye(3), (ne, 1, 1))
+                rows = np.nonzero(self.model.attributes == region.attribute)[0]
+                if rows.size:
+                    centres = self.model.topology.centres("elem")[rows]
+                    centres = np.hstack([centres, np.zeros((rows.size, 3 - centres.shape[1]))])
+                    rotations[rows] = cs.local_to_global_matrices(centres)
+                self._frames[region.attribute] = ("elements", rotations)
+        return self._frames[region.attribute]
 
     def _point_input(self, etype: library.ElementType, region: Region, leaf: str, idx: np.ndarray | None,
                      elems: np.ndarray) -> Callable[[], np.ndarray]:
@@ -190,23 +194,26 @@ class Coefficients:
         elements @p elems, or per element (@p idx None: @p elems the elements)."""
         q = self.quadrature
         if leaf in POINT_SYMBOLS:
-            k = 0 if leaf == "r" else "xyz".index(leaf)
-            return lambda: np.ascontiguousarray(q.coordinates[idx, k])
+            values = q.radius if leaf == "r" else q.coordinates[:, "xyz".index(leaf)]
+            return lambda: np.ascontiguousarray(values[idx])
         if leaf in self.overrides and region.attribute in self.overrides[leaf][1]:
             return lambda: np.ascontiguousarray(self.overrides[leaf][0][idx], dtype=float)
         p = etype.parameters[leaf]
-        rotations = self.model.element_rotations
-        if p.source == "element":
+        if p.source == "element":   # element loads: in the material's frame too, rotated at every update
+            kind, rotation = self._frame(region)
+
             def element_load() -> np.ndarray:
                 values = np.asarray(self.model.element_loads[leaf], dtype=float)[elems]
-                if p.rank and rotations is not None:
-                    values = _rotate_many(values, np.asarray(rotations).reshape(-1, 3, 3)[elems])
+                if p.rank and rotation is not None:
+                    values = _rotate_many(values, rotation[elems] if kind == "elements"
+                                          else np.broadcast_to(rotation, (len(elems), 3, 3)))
                 return np.ascontiguousarray(values)
             return element_load
-        raw = np.asarray(self._parameters[region.attribute][leaf], dtype=float) if leaf in \
-            self._parameters[region.attribute] else self._uniform(etype, region, leaf)
-        values = np.ascontiguousarray(_rotate_many(np.broadcast_to(raw, (len(elems),) + raw.shape),
-                                                   np.asarray(rotations).reshape(-1, 3, 3)[elems]))
+        if leaf not in self._parameters[region.attribute]:
+            self._uniform(etype, region, leaf)   # (raises: undefined)
+        raw = np.asarray(self._parameters[region.attribute][leaf], dtype=float)
+        rotations = self._frame(region)[1][elems]   # the rotation of each element (of each point's element)
+        values = np.ascontiguousarray(_rotate_many(np.broadcast_to(raw, (len(elems),) + raw.shape), rotations))
         return lambda: values
 
     def _value(self, etype: library.ElementType, text: str, regions: tuple[Region, ...]) -> Value:
@@ -227,6 +234,7 @@ class Coefficients:
         q = self.quadrature
         value = Value(etype, text, rank, regions, "point", points=np.zeros((q.size,) + (3,) * rank))
         for region, chain, leaves, varying in plans:
+            value.dynamic |= any(self._dynamic(etype, region, leaf) for leaf, v in zip(leaves, varying) if v)
             idx = q.points([region.attribute])
             per_point = any(v and (leaf in POINT_SYMBOLS or (leaf in self.overrides
                                                              and region.attribute in self.overrides[leaf][1]))
@@ -248,8 +256,17 @@ class Coefficients:
                 return out if expand is None else out[expand]
 
             value._evaluators.append((idx, evaluate))
-        value.update()
+        dynamic, value.dynamic = value.dynamic, True
+        value.update()   # (once, then only if dynamic)
+        value.dynamic = dynamic
         return value
+
+    def _dynamic(self, etype: library.ElementType, region: Region, leaf: str) -> bool:
+        """Whether a leaf symbol changes after the model is loaded: an element load or a point override."""
+        if leaf in self.overrides and region.attribute in self.overrides[leaf][1]:
+            return True
+        p = etype.parameters.get(leaf)
+        return p is not None and p.source == "element"
 
     def _evaluate_region(self, etype: library.ElementType, text: str, region: Region, chain: list[str],
                          leaves: list[str]) -> np.ndarray:
@@ -259,18 +276,66 @@ class Coefficients:
                 scope[name] = ex.evaluate(etype.expressions[name].text, scope)
             return np.asarray(ex.evaluate(text, scope), dtype=float)
         except ex.ExpressionError as err:
-            raise ModelError(f"TYPE {region.type_id}: {text}: {err}") from None
+            raise ModelError(f"MATERIAL {region.material}: {text}: {err}") from None
+
+    def matrix(self, etype: library.ElementType, text: str) -> np.ndarray:
+        """A matrix expression of the geometry (the map L of an expanded operand: library.Part): one matrix (rows,
+        columns) when it is constant, else its value at every quadrature point (points, rows, columns); evaluated
+        once."""
+        key = ("matrix", etype.name, text)
+        if key not in self._matrices:
+            chain: list[str] = []
+            leaves: set[str] = set()
+
+            def visit(name: str) -> None:
+                if name in _BUILTINS or name in chain or name in leaves:
+                    return
+                e = etype.expressions.get(name)
+                if e is None:
+                    leaves.add(name)
+                    return
+                for s in sorted(e.symbols):
+                    visit(s)
+                chain.append(name)
+
+            for n in sorted(ex.names(text)):
+                visit(n)
+            ordered = sorted(leaves)
+            q = self.quadrature
+
+            def constant(leaf: str) -> Any:
+                if leaf in etype.constants:
+                    return etype.constants[leaf]
+                if leaf == "lz":
+                    return self.model.lz
+                raise ModelError(f"{etype.name}: the map {text} reads '{leaf}' (geometry symbols and constants only)")
+
+            if not set(ordered) & set(POINT_SYMBOLS):
+                scope = {leaf: constant(leaf) for leaf in ordered}
+                for name in chain:
+                    scope[name] = ex.evaluate(etype.expressions[name].text, scope)
+                out = np.asarray(ex.evaluate(text, scope), dtype=float)
+            else:
+                inputs = [q.radius if leaf == "r" else q.coordinates[:, "xyz".index(leaf)] if leaf in POINT_SYMBOLS
+                          else constant(leaf) for leaf in ordered]
+                varying = tuple(leaf in POINT_SYMBOLS for leaf in ordered)
+                shape = np.shape(library.expression_value(etype, text))
+                out = np.zeros((q.size,) + shape)
+                if q.size:
+                    run = _compiled(etype, text, tuple(chain), tuple(ordered), varying)
+                    run(out, *[np.ascontiguousarray(x) if v else x for x, v in zip(inputs, varying)])
+            self._matrices[key] = out
+        return self._matrices[key]
 
     def update(self, values: Iterable[Value] | None = None) -> None:
-        """Re-evaluates the point values (element loads, overrides) - all, or @p values - and refreshes the MFEM
-        coefficients made of them."""
-        chosen = list(self._values.values()) if values is None else list(values)
+        """Re-evaluates the dynamic point values (element loads, overrides) - all, or those of @p values - and
+        refreshes the MFEM coefficients made of them."""
+        chosen = [v for v in (self._values.values() if values is None else values) if v.dynamic]
         for value in chosen:
-            if value.level == "point":
-                value.update()
+            value.update()
         ids = {id(v) for v in chosen}
         for deps, refresh in self._refreshers:
-            if values is None or deps & ids:
+            if deps & ids:
                 refresh()
 
     # ---- MFEM coefficients --------------------------------------------------------------------------------------
@@ -283,8 +348,10 @@ class Coefficients:
     def mfem_sum(self, parts: list[tuple[Value, Callable[[np.ndarray], np.ndarray] | None]],
                  drop_zero: bool = True) -> Any | None:
         """The MFEM coefficient of the sum of ``transform(value)`` over @p parts (the kernels of one block of one
-        form); None when the sum vanishes everywhere (@p drop_zero: relative to its terms, over all the ranks).
-        Collective."""
+        form); None when the sum vanishes everywhere (@p drop_zero: relative to its terms, over all the ranks) - never
+        when a part is dynamic (an element load, a law: zero when the forms are built, set after the model is
+        loaded). Collective."""
+        drop_zero = drop_zero and not any(v.dynamic for v, _ in parts)
         parts = [(v, t or (lambda a: a)) for v, t in parts]
         comm = self.model.mesh.GetComm()
 
@@ -379,11 +446,11 @@ class Coefficients:
 # --------------------------------------------------------------------------------------------------------------------
 
 def _rotate(value: np.ndarray, rotation: np.ndarray | None) -> Any:
-    """A parameter of the element coordinate system in global coordinates (R v, R T R^T)."""
+    """A material property of the material's frame in global coordinates (R v, R T R^T; R None: global)."""
     if value.ndim == 0:
         return float(value)
     if rotation is None:
-        raise ModelError("a region parameter with varying element coordinate systems taken as a region value")
+        return value
     return rotation @ value if value.ndim == 1 else rotation @ value @ rotation.T
 
 
@@ -415,7 +482,7 @@ def _compiled(etype: library.ElementType, text: str, chain: tuple[str, ...], lea
     key = (etype.name, text, chain, leaves, varying)
     if key not in _COMPILED:
         from numba import njit
-        namespace: dict[str, Any] = dict(ex.NAMESPACE)
+        namespace: dict[str, Any] = {**ex.NAMESPACE, **ex.jitted_helpers()}
         body = [f"def _f({', '.join(leaves)}):"]
         body += [f"    {name} = {etype.expressions[name].text}" for name in chain]
         body.append(f"    return {text}")

@@ -21,8 +21,10 @@ def test_shipped_library():
     assert (a2d.fec, a2d.components) == ("H1", ("z",))
     assert types["Elem0"].dof_fields["V"].fec == "global"
     assert types["Elem8"].dof_fields["A"].fec == "ND"
-    assert types["Elem7"].geometry == "cyclic" and types["Elem7"].dof_fields["A"].components == ("r", "phi", "z")
-    assert types["Elem1"].geometry == "axisymmetric" and types["Elem1"].dof_fields["A"].components == ("z",)
+    assert (types["Elem7"].geometry, types["Elem7"].axisymmetric) == ("3D", True)
+    assert types["Elem7"].dof_fields["A"].components == ("r", "phi", "z")
+    assert (types["Elem1"].geometry, types["Elem1"].axisymmetric) == ("planar", True)
+    assert types["Elem1"].dof_fields["A"].components == ("z",)
     # Elem2 has no C_t: its tangent is its secant damping
     assert types["Elem2"].form_kernels("C_t") == types["Elem2"].form_kernels("C")
 
@@ -34,10 +36,12 @@ def test_components(monkeypatch):
     assert s.dof_fields["S"].components == ("xx", "xy", "yx", "yy")
     with pytest.raises(L.LibraryError, match="components"):
         _type(dof_fields={"A": {"fec": "H1", "components": ["xy"]}})
-    assert _type(geometry="cyclic", dof_fields={"A": {"fec": "H1", "components": ["phi"]}}).dof_fields["A"].components \
-        == ("phi",)
+    assert _type(axisymmetric=True, dof_fields={"A": {"fec": "H1", "components": ["phi"]}}).dof_fields["A"] \
+        .components == ("phi",)
     with pytest.raises(L.LibraryError, match="cylindrical"):
-        _type(geometry="cyclic", dof_fields={"A": {"fec": "H1", "components": ["x"]}})
+        _type(axisymmetric=True, dof_fields={"A": {"fec": "H1", "components": ["x"]}})
+    with pytest.raises(L.LibraryError, match="old library format"):
+        _type(geometry="cyclic")
     with pytest.raises(L.LibraryError, match="components are for H1"):
         _type(dof_fields={"A": {"fec": "ND", "components": ["z"]}})
 
@@ -80,3 +84,26 @@ def test_output_terms_of_absent_fields_vanish():
     assert [x.operand.field for x in t.output_fields["E"].terms["NON_CONDUCTING"]] == ["A"]
     with pytest.raises(L.LibraryError, match="rank"):
         _type(output_fields={"E": {"value": "nu * A"}})
+
+
+def test_axisymmetric_expansion():
+    """The axisymmetric types are their planar / 3D parents with the flag: the same kernels, expanded on the
+    cylindrical frame (the A_z / r, A_r / r terms of the frame's derivatives)."""
+    types = L.element_types()
+    planar, axisym = types["Elem0"], types["Elem1"]
+    assert [k.coeff for k in planar.kernels] == [k.coeff for k in axisym.kernels]
+    assert "dl" in axisym.expressions and axisym.expressions["dl"].text == "lz * 2 * pi * r"
+    # curl(A_z e_z): planar one gradient part; axisymmetric + the value part (curl(-e_phi) = -e_y / r)
+    op = L.Operand("A", "curl")
+    assert [(p.quantity.quantity, p.L) for p in planar.parts(op)] == [("g", "_ncross(np.array([0.0, 0.0, 1.0]))")]
+    assert [p.quantity.quantity for p in axisym.parts(op)] == ["g", "s"]
+    # the curl-curl kernel of A: 1 term planar, 4 axisymmetric (g g, g s, s g, s s)
+    def curl_curl(t):
+        return [(x.test.quantity, x.trial.quantity) for x in t.form_terms("K")
+                if x.test.field == x.trial.field == "A"]
+    assert curl_curl(planar) == [("g", "g")] and sorted(curl_curl(axisym)) == [("g", "g"), ("g", "s"), ("s", "g"),
+                                                                               ("s", "s")]
+    # 3D: the divergence of A_r e_r has its 1 / r value term
+    parts = types["Elem7"].parts(L.Operand("A", "div"))
+    assert [(p.quantity.component, p.quantity.quantity) for p in parts] == [("r", "g"), ("r", "s"), ("phi", "g"),
+                                                                            ("z", "g")]

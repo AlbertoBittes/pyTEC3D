@@ -53,10 +53,9 @@ def test_3d_magnetodynamics(element_type):
 
 def test_2d_planar_out_of_plane_potential():
     lz = 3.0
-    data = {"out_of_plane_length": lz,
-            "materials": {"1": {"mur": MUR.tolist()},
+    data = {"materials": {"1": {"mur": MUR.tolist()},
                           "2": {"mur": MUR.tolist(), "rho": (np.eye(3) / SIGMA).tolist(), "M": [0.0, M_Z, 0.0]}}}
-    forms = Forms(cartesian_model(2, 0, data=data))
+    forms = Forms(cartesian_model(2, 0, data=data, lz=lz))
     assert [b.name for b in forms.layout.blocks] == ["A_z"]
     xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})   # curl(A_z e_z) = (0, -1, 0)
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), lz / (MU0 * MUR[1, 1]), rtol=1e-10)
@@ -66,9 +65,8 @@ def test_2d_planar_out_of_plane_potential():
 
 def test_2d_planar_t_phi():
     lz, rho = 2.0, 1e-6
-    data = {"out_of_plane_length": lz,
-            "materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": (rho * np.eye(3)).tolist()}}}
-    forms = Forms(cartesian_model(2, 4, data=data))
+    data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": (rho * np.eye(3)).tolist()}}}
+    forms = Forms(cartesian_model(2, 4, data=data, lz=lz))
     xt = project(forms, {"T": _rotation_field})       # in-plane T, scalar curl 1
     xp = project(forms, {"PHI": lambda p: p[0]})
     K = forms.matrix("K")
@@ -81,30 +79,30 @@ def test_2d_planar_t_phi():
 
 @pytest.mark.parametrize("element_type", [6, 8])
 def test_element_coordinate_systems_reach_the_integrators(element_type):
-    """mur rotated about x by an angle varying inside the regions: element values on the quadrature points."""
-    def rx(t):
-        c, s = np.cos(t), np.sin(t)
-        return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
-
+    """mur in a cylindrical frame about the x axis (through y = z = -1): one rotation per element, at its centre;
+    curl A = e_z: the K energy is the sum over the elements of their volume times the rotated nu_zz."""
+    from pytec3d.coordinate_system import coordinate_system_from_dict
+    frame = {"type": "x_axis_cylindrical", "origin": [0.0, -1.0, -1.0]}
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": (np.eye(3) / SIGMA).tolist()}}}
-    model = cartesian_model(3, element_type, data=data, rotations=lambda c: np.array([rx(np.pi * y) for y in c[:, 1]]))
+    model = cartesian_model(3, element_type, data=data, frame=frame)
     forms = Forms(model)
-    assert forms.coefficients.value(model.regions[0].element_type, "nu", model.regions).level == "point"
+    assert forms.coefficients.value(model.element_type, "nu", model.regions).level == "point"
     xa = project(forms, {"A": _rotation_field})
-    theta = np.pi * (np.arange(2) + 0.5) / 2        # the two layers of element centres y = 0.25, 0.75
+    centres = np.array([[x, y, z] for x in (0.25, 0.75) for y in (0.25, 0.75) for z in (0.25, 0.75)])
+    R = coordinate_system_from_dict(frame).local_to_global_matrices(centres)
     nu = 1.0 / (MU0 * np.diag(MUR))
-    expected = 0.5 * float(np.sum(nu[1] * np.sin(theta) ** 2 + nu[2] * np.cos(theta) ** 2))
+    expected = float(np.sum(np.einsum("ek,k,ek->e", R[:, 2, :], nu, R[:, 2, :]))) / 8   # 8 cells of volume 1/8
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), expected, rtol=1e-10)
 
 
 @pytest.mark.parametrize("lz", [1.0, 0.25])   # the fraction of the revolution
 def test_2d_axisymmetric_potential(lz):
-    """u = r A_z (A_z = r: u = r^2, order 2): B = curl(u e_z) / r = (0, -2, 0) on the volume lz pi of the unit square
-    turned about the y axis."""
-    data = {"out_of_plane_length": lz, "materials": {"1": {"mur": MUR.tolist()},
+    """A_z = r (z = -phi: A_phi = -r): B_axis = -dA_z/dr - A_z / r = -2, B = (0, -2, 0) on the volume lz pi of the
+    unit square turned about the y axis (the A_z / r terms of the expanded curl)."""
+    data = {"materials": {"1": {"mur": MUR.tolist()},
                           "2": {"mur": MUR.tolist(), "rho": (np.eye(3) / SIGMA).tolist(), "M": [0.0, M_Z, 0.0]}}}
-    forms = Forms(cartesian_model(2, 1, orders=(2, 2), data=data))
-    xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0] ** 2])})
+    forms = Forms(cartesian_model(2, 1, order=2, data=data, lz=lz))
+    xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
     # int nu_yy |B|^2 dV = nu_yy 4 pi
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), lz * 4 * np.pi / (MU0 * MUR[1, 1]), rtol=1e-10)
     # int_conductor sigma A_z^2 dV = 2 pi sigma int_0^0.5 r^3 dr = pi sigma / 32
@@ -142,18 +140,15 @@ def test_merged_matrices_keep_every_block():
 
 
 def test_tangent_aliases_and_targeted_updates(monkeypatch):
-    """Elem0 defines K_t but no C_t: C_t is C (same forms, same matrices). Updating F re-evaluates the values of F only
-    (point values here: mur, rho, M in element coordinate systems varying inside the regions)."""
+    """Elem0 defines K_t but no C_t: C_t is C (same forms, same matrices). Updating F re-evaluates only the dynamic
+    values of F (element loads, laws): the point values of the materials (here mur, rho, M in a cylindrical frame,
+    rotated per element) are evaluated once, when they are built."""
     from pytec3d.fem import coefficients
-
-    def rz(t):
-        c, s = np.cos(t), np.sin(t)
-        return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
 
     data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1e-7}, "2": {"mur": MUR.tolist(), "rho": 1e-7,
                                                                          "M": [1.0, 0.0, 0.0]}}}
     model = cartesian_model(2, 0, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=4,
-                            rotations=lambda c: np.array([rz(np.pi * y) for y in c[:, 1]]))
+                            frame={"type": "z_axis_cylindrical", "origin": [-1.0, -1.0, 0.0]})
     forms = Forms(model)
     assert forms.alias == {"C_t": "C", "M_t": "M"} and not forms.bilinear["C_t"]
     assert forms.matrices("C_t") is forms.matrices("C") and forms.has("C_t")
@@ -167,10 +162,9 @@ def test_tangent_aliases_and_targeted_updates(monkeypatch):
     monkeypatch.setattr(coefficients.Value, "update", record)
     forms.update(("F",))
     point_values = {v.text for v in forms.values["F"] if v.level == "point"}
-    assert set(updated) == point_values and "lz * sigma" not in updated
-    # (a rank count where no rank has varying systems inside a region: region values only, nothing to update)
-    assert point_values == {"lz * nu_br"} or forms.coefficients.value(
-        model.regions[0].element_type, "lz * sigma", model.regions).level == "region"
+    assert updated == [] and not any(v.dynamic for v in forms.values["F"])
+    # the point values of F: the remanence term (M in the cylindrical frame)
+    assert point_values and all("nu_br" in t for t in point_values)
 
 
 def _shift_x(p):
@@ -190,7 +184,7 @@ def test_3d_cyclic_cylindrical_components():
     are exact in the spaces; the position-dependent unit vectors bring the 1 / r terms of curl and div."""
     alpha, beta, gamma = 0.7, 1.3, 0.4
     mats = {"mur": MUR.tolist(), "M": [0.0, 0.0, M_Z]}
-    model = cartesian_model(3, 7, orders=(2, 2), domains=("HARD_MAGNETIC",) * 2,
+    model = cartesian_model(3, 7, order=2, domains=("HARD_MAGNETIC",) * 2,
                             data={"materials": {"1": mats, "2": mats}}, vertices=_shift_x)
     forms = Forms(model)
     assert [b.name for b in forms.layout.blocks] == ["A_r", "A_phi", "A_z"]
@@ -210,7 +204,7 @@ def test_3d_cyclic_cylindrical_components():
     # B at the quadrature points, exact
     outputs = Outputs(model.layout, forms.coefficients)
     zero = model.layout.vector()
-    B = outputs.field(model.regions[0].element_type, "B", tuple(model.regions), (xa, zero, zero))
+    B = outputs.field(model.element_type, "B", tuple(model.regions), (xa, zero, zero))
     p = outputs.quadrature.coordinates
     expected = np.stack([0.0 * p[:, 0], -gamma + 0.0 * p[:, 0], beta / np.hypot(p[:, 0], p[:, 1])], axis=1)
     assert np.allclose(B, expected, rtol=1e-10, atol=1e-12)

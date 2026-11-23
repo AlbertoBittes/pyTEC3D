@@ -1,19 +1,21 @@
 """The output fields of the element types (B, H, E, Jt, ...) evaluated at the quadrature points from a solution.
 
-An output field (library.OutputField) is, per domain, a sum of terms ``coefficient @ operand`` (tensor coefficient),
-``coefficient * operand``, an operand alone or a coefficient alone (e.g. Jt = Js). Here, at every point of the model's
-quadrature (coefficients.Quadrature), as a (points, 3 ** rank) array, zero outside the requested regions:
+An output field of the formulation (library.OutputField) is, per domain, a sum of terms ``coefficient @ operand``
+(tensor coefficient), ``coefficient * operand``, an operand alone or a coefficient alone (e.g. Jt = Js). Here, at every
+point of the model's quadrature (coefficients.Quadrature), as a (points, 3 ** rank) array, zero outside the requested
+regions:
 
-* operands: the shape quantity of each block of the field (value, gradient, curl, divergence) projected on the
-  quadrature points by MFEM (``GridFunctionCoefficient``, ``GradientGridFunctionCoefficient``,
-  ``VectorGridFunctionCoefficient``, ``CurlGridFunctionCoefficient``, ``DivergenceGridFunctionCoefficient``
-  ``.Project(QuadratureFunction)``: C++ loops), mapped to the 3D operand by the operand maps of the kernels
-  (forms.operand_map) and summed over the blocks; ``dt(.)`` / ``dt(dt(.))`` read the rates (``v``, ``a``);
+* operands: the parts of the operand expanded by the library (library.Part: ``L @ q``) - each block quantity q
+  (value, gradient, curl, divergence) projected on the quadrature points by MFEM (``GridFunctionCoefficient``,
+  ``GradientGridFunctionCoefficient``, ``VectorGridFunctionCoefficient``, ``CurlGridFunctionCoefficient``,
+  ``DivergenceGridFunctionCoefficient`` ``.Project(QuadratureFunction)``: C++ loops), made 3D (forms.quantity_map)
+  and mapped by its L (the components' frame, at the points: Coefficients.matrix); ``dt(.)`` / ``dt(dt(.))`` read the
+  rates (``v``, ``a``);
 * coefficients: the values of the coefficients (coefficients.Value, region or point values).
 
 They are the inputs of the nonlinear laws (laws.py), the fields written by the results (output.py) and read on the
-selections (selection.py): ``model_field`` sums a field over the element types having it; ``Projection`` makes point
-values element means or L2 grid functions (element by element, no averaging).
+selections (selection.py): ``model_field`` evaluates a field on every region; ``Projection`` makes point values element
+means or L2 grid functions (element by element, no averaging).
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from . import library
 from ._mfem import mfem
 from .blocks import Block, BlockLayout
 from .coefficients import Coefficients
-from .forms import operand_terms
+from .forms import quantity_map
 from .model import Region
 
 
@@ -62,15 +64,21 @@ class Outputs:
         return np.asarray(qf.GetDataArray()).reshape(self.quadrature.size, size).copy()
 
     def operand(self, op: library.Operand, vectors: tuple[Any, ...]) -> np.ndarray:
-        """An operand (field, operator, time derivative order) at every quadrature point, (points, 3 ** rank); the
-        field is zero where it does not exist. @p vectors: the solution and its rates (u, v, a)."""
+        """An operand (field, operator, time derivative order) at every quadrature point, (points, 3 ** rank): the
+        sum of its parts (library expansion); the field is zero where it does not exist. @p vectors: the solution
+        and its rates (u, v, a)."""
+        etype = self.layout.model.element_type
         out = None
-        coords = self.quadrature.coordinates
-        for b in self.layout.field_blocks(op.field):
-            for q, L in operand_terms(b, op.operator, self.dim, coords):
-                quantity = self.quantity(b, q, vectors[op.dt])
-                values = quantity @ L.T if L.ndim == 2 else np.einsum("nk,nik->ni", quantity, L)
-                out = values if out is None else out + values
+        for part in etype.parts(op):
+            b = self.layout.quantity_block(part.quantity)
+            if b is None:
+                continue
+            q = part.quantity.quantity
+            values = self.quantity(b, q, vectors[part.quantity.dt]) @ quantity_map(q, self.dim).T
+            if part.L is not None:
+                L = self.coefficients.matrix(etype, part.L)
+                values = values @ L.T if L.ndim == 2 else np.einsum("nab,nb->na", L, values)
+            out = values if out is None else out + values
         if out is None:
             raise ValueError(f"no block of the field {op.field}")
         return out
@@ -113,18 +121,13 @@ class Outputs:
             return value.points[idx]
         return np.broadcast_to(value.region_values[region.attribute], (len(idx),) + (3,) * value.rank).copy()
 
-    def model_field(self, model: Any, name: str, vectors: tuple[Any, ...]) -> np.ndarray:
-        """An output field of the model (every element type having it) at every quadrature point, (points, 3 ** rank);
-        None if no element type has it."""
-        groups: dict[str, list[Region]] = {}
-        for r in model.regions:
-            if name in r.element_type.output_fields:
-                groups.setdefault(r.element_type.name, []).append(r)
-        out = None
-        for regions in groups.values():
-            v = self.field(regions[0].element_type, name, tuple(regions), vectors)
-            out = v if out is None else out + v
-        return out
+    def model_field(self, model: Any, name: str, vectors: tuple[Any, ...]) -> np.ndarray | None:
+        """An output field of the model's formulation on every region at every quadrature point, (points,
+        3 ** rank); None if the formulation has no such field."""
+        etype = model.element_type
+        if name not in etype.output_fields:
+            return None
+        return self.field(etype, name, tuple(model.regions), vectors)
 
 
 class Projection:

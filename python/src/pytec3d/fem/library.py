@@ -1,19 +1,23 @@
 """The element library (``pytec3d_element_library``) parsed into the logical objects of the MFEM solver.
 
-An element type (``element_types.json``: ``Elem0``, ``Elem1``, ... - the index of the model data - after ``inherits``
-is resolved section by section) declares:
+An element type - a formulation, chosen when a system is made (``element_types.json``: ``Elem0``, ``Elem1``, ...,
+after ``inherits`` is resolved section by section) - declares:
 
-* ``geometry``: ``"3D"``, ``"cyclic"`` (3D, the H1 / L2 vector fields in cylindrical components ``r``, ``phi``,
-  ``z`` about the z axis: invariant under rotations about it, for rotational periodicity; ``r`` the radius),
-  ``"planar"`` (2D; ``lz`` the model's out-of-plane length) or ``"axisymmetric"`` (2D, x is the radius ``r``; ``lz``
-  the fraction of the revolution: the measure is ``lz * 2 * pi * r``). The out-of-plane
-  measures are written explicitly in the kernel coefficients, the engine adds no hidden factor;
+* ``geometry``: ``"3D"`` or ``"planar"`` (2D, the mesh in the x-y plane; ``lz`` the model's out-of-plane length), and
+  ``axisymmetric`` (a flag): the fields of a body of revolution in cylindrical components. 3D: the H1 / L2 vector
+  fields in components ``r``, ``phi``, ``z`` about the z axis (invariant under rotations about it, for rotational
+  periodicity). 2D: x is the radius ``r``, y the axis, z = -phi (the meridian plane phi = 0, where the Cartesian and
+  the cylindrical components agree); ``lz`` the fraction of the revolution. Kernels and output fields are written once,
+  in Cartesian components (the material tensors too): the parser expands their operands on the components' frame - the
+  frame's derivatives (grad e_r = e_phi e_phi^T / r, ...) add terms of the components' values - into ``terms``
+  (below). Built-in symbols: ``dl`` (2D: the out-of-plane measure, ``lz`` planar, ``lz * 2 * pi * r`` axisymmetric;
+  the kernels write it explicitly), ``e_r``, ``e_phi`` (3D axisymmetric);
 * ``dof_fields``: physical fields of ``fields.json`` (scalar, vector, tensor) discretized by a finite element collection
   ``fec``: ``H1`` / ``L2`` (scalar families: one scalar block per active component, ``components`` - all the
   components of the mesh dimension by default), ``ND`` / ``RT`` (vector fields), ``global`` (scalar unknowns not
   attached to the mesh: one per instance, e.g. per coil);
-* ``parameters`` (region values: the material, then the real constants), ``element_loads`` (element arrays) and
-  ``dof_loads`` (right-hand sides on the DOFs of a field);
+* ``parameters`` (the properties of the materials, per region), ``element_loads`` (element arrays) and ``dof_loads``
+  (right-hand sides on the DOFs of a field);
 * ``constants`` and ``expressions``: NumPy expressions of constants, parameters, loads, other expressions, ``np``,
   ``pi``, ``I`` (3x3 identity) and the coordinates ``x``, ``y``, ``z`` (plus ``lz`` / ``r`` by geometry). Their rank
   is declared by ``[]`` suffixes and checked by evaluating them on dummy values;
@@ -22,6 +26,14 @@ is resolved section by section) declares:
   is ``test . coeff . trial`` (``test . coeff`` for ``F``); ``coeff`` is any expression (``"1"`` by default);
 * ``output_fields``: per domain, sums of ``coefficient @ operand`` (tensor), ``coefficient * operand``, operands or
   coefficients alone; ``"0"`` where the field vanishes.
+
+Expansion. An operand of a field is a sum of ``L @ q`` over the shape quantities q of its blocks (value s, gradient g of
+an H1 / L2 component or scalar; vector value v, curl c, divergence d of ND / RT): an H1 / L2 component u of unit vector
+e gives value ``e u``, gradient ``e (x) grad u + u grad e``, curl ``grad u x e + u curl e``, divergence ``e . grad u +
+u div e`` (the frame terms vanish for Cartesian components); a 2D axisymmetric ND / RT field adds ``v_r / r`` to its
+divergence. A kernel ``test . C . trial`` becomes the terms ``q_t . (L_t^T C L_u) . q_u`` over the parts of its two
+operands (``terms``, the coefficient an expression with the helpers of expressions.py); an output field's operands
+keep their parts (``OutputTerm.parts``).
 
 Vectors and tensors are always 3D (3, 3x3), also on 2D meshes: a 2D gradient is (d/dx, d/dy, 0), an out-of-plane
 component is z, the 2D curl of an ND field is (0, 0, curl).
@@ -33,7 +45,7 @@ import ast
 import json
 import re
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -41,6 +53,8 @@ from typing import Any
 import numpy as np
 
 import pytec3d_element_library
+
+from .expressions import HELPERS
 
 
 class LibraryError(ValueError):
@@ -54,14 +68,64 @@ OPERATORS = {"H1": ("value", "grad", "curl", "div"), "L2": ("value",), "ND": ("v
              "RT": ("value", "div"), "global": ("value",)}
 #: the kernel forms: stiffness, damping (first time derivative), mass (second), right-hand side, tangents
 FORMS = ("K", "C", "M", "F", "K_t", "C_t", "M_t")
-GEOMETRIES = {"3D": 3, "cyclic": 3, "planar": 2, "axisymmetric": 2}
+GEOMETRIES = {"3D": 3, "planar": 2}
 RANKS = {"scalar": 0, "vector": 1, "tensor": 2}
 AXES = "xyz"
-#: the symbols of the geometry (coordinates, out-of-plane length, radius), defined by the model per quadrature point
-#: the cylindrical components of the H1 / L2 vector fields of a cyclic type (about the z axis): A_r, A_phi, A_z
+#: the cylindrical components of the H1 / L2 vector fields of a 3D axisymmetric type (about the z axis): A_r, A_phi, A_z
 CYLINDRICAL = ("r", "phi", "z")
-GEOMETRY_SYMBOLS = {"3D": ("x", "y", "z"), "cyclic": ("x", "y", "z", "r"), "planar": ("x", "y", "z", "lz"),
-                    "axisymmetric": ("x", "y", "z", "r", "lz")}
+
+
+def geometry_symbols(geometry: str, axisymmetric: bool) -> tuple[str, ...]:
+    """The symbols of the geometry, defined by the model: the coordinates of the quadrature points, the out-of-plane
+    length ``lz`` (2D), the radius ``r`` (axisymmetric: hypot(x, y) in 3D, x in 2D)."""
+    return ("x", "y", "z") + (("lz",) if geometry == "planar" else ()) + (("r",) if axisymmetric else ())
+
+
+def builtin_expressions(geometry: str, axisymmetric: bool) -> dict[str, str]:
+    """The built-in expressions of a geometry (name with its rank suffix -> text)."""
+    if geometry == "planar":
+        return {"dl": "lz * 2 * pi * r" if axisymmetric else "lz"}
+    if axisymmetric:
+        return {"e_r[]": "np.array([x / r, y / r, 0.0])", "e_phi[]": "np.array([-y / r, x / r, 0.0])"}
+    return {}
+
+
+@dataclass(frozen=True)
+class Frame:
+    """The unit vector of a component (``e``) and its gradient, curl and divergence (None: zero), as expressions."""
+
+    e: str
+    grad: str | None = None
+    curl: str | None = None
+    div: str | None = None
+
+
+_UNITS = {"x": "np.array([1.0, 0.0, 0.0])", "y": "np.array([0.0, 1.0, 0.0])", "z": "np.array([0.0, 0.0, 1.0])"}
+
+
+def frame(component: str, dimension: int, axisymmetric: bool) -> Frame:
+    """The frame of an H1 / L2 component label: Cartesian (constant unit vectors and unit tensors), 3D axisymmetric
+    (r, phi, z about the z axis), 2D axisymmetric (x = r, y the axis, z = -phi, at phi = 0)."""
+    if axisymmetric and dimension == 3:
+        return {"r": Frame("e_r", "np.outer(e_phi, e_phi) / r", None, "1 / r"),
+                "phi": Frame("e_phi", "-np.outer(e_r, e_phi) / r", "np.array([0.0, 0.0, 1.0]) / r", None),
+                "z": Frame(_UNITS["z"])}[component]
+    if axisymmetric:
+        return {"x": Frame(_UNITS["x"], "np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]) / r", None,
+                           "1 / r"),
+                "y": Frame(_UNITS["y"]),
+                "z": Frame(_UNITS["z"], "np.array([[0.0, 0.0, -1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]) / r",
+                           "np.array([0.0, -1.0, 0.0]) / r", None)}[component]
+    unit = np.ones(1)
+    for axis in component:
+        e = np.zeros(3)
+        e["xyz".index(axis)] = 1.0
+        unit = np.kron(unit, e)
+    return Frame(f"np.array([{', '.join(repr(float(v)) for v in unit)}])")
+
+
+#: the size of a shape quantity of a block in 3D (s value of a scalar, g gradient, v vector value, c curl, d divergence)
+QUANTITY_SIZE = {"s": 1, "g": 3, "v": 3, "c": 3, "d": 1}
 BUILTINS = ("np", "pi", "I")
 
 
@@ -128,6 +192,48 @@ class Operand:
 
 
 @dataclass(frozen=True)
+class Quantity:
+    """A shape quantity of one block: the field, its component (H1 / L2; "" otherwise), the quantity (s, g, v, c, d:
+    QUANTITY_SIZE) and the time derivative order (output fields)."""
+
+    field: str
+    component: str
+    quantity: str
+    dt: int = 0
+
+
+@dataclass(frozen=True)
+class Part:
+    """One term of an expanded operand: ``L @ quantity`` (L: an expression of the operand size x the quantity size;
+    None: the identity, the operand is the quantity)."""
+
+    quantity: Quantity
+    L: str | None
+
+
+@dataclass(frozen=True)
+class Term:
+    """An expanded kernel on block quantities: ``test . D . trial`` (``test . d`` for F) with D = L_t^T C L_u (d =
+    L_t^T c): ``coeff`` the kernel's coefficient C (an expression; ``scalar``: a number times the identity, else a
+    tensor of the operands' ranks, reshaped to the matrix nt x nu of the operands' sizes), ``lt`` / ``lu`` the maps of
+    the operands' parts (expressions of the geometry; None: the identity). ``text``: D as one expression (checked by
+    its dummy evaluation), ``rank`` its rank (the sum of the quantities' ranks)."""
+
+    form: str
+    trial: Quantity | None
+    test: Quantity
+    coeff: str
+    scalar: bool
+    nt: int
+    nu: int
+    lt: str | None
+    lu: str | None
+    text: str
+    rank: int
+    domains: frozenset[str]
+
+
+@dataclass(frozen=True)
 class Kernel:
     """``test . coeff . trial`` integrated over the domains (``test . coeff`` for F)."""
 
@@ -143,7 +249,7 @@ class Kernel:
 class Parameter:
     name: str
     rank: int
-    source: str                       # region (material, real constants) | element (element loads)
+    source: str                       # material (material properties) | element (element loads)
     domains: frozenset[str]
     default: Any = None
 
@@ -172,6 +278,7 @@ class OutputTerm:
     coeff: str | None                 # an expression / parameter / load name
     product: str | None               # "@" (tensor coefficient) | "*" | None
     operand: Operand | None
+    parts: tuple[Part, ...] = ()      # the operand expanded on the blocks' quantities
 
 
 @dataclass(frozen=True)
@@ -189,12 +296,15 @@ class ElementType:
     geometry: str
     time_order: int
     supported_domains: frozenset[str]
+    axisymmetric: bool = False
     constants: dict[str, Any] = field(default_factory=dict)
     parameters: dict[str, Parameter] = field(default_factory=dict)
     dof_loads: dict[str, DofLoad] = field(default_factory=dict)
     expressions: dict[str, Expression] = field(default_factory=dict)
     dof_fields: dict[str, DofField] = field(default_factory=dict)
     kernels: list[Kernel] = field(default_factory=list)
+    #: the kernels expanded on the blocks' quantities: what the forms lower to integrators
+    terms: list[Term] = field(default_factory=list)
     output_fields: dict[str, OutputField] = field(default_factory=dict)
     #: dummy values of the symbols (constants, parameters, expressions, geometry): the ranks of new expressions
     samples: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -209,6 +319,17 @@ class ElementType:
     def forms(self) -> tuple[str, ...]:
         return tuple(f for f in FORMS if any(k.form == f for k in self.kernels))
 
+    def form_terms(self, form: str) -> list[Term]:
+        """The expanded terms of a form (a tangent form falls back to its secant form when the type does not define
+        it)."""
+        if form.endswith("_t") and not any(k.form == form for k in self.kernels):
+            form = form[:-2]
+        return [t for t in self.terms if t.form == form]
+
+    def parts(self, op: Operand) -> tuple[Part, ...]:
+        """An operand expanded on the blocks' quantities (see the module documentation)."""
+        return expand(self, op)
+
     def form_kernels(self, form: str, domain: str | None = None) -> list[Kernel]:
         """The kernels of a form (a tangent form falls back to its secant form when the type does not define it)."""
         if form.endswith("_t") and not any(k.form == form for k in self.kernels):
@@ -222,7 +343,7 @@ class ElementType:
             return self.expressions[name].rank
         if name in self.constants:
             return np.ndim(self.constants[name])
-        if name in GEOMETRY_SYMBOLS[self.geometry]:
+        if name in geometry_symbols(self.geometry, self.axisymmetric):
             return 0
         return None
 
@@ -290,8 +411,8 @@ def _dummy(rank: int) -> Any:
     return np.full((3,) * rank, 0.5)
 
 
-#: the Python built-ins an expression may call
-_FUNCTIONS = {"abs": abs, "min": min, "max": max}
+#: the Python built-ins an expression may call, and the matrix helpers of the expanded kernels
+_FUNCTIONS = {"abs": abs, "min": min, "max": max, **HELPERS}
 
 _OPERAND = re.compile(r"^(grad|curl|div|dt)\((.*)\)$")
 
@@ -312,10 +433,10 @@ def _operand(text: str, where: str, allow_dt: bool = False) -> Operand:
 
 
 def _components(rank: int, dimension: int, given: list[str] | None, where: str,
-                geometry: str = "3D") -> tuple[str, ...]:
-    if geometry == "cyclic" and not (rank == 0 and given is None):   # vector fields in cylindrical components
-        if rank != 1:
-            raise LibraryError(f"{where}: a cyclic type has scalar or vector H1 / L2 fields only")
+                axisymmetric: bool = False) -> tuple[str, ...]:
+    if axisymmetric and rank > 1:
+        raise LibraryError(f"{where}: an axisymmetric type has scalar or vector H1 / L2 fields only")
+    if axisymmetric and dimension == 3 and not (rank == 0 and given is None):   # cylindrical components
         out = CYLINDRICAL if given is None else tuple(given)
         if not out or len(set(out)) != len(out) or set(out) - set(CYLINDRICAL):
             raise LibraryError(f"{where}: components {list(out)}: distinct cylindrical components among r, phi, z")
@@ -342,14 +463,20 @@ class _Parser:
         self.d = d
         self.where = name
         geometry = d.get("geometry")
+        if geometry in ("cyclic", "axisymmetric"):
+            raise LibraryError(f"{name}: geometry '{geometry}' of the old library format: geometry 3D / planar with "
+                               "axisymmetric: true")
         if geometry not in GEOMETRIES:
             raise LibraryError(f"{name}: geometry '{geometry}' ({', '.join(GEOMETRIES)})")
+        axisymmetric = d.get("axisymmetric", False)
+        if not isinstance(axisymmetric, bool):
+            raise LibraryError(f"{name}: axisymmetric is true or false")
         old = set(d) & {"dimension", "out_of_plane_length", "nodal_loads", "second_order"}
         if old:
             raise LibraryError(f"{name}: keys of the old library format {sorted(old)}")
         self.all = frozenset(domains())
         self.t = ElementType(name=name, index=index, description=str(d.get("description", "")), geometry=geometry,
-                             time_order=int(d.get("time_order", 1)),
+                             time_order=int(d.get("time_order", 1)), axisymmetric=axisymmetric,
                              supported_domains=_domain_set({"domain": d["domains"]} if "domains" in d else None,
                                                            self.all, name))
         self.values: dict[str, Any] = {"np": np, "pi": np.pi, "I": np.eye(3)}
@@ -361,6 +488,7 @@ class _Parser:
         self._dof_fields()
         self._dof_loads()
         self._kernels()
+        self._terms()
         self._outputs()
         self.t.samples = {k: v for k, v in self.values.items() if k not in ("np", "pi", "I")}
         return self.t
@@ -375,12 +503,12 @@ class _Parser:
                 raise LibraryError(f"{self.where}: constant '{key}' is of rank {np.ndim(v)}")
             self.t.constants[cname] = v
             self.values[cname] = v
-        for s in GEOMETRY_SYMBOLS[self.t.geometry]:
+        for s in geometry_symbols(self.t.geometry, self.t.axisymmetric):
             self.values[s] = 0.7
 
     def _parameters(self) -> None:
         ranks = field_ranks()
-        for section, source in (("parameters", "region"), ("element_loads", "element")):
+        for section, source in (("parameters", "material"), ("element_loads", "element")):
             for key, spec in self.d.get(section, {}).items():
                 if section == "element_loads":
                     if key not in ranks:
@@ -402,7 +530,10 @@ class _Parser:
 
     def _expressions(self) -> None:
         specs = {}
-        for key, spec in self.d.get("expressions", {}).items():
+        builtins = builtin_expressions(self.t.geometry, self.t.axisymmetric)
+        for key, spec in {**builtins, **self.d.get("expressions", {})}.items():
+            if key in builtins and key in self.d.get("expressions", {}):
+                raise LibraryError(f"{self.where}: '{key}' is a built-in expression of the geometry")
             ename, rank = _key(key)
             self._new_symbol(ename)
             text = spec if isinstance(spec, str) else spec["value"]
@@ -477,7 +608,8 @@ class _Parser:
             if fec == "global" and rank != 0:
                 raise LibraryError(f"{where}: global DOFs discretize scalar fields only")
             if fec in ("H1", "L2"):
-                components = _components(rank, self.t.dimension, spec.get("components"), where, self.t.geometry)
+                components = _components(rank, self.t.dimension, spec.get("components"), where,
+                                         self.t.axisymmetric)
             elif "components" in spec:
                 raise LibraryError(f"{where}: components are for H1 / L2 fields")
             else:
@@ -548,6 +680,36 @@ class _Parser:
                 self._check_available(coeff, doms, f"{form}[{i}] coefficient '{coeff}'")
                 self.t.kernels.append(Kernel(form, trial, test, coeff, rc, doms))
 
+    # -- expansion ------------------------------------------------------------------------------------------------
+
+    def _terms(self) -> None:
+        """The kernels expanded on the blocks' quantities (see the module documentation); each coefficient checked by
+        its dummy evaluation."""
+        for k in self.t.kernels:
+            rt = self._operand_rank(k.test, self.where)
+            nt = 3 ** rt
+            tparts = expand(self.t, k.test)
+            if k.trial is None:
+                for pt in tparts:
+                    self._term(k, pt, None, False, nt, 1, _linear_text(k.coeff, rt, nt, pt))
+                continue
+            ru = self._operand_rank(k.trial, self.where)
+            scalar = k.coeff_rank == 0 and rt == ru
+            for pt in tparts:
+                for pu in expand(self.t, k.trial):
+                    text = _bilinear_text(k.coeff, k.coeff_rank, rt, ru, pt, pu)
+                    self._term(k, pt, pu, scalar, nt, 3 ** ru, text)
+
+    def _term(self, k: Kernel, pt: Part, pu: Part | None, scalar: bool, nt: int, nu: int, text: str) -> None:
+        test, trial = pt.quantity, (pu.quantity if pu is not None else None)
+        rank = _QRANK[test.quantity] + (_QRANK[trial.quantity] if trial is not None else 0)
+        value = self._evaluate(text, f"{k.form} term {text}")
+        sizes = (QUANTITY_SIZE[test.quantity],) + ((QUANTITY_SIZE[trial.quantity],) if trial is not None else ())
+        if np.shape(value) != tuple(n for n in sizes if n > 1):
+            raise LibraryError(f"{self.where}: {k.form} term {text}: shape {np.shape(value)}, expected {sizes}")
+        self.t.terms.append(Term(k.form, trial, test, k.coeff, scalar, nt, nu, pt.L, pu.L if pu is not None else None,
+                                 text, rank, k.domains))
+
     # -- output fields --------------------------------------------------------------------------------------------
 
     def _outputs(self) -> None:
@@ -577,7 +739,8 @@ class _Parser:
                         if t.coeff is not None:
                             self._check_available(t.coeff, frozenset({dom}), f"{where} = {text}")
                     if kept:
-                        terms[dom] = kept
+                        terms[dom] = tuple(t if t.operand is None else replace(t, parts=expand(self.t, t.operand))
+                                           for t in kept)
             self.t.output_fields[fname] = OutputField(fname, ranks[fname], terms)
 
     def _output_terms(self, text: str, where: str, rank: int) -> list[OutputTerm]:
@@ -645,6 +808,81 @@ class _Parser:
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# expansion of the operands on the blocks' quantities
+# --------------------------------------------------------------------------------------------------------------------
+
+#: the rank of a block quantity (s, d: numbers; g, v, c: 3-vectors)
+_QRANK = {"s": 0, "d": 0, "g": 1, "v": 1, "c": 1}
+#: the index picking the value of a (test size, trial size) matrix (sizes 1: a number, a vector)
+_PICK = {(1, 1): "[0, 0]", (1, 3): "[0]", (3, 1): "[:, 0]", (3, 3): ""}
+
+
+def expand(etype: ElementType, op: Operand) -> tuple[Part, ...]:
+    """An operand of a field as a sum of ``L @ quantity`` over its blocks' quantities (see the module
+    documentation)."""
+    cache_ = etype.__dict__.setdefault("_parts", {})
+    if op in cache_:
+        return cache_[op]
+    f = etype.dof_fields[op.field]
+    dim, axisym = etype.dimension, etype.axisymmetric
+
+    def q(component: str, quantity: str) -> Quantity:
+        return Quantity(f.name, component, quantity, op.dt)
+
+    out: list[Part] = []
+    if f.fec == "global":
+        out = [Part(q("", "s"), None)]
+    elif f.fec in ("ND", "RT"):
+        main = {"value": "v", "curl": "c", "div": "d"}[op.operator]
+        out = [Part(q("", main), None)]
+        if op.operator == "div" and axisym and dim == 2:   # the rotating in-plane basis: + v_r / r
+            out.append(Part(q("", "v"), "_row(np.array([1.0, 0.0, 0.0]) / r)"))
+    elif f.rank == 0:
+        out = [Part(q("", "s" if op.operator == "value" else "g"), None)]
+    else:
+        for c in f.components:
+            fr = frame(c, dim, axisym)
+            if op.operator == "value":
+                out.append(Part(q(c, "s"), f"_col({fr.e})"))
+            elif op.operator == "grad":
+                out.append(Part(q(c, "g"), f"_kron({fr.e})"))
+                if fr.grad:
+                    out.append(Part(q(c, "s"), f"_flat({fr.grad})"))
+            elif op.operator == "curl":
+                out.append(Part(q(c, "g"), f"_ncross({fr.e})"))
+                if fr.curl:
+                    out.append(Part(q(c, "s"), f"_col({fr.curl})"))
+            else:
+                out.append(Part(q(c, "g"), f"_row({fr.e})"))
+                if fr.div:
+                    out.append(Part(q(c, "s"), f"_one({fr.div})"))
+    cache_[op] = tuple(out)
+    return cache_[op]
+
+
+def _bilinear_text(coeff: str, rc: int, rt: int, ru: int, pt: Part, pu: Part) -> str:
+    """The coefficient ``L_t^T C L_u`` of a bilinear term (C a tensor of rank rt + ru, or a number times the
+    identity)."""
+    nt, nu = 3 ** rt, 3 ** ru
+    scalar = rc == 0 and rt == ru
+    if pt.L is None and pu.L is None:
+        return coeff if not scalar or nt == 1 else f"({coeff}) * _eye({nt})"
+    cm = (f"_one({coeff})" if nt == 1 else f"({coeff}) * _eye({nt})") if scalar else f"_mat({coeff}, {nt}, {nu})"
+    lt = pt.L or f"_eye({nt})"
+    lu = pu.L or f"_eye({nu})"
+    pick = _PICK[(QUANTITY_SIZE[pt.quantity.quantity], QUANTITY_SIZE[pu.quantity.quantity])]
+    return f"_tmm({lt}, {cm}, {lu}){pick}"
+
+
+def _linear_text(coeff: str, rt: int, nt: int, pt: Part) -> str:
+    """The coefficient ``L_t^T c`` of a right-hand side term (c of the test operand's rank)."""
+    if pt.L is None:
+        return coeff
+    cv = f"_s1({coeff})" if rt == 0 else f"_vec({coeff}, {nt})"
+    return f"_tv({pt.L}, {cv})" + ("[0]" if QUANTITY_SIZE[pt.quantity.quantity] == 1 else "")
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # nonlinear laws (their binding to the element types)
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -703,6 +941,16 @@ def expression_rank(etype: ElementType, text: str) -> int:
         raise LibraryError(f"{etype.name}: '{text}': {err}") from None
 
 
+def expression_value(etype: ElementType, text: str) -> Any:
+    """An expression of the symbols of an element type evaluated on their dummy values (its shape)."""
+    scope = {"np": np, "pi": np.pi, "I": np.eye(3), **etype.samples}
+    try:
+        with np.errstate(all="raise"):
+            return eval(text, {"__builtins__": _FUNCTIONS}, scope)
+    except Exception as err:  # noqa: BLE001
+        raise LibraryError(f"{etype.name}: '{text}': {err}") from None
+
+
 def parse(definitions: dict[str, dict[str, Any]]) -> dict[str, ElementType]:
     """Element types from their JSON definitions (named Elem<index>)."""
     out = {}
@@ -723,7 +971,7 @@ def element_types() -> dict[str, ElementType]:
 
 
 def element_type(name_or_index: str | int) -> ElementType:
-    """An element type by name (``Elem3``) or by index (3, the model data's ``element_type``)."""
+    """An element type (a formulation) by name (``Elem3``) or by index (3)."""
     name = f"Elem{name_or_index}" if isinstance(name_or_index, int) else name_or_index
     types = element_types()
     if name not in types:

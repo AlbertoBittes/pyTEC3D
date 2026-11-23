@@ -16,7 +16,7 @@ AIR = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
 
 def _potential(order=1):
     """A_z = 0 at x = 0, 1 at x = 1, free on y = 0, 1: without couplings A_z = x."""
-    model = cartesian_model(2, 0, orders=(order, order), domains=("NON_CONDUCTING",) * 2, data=AIR, n=4)
+    model = cartesian_model(2, 0, order=order, domains=("NON_CONDUCTING",) * 2, data=AIR, n=4)
     model.constraint("A_z").fix_boundary([4], 0.0)
     model.constraint("A_z").fix_boundary([2], 1.0)
     return model
@@ -44,7 +44,7 @@ def test_floating_patch(cls, order):
     def exact(x):
         return 4 / 3 * x if x <= 0.25 else (1 / 3 if x <= 0.5 else 1 / 3 + 4 / 3 * (x - 0.5))
 
-    system = cls(model)
+    system = cls.of(model)
     n = MPI.COMM_WORLD.allreduce(model.layout.size)
     # the patch's DOF columns (2 vertex columns; order 2: 3 node columns of 9) collapse to one unknown
     members = 2 * 5 if order == 1 else 3 * 9
@@ -56,7 +56,7 @@ def test_patch_with_a_fixed_member():
     """A_z coupled on x >= 0.5, which holds the fixed DOFs of x = 1: A_z = 1 there, slope 2 before."""
     model = _potential()
     model.couple("A_z", vertices=_vertices(model, 0.5, 1.0))
-    _check(LinearSystem(model), lambda x: min(2 * x, 1.0))
+    _check(LinearSystem.of(model), lambda x: min(2 * x, 1.0))
 
 
 def test_global_field_instances(monkeypatch):
@@ -71,10 +71,10 @@ def test_global_field_instances(monkeypatch):
     monkeypatch.setattr(library, "element_types", lambda: types)
     model = cartesian_model(2, 99, n=4)
     with pytest.raises(CouplingError, match="global field VOLT"):
-        LinearSystem(model)
+        LinearSystem.of(model).solve()
     for r in model.regions:
         model.couple("VOLT", elements=model.attributes == r.attribute)
-    system = LinearSystem(model)
+    system = LinearSystem.of(model)
     assert MPI.COMM_WORLD.allreduce(system.coupling[1]) == 2
     system.solve()
     block = model.layout.block("VOLT")
@@ -92,4 +92,4 @@ def test_refused_couplings():
     model.couple("A_z", vertices=_vertices(model, 0.25, 0.5))
     model.couple("A_z", vertices=_vertices(model, 0.5, 0.75))
     with pytest.raises(CouplingError, match="two couplings"):
-        LinearSystem(model)
+        LinearSystem.of(model).solve()

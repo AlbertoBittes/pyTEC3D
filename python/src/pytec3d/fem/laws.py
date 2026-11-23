@@ -1,12 +1,13 @@
 """Nonlinear laws (``nonlinear_laws.json``) on a model: solution-dependent coefficients at the quadrature points.
 
-A law, selected by the model data (``nonlinear_laws``: per MATERIAL, CONSTANT or TYPE id, by the law's ``source``,
-with its curve tables), replaces coefficients of the element types (nu, mu, sigma, rho, ...) on the regions of that
-id: its secant S(x) and, when given, its tangent T(x) = d(S(x) x)/dx, functions of an input output field x (B, H, E,
-Jt) and of the law's curves, written ``<coefficient>`` and ``<coefficient>_t`` (the tangent kernels use them).
+A law of a material (model data ``nonlinear_laws``: per MATERIAL id, the law's ``type`` and its curve tables)
+replaces coefficients of the formulation (nu, mu, sigma, rho, ...) on the regions of the material: its secant S(x)
+and, when given, its tangent T(x) = d(S(x) x)/dx, functions of an input output field x (B, H, E, Jt) and of the law's
+curves, written ``<coefficient>`` and ``<coefficient>_t`` (the tangent kernels use them). A nonlinearity always comes
+from a material.
 
-* Selection: the regions of the id whose element type defines a replaced coefficient in the region's domain (and is
-  listed by the law, if it lists its element types).
+* Selection: the regions of the material where the formulation defines a replaced coefficient in the material's
+  domain (the formulation listed by the law, if it lists its element types).
 * Registration (``Laws(model, coefficients)``, before the forms are built): every replaced coefficient becomes a point
   override of the coefficients (Coefficients.set_override) on its regions - one array per coefficient, shared by the
   laws replacing it on different regions -, so every coefficient depending on it is a point value.
@@ -31,18 +32,15 @@ from .coefficients import Coefficients
 from .model import Model, ModelError, Region
 from .outputs import Outputs
 
-#: the region id a law's ``source`` selects by
-SOURCE_KEY = {"mat": "material", "rc": "constant", "me": "type_id"}
-
 
 @dataclass
 class LawSelection:
-    """A law on the regions of one element type selected by one model data row."""
+    """A law on the regions of one material."""
 
     name: str
     definition: dict[str, Any]
     entry: dict[str, Any]
-    row: int
+    material: int
     etype: library.ElementType
     coefficients: dict[str, bool]                       # replaced coefficient -> has a tangent
     regions: list[Region] = field(default_factory=list)
@@ -58,31 +56,32 @@ class LawSelection:
 
 
 def selections(model: Model) -> list[LawSelection]:
-    """The laws of the model data on the regions of the model."""
+    """The laws of the materials of the model data on the regions of the model."""
     data = model.data.get("nonlinear_laws") or {}
     definitions = library._json("nonlinear_laws.json")["nonlinear_laws"]
     names = list(definitions)
     bindings = library.law_bindings()
-    out: dict[tuple[str, int, str], LawSelection] = {}
-    for row, entries in data.items():
-        for entry in entries if isinstance(entries, list) else [entries]:
+    et = model.element_type
+    out: dict[tuple[str, int], LawSelection] = {}
+    for mid, entries in data.items():
+        for entry in entries if isinstance(entries, (list, tuple)) else [entries]:
             t = entry["type"]
             name = names[t] if isinstance(t, int) else t
             if name not in definitions:
-                raise ModelError(f"nonlinear_laws[{row}]: unknown law {t!r}")
+                raise ModelError(f"nonlinear_laws[{mid}]: unknown law {t!r}")
             d, b = definitions[name], bindings[name]
             curves = [d.get("curve") or {}, *d.get("curves", {}).values()]
             if any(c.get("args") for c in curves):
                 raise ModelError(f"law {name}: curves with arguments are not supported yet")
-            key = SOURCE_KEY[d["source"]]
+            if b.element_types is not None and et.name not in b.element_types:
+                continue
             for r in model.regions:
-                et = r.element_type
-                if getattr(r, key) != int(row) or (b.element_types is not None and et.name not in b.element_types):
+                if r.material != int(mid):
                     continue
                 present = {c: tangent for c, tangent in b.coefficients.items() if _defined(et, c, r.domain)}
                 if not present:
                     continue
-                sel = out.setdefault((name, int(row), et.name), LawSelection(name, d, entry, int(row), et, present))
+                sel = out.setdefault((name, int(mid)), LawSelection(name, d, entry, int(mid), et, present))
                 sel.regions.append(r)
     return list(out.values())
 
@@ -126,7 +125,8 @@ class Laws:
             for c in sel.curves.values():
                 for axis in ("x", "y"):
                     if c[axis] not in sel.entry:
-                        raise ModelError(f"law {sel.name} on row {sel.row}: the curve array '{c[axis]}' is missing")
+                        raise ModelError(f"law {sel.name} of MATERIAL {sel.material}: the curve array '{c[axis]}' "
+                                         "is missing")
                     curves.append(np.ascontiguousarray(sel.entry[c[axis]], dtype=float))
             constants = [float(v) if np.ndim(v) == 0 else np.ascontiguousarray(v, dtype=float)
                          for v in sel.etype.constants.values()]

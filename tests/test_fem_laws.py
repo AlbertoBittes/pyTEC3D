@@ -18,10 +18,10 @@ B_TABLE = np.linspace(0.0, 3.0, 301)
 H_TABLE = 3e5 * B_TABLE + 2e5 * B_TABLE ** 3      # sampled from a smooth curve: Newton on a fine table
 
 
-def _model(**kw):
+def _model(law=None, **kw):
     """Air (x >= 0.5) and a soft magnetic material with a B-H curve (x < 0.5, MATERIAL 2), planar A_z."""
-    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}},
-            "nonlinear_laws": {"2": {"type": "bh_curve", "B": B_TABLE.tolist(), "H": H_TABLE.tolist()}}}
+    law = law or {"type": "bh_curve", "B": B_TABLE.tolist(), "H": H_TABLE.tolist()}
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}, "nonlinear_laws": {"2": law}}
     return cartesian_model(2, 0, domains=("NON_CONDUCTING", "SOFT_MAGNETIC"), data=data, **kw)
 
 
@@ -30,12 +30,10 @@ def test_selections():
     (sel,) = selections(model)
     assert sel.name == "bh_curve" and sel.coefficients == {"nu": True}   # Elem0 has no nu_gauge
     assert [r.material for r in sel.regions] == [2] and sel.inputs == ["B"]
-    model.data["nonlinear_laws"] = {"2": {"type": "no_such_law"}}
     with pytest.raises(ModelError, match="unknown law"):
-        selections(model)
-    model.data["nonlinear_laws"] = {"2": {"type": "power_law_jb"}}
+        selections(_model({"type": "no_such_law"}))
     with pytest.raises(ModelError, match="curves with arguments"):
-        selections(model)
+        selections(_model({"type": "power_law_jb"}))
 
 
 def test_secant_and_tangent_values():
@@ -61,7 +59,7 @@ def test_secant_and_tangent_values():
     assert np.allclose(laws.arrays["nu"][~soft], 0.0)   # not overridden there: the expression's values are used
     # the coefficients follow: nu is the law's in the soft material, the expression's in the air
     forms.update()
-    nu = coefficients.value(model.regions[0].element_type, "nu", tuple(model.regions))
+    nu = coefficients.value(model.element_type, "nu", tuple(model.regions))
     assert nu.level == "point" and np.allclose(nu.points[soft], nu_s * np.eye(3))
     assert np.allclose(nu.points[~soft], NU0 * np.eye(3))
 
@@ -73,7 +71,7 @@ def test_newton_on_two_materials_in_series():
     con = model.constraint("A_z")
     con.fix_boundary([4], 0.0)
     con.fix_boundary([2], 1.0)
-    system = NonlinearSystem(model, newton_rel_tol=1e-12)
+    system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
     system.solve()
     lo, hi = 0.0, 2.0
     for _ in range(200):   # bisection on the interpolated curve
