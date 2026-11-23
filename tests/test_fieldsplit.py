@@ -87,3 +87,21 @@ def test_coil_with_circuit_scalars():
     assert np.allclose(volt, current * R / symmetry) and np.allclose(emf, 0.0)
     A = system.gridfunction("A_z").GetDataArray()
     assert MPI.COMM_WORLD.allreduce(float(np.abs(A).max(initial=0.0)), op=MPI.MAX) > 0.0
+
+
+def test_edge_a_v_with_air():
+    """A transient step of edge A-V with a conductor (x < 0.5) in air - the mass term of A on the conductor only (its
+    AMS regularized) - converges to the true residual. Driven by a tangential A on the boundary."""
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-6}}}
+    model = cartesian_model(3, 8, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=4)
+    sel.select_all(model)
+    sel.select_ext(model, "edge")
+    sel.set_boundary_condition(model, "A", lambda x: np.stack([-x[:, 1], x[:, 0], 0 * x[:, 0]], axis=1),
+                               location="edge")
+    sel.select(model, "MATERIAL", 2, location="elem")
+    sel.nsle(model)
+    sel.select_one(model)
+    sel.set_boundary_condition(model, "V", 0.0)
+    system = LinearSystem.of(model)
+    system.solve(1e-3)
+    assert system.info.converged and _residual(system) <= 1e-9
