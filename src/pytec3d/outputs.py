@@ -59,6 +59,11 @@ class Outputs:
             coeff, size = mfem.DivergenceGridFunctionCoefficient(gf), 1
         else:
             raise ValueError(f"unknown quantity {quantity!r}")
+        if self.quadrature.mixed:   # MFEM's generic projection (its fast ones take one element geometry)
+            marker = mfem.intArray([1] * int(self.layout.model.mesh.attributes.Max()))
+            restricted = (mfem.RestrictedCoefficient(coeff, marker) if quantity in ("s", "d")
+                          else mfem.VectorRestrictedCoefficient(coeff, marker))
+            coeff, keep = restricted, (coeff, marker)   # noqa: F841  (alive while projecting)
         qf = mfem.QuadratureFunction(self.quadrature.space, size)
         coeff.Project(qf)
         return np.asarray(qf.GetDataArray()).reshape(self.quadrature.size, size).copy()
@@ -117,6 +122,7 @@ class Outputs:
     def _coefficient(self, etype: library.ElementType, name: str, region: Region, idx: np.ndarray) -> np.ndarray:
         """The values of a coefficient on the points @p idx of a region: (points, ...) (a scalar: (points,))."""
         value = self.coefficients.value(etype, name, (region,))
+        value.update()   # a dynamic value (element loads, laws): as the model holds them now
         if value.level == "point":
             return value.points[idx]
         return np.broadcast_to(value.region_values[region.attribute], (len(idx),) + (3,) * value.rank).copy()
@@ -140,9 +146,15 @@ class Projection:
         self._fec = mfem.L2_FECollection(model.order if order is None else order, mesh.Dimension())
         #: the discontinuous L2 space of the projections
         self.l2 = mfem.ParFiniteElementSpace(mesh, self._fec)
-        self.mass_inverse = mfem.DGMassInverse(self.l2)
+        # the inverse of the element mass matrices, assembled (block diagonal; DGMassInverse's partial assembly
+        # takes meshes of one element geometry only)
+        self._mass = mfem.ParBilinearForm(self.l2)
+        self._mass.AddDomainIntegrator(mfem.InverseIntegrator(mfem.MassIntegrator()))
+        self._mass.Assemble()
+        self._mass.Finalize()
+        self.mass_inverse = self._mass.SpMat()
         q = self.quadrature
-        self.weights = np.asarray(q.space.GetWeights().GetDataArray()).copy()   # physical: ip weight * |J|
+        self.weights = q.weights()   # physical: ip weight * |J|
         self.starts = q.offsets[:-1]
         self.volumes = np.add.reduceat(self.weights, self.starts) if q.size else np.zeros(0)
         self._groups: dict[int, list[int]] = {}

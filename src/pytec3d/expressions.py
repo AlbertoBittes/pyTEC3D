@@ -23,7 +23,7 @@ import numpy as np
 Value = Any  # float | np.ndarray
 
 # ---- matrix helpers of the expanded kernels (library.py): plain NumPy here, the same code compiled by numba for the
-# point values (coefficients.py, jitted_helpers). Shapes: frame vectors (3,), operand maps 2D (operand size x quantity
+# point values (coefficients.py, NAMESPACE_SOURCE). Shapes: frame vectors (3,), operand maps 2D (operand size x quantity
 # size), the kernel coefficient reshaped to a matrix (test operand size x trial operand size).
 
 
@@ -116,11 +116,15 @@ NAMESPACE: dict[str, Any] = {"np": np, "pi": float(np.pi), "I": np.eye(3), "abs"
                              **HELPERS}
 
 
-@cache
-def jitted_helpers() -> dict[str, Any]:
-    """The helpers compiled by numba (for the compiled point expressions)."""
-    from numba import njit
-    return {name: njit(f) for name, f in HELPERS.items()}
+def _namespace_source() -> str:
+    """NAMESPACE as the source of a generated numba module (jit.py): its constants and the helpers."""
+    from .jit import function_source
+    lines = [f"pi = {float(np.pi)!r}", "I = np.eye(3)", ""]
+    return "\n".join(lines) + "\n" + "\n".join(function_source(f) for f in HELPERS.values())
+
+
+#: the names every compiled expression sees (abs, min, max: Python's, as numba compiles them)
+NAMESPACE_SOURCE = _namespace_source()
 
 
 class ExpressionError(ValueError):

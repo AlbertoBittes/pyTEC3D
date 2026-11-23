@@ -57,6 +57,46 @@ def test_probes():
     assert np.allclose(sel.get_values_at(solver, "H", points[:3], component="magnitude"), 1 / MU0)
 
 
+def test_probes_on_a_mixed_mesh():
+    """Output fields of a mesh of quadrilaterals (x < 0.5) and triangles (the L2 projections of several element
+    geometries)."""
+    from pytec3d._mfem import mfem
+    from pytec3d.model import Model
+    mesh = mfem.Mesh(2, 9, 6, 0, 2)
+    for y in (0.0, 0.5, 1.0):
+        for x in (0.0, 0.5, 1.0):
+            mesh.AddVertex([x, y])
+    mesh.AddQuad([0, 1, 4, 3], 2)
+    mesh.AddQuad([3, 4, 7, 6], 2)
+    for tri in ([1, 2, 5], [1, 5, 4], [4, 5, 8], [4, 8, 7]):
+        mesh.AddTriangle(tri, 1)
+    mesh.FinalizeMesh()
+    solver = Solver("Elem0", order=2)
+    solver.load_model(Model(mesh, AIR))
+    _potential(solver)
+    solver.time_step["transient_effects"] = False
+    solver.solve()
+    points = np.array([[0.2, 0.3, 0.0], [0.8, 0.6, 0.0]])
+    assert np.allclose(sel.get_values_at(solver, "B", points), [[0.0, -1.0, 0.0]] * 2)
+
+
+def test_outputs_follow_the_loads_of_each_step():
+    """Jt of a stranded conductor is its Js: the value set before each step."""
+    solver = Solver("Elem0", order=1)
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
+    model = solver.load_model(cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"), data=data, n=4))
+    sel.select_all(model)
+    sel.nsel_ext(model)
+    sel.set_boundary_condition(model, "A", 0.0)
+    solver.time_step["transient_effects"] = False
+    point = np.array([[0.25, 0.5, 0.0]])
+    for js in (1.0, 3.0):
+        sel.select(model, "MATERIAL", 2, location="elem")
+        sel.set_load(model, "Js", [0.0, 0.0, js])
+        solver.solve()
+        assert np.allclose(sel.get_values_at(solver, "Jt", point, component=2), js)
+
+
 @pytest.mark.parametrize("lz", [1.0, 0.25])
 def test_integrals(lz):
     """Over the selected elements, with the out-of-plane length: int B_y = -lz (area 1), int B.H = lz / mu0; over x <

@@ -478,21 +478,16 @@ _COMPILED: dict[tuple, Callable] = {}
 
 def _compiled(etype: library.ElementType, text: str, chain: tuple[str, ...], leaves: tuple[str, ...],
               varying: tuple[bool, ...]) -> Callable:
-    """``run(out, *inputs)``: out[i] = text at point i, the varying inputs indexed per point (numba, cached)."""
+    """``run(out, *inputs)``: out[i] = text at point i, the varying inputs indexed per point (numba: compiled once
+    per machine, jit.py)."""
     key = (etype.name, text, chain, leaves, varying)
     if key not in _COMPILED:
-        from numba import njit
-        namespace: dict[str, Any] = {**ex.NAMESPACE, **ex.jitted_helpers()}
-        body = [f"def _f({', '.join(leaves)}):"]
-        body += [f"    {name} = {etype.expressions[name].text}" for name in chain]
-        body.append(f"    return {text}")
-        exec("\n".join(body), namespace)  # noqa: S102 - the element library's own expressions
-        namespace["_f"] = njit(namespace["_f"])
+        from . import jit
         args = [f"a{k}" for k in range(len(leaves))]
         call = ", ".join(f"a{k}[i]" if v else f"a{k}" for k, v in enumerate(varying))
-        run = [f"def _run(out, {', '.join(args)}):",
-               "    for i in range(out.shape[0]):",
-               f"        out[i] = _f({call})"]
-        exec("\n".join(run), namespace)  # noqa: S102
-        _COMPILED[key] = njit(namespace["_run"])
+        source = [ex.NAMESPACE_SOURCE, jit.JIT, f"def _f({', '.join(leaves)}):"]
+        source += [f"    {name} = {etype.expressions[name].text}" for name in chain]
+        source += [f"    return {text}", "", jit.JIT, f"def _run(out, {', '.join(args)}):",
+                   "    for i in range(out.shape[0]):", f"        out[i] = _f({call})", ""]
+        _COMPILED[key] = jit.load("\n".join(source))._run
     return _COMPILED[key]

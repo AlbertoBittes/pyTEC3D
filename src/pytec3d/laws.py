@@ -145,7 +145,7 @@ class Laws:
 # ---- code generation -------------------------------------------------------------------------------------------
 
 _HELPERS = '''
-@njit(cache=False)
+@njit(cache=True)
 def _segment(xs, x):
     n = xs.shape[0]
     if x <= xs[0]:
@@ -161,17 +161,17 @@ def _segment(xs, x):
             hi = mid
     return lo
 
-@njit(cache=False)
+@njit(cache=True)
 def _curve_value(xs, ys, x):
     i = _segment(xs, x)
     return ys[i] + (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) * (x - xs[i])
 
-@njit(cache=False)
+@njit(cache=True)
 def _curve_slope(xs, ys, x):
     i = _segment(xs, x)
     return (ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i])
 
-@njit(cache=False)
+@njit(cache=True)
 def _table_value(xs, ps, ys, x, p):
     i = _segment(xs, x)
     j = _segment(ps, p)
@@ -180,7 +180,7 @@ def _table_value(xs, ps, ys, x, p):
     return ((1 - tx) * (1 - tp) * ys[i, j] + tx * (1 - tp) * ys[i + 1, j] + (1 - tx) * tp * ys[i, j + 1]
             + tx * tp * ys[i + 1, j + 1])
 
-@njit(cache=False)
+@njit(cache=True)
 def _table_slope(xs, ps, ys, x, p):
     i = _segment(xs, x)
     j = _segment(ps, p)
@@ -192,6 +192,9 @@ def _table_slope(xs, ps, ys, x, p):
 _ANALYTIC = {"sqrt": np.sqrt, "exp": np.exp, "log": np.log, "sin": np.sin, "cos": np.cos, "tan": np.tan,
              "sinh": np.sinh, "cosh": np.cosh, "tanh": np.tanh, "asin": np.arcsin, "acos": np.arccos,
              "atan": np.arctan, "abs": abs, "min": min, "max": max, "e": float(np.e)}
+#: their source in a generated numba module (jit.py): NumPy's functions, Python's abs / min / max
+_ANALYTIC_SOURCE = {n: ("np." + f.__name__ if isinstance(f, np.ufunc) else repr(f) if isinstance(f, float) else n)
+                    for n, f in _ANALYTIC.items() if n not in ("abs", "min", "max")}
 
 
 def _curve(sel: LawSelection, name: str, spec: dict[str, Any]) -> tuple[str, list[Any]]:
@@ -239,7 +242,7 @@ def _compiled(sel: LawSelection, coefficient: str, kind: str) -> Callable:
     constants = list(sel.etype.constants)
     key = (sel.name, coefficient, kind, tuple(constants), tuple(forms.items()), analytic)
     if key not in _COMPILED:
-        from numba import njit
+        from . import jit
         arrays = {"points": ("x", "y"), "table": ("x", "p", "y"), "analytic": ()}
 
         def code(t: str) -> str:
@@ -249,31 +252,28 @@ def _compiled(sel: LawSelection, coefficient: str, kind: str) -> Callable:
                 elif form == "table":
                     t = re.sub(rf"\b{cv}\.(value|slope)\(", rf"_table_\1({cv}_x, {cv}_p, {cv}_y, ", t)
                 else:
-                    t = re.sub(rf"\b{cv}\.(value|slope)\(", rf"_{cv}_\1(", t)
+                    t = re.sub(rf"\b{cv}\.(value|slope)\(", rf"_analytic_{cv}_\1(", t)
             return t
 
         args = [*sel.inputs, *(f"{cv}_{a}" for cv, form in forms.items() for a in arrays[form]), *constants]
-        body = [f"def _f({', '.join(args)}):"]
-        body += [f"    {name} = {code(expr)}" for name, expr in d.get("expressions", {}).items()]
-        body.append(f"    return {code(text)}")
-        namespace: dict[str, Any] = {"np": np, "njit": njit, "pi": float(np.pi), "I": np.eye(3), "abs": abs,
-                                     "min": min, "max": max}
-        exec(_HELPERS, namespace)  # noqa: S102 - the element library's own law definitions
+        mu0 = float(sel.etype.constants.get("mu0", 4e-7 * np.pi))
+        source = [f"pi = {float(np.pi)!r}", "I = np.eye(3)", _HELPERS]
         for cv, value, slope in analytic:   # the analytic curves: functions of the curve's variables
             spec = sel.curves[cv]
             variables = ", ".join([spec["x"], *spec.get("args", [])])
-            scope = {**_ANALYTIC, "mu0": float(sel.etype.constants.get("mu0", 4e-7 * np.pi))}
-            for part, text in (("value", value), ("slope", slope)):
-                exec(f"def _{cv}_{part}({variables}):\n    return {_analytic(text)}", scope)  # noqa: S102
-                namespace[f"_{cv}_{part}"] = njit(scope[f"_{cv}_{part}"])
-        exec("\n".join(body), namespace)  # noqa: S102
-        namespace["_f"] = njit(namespace["_f"])
+            for part, expression in (("value", value), ("slope", slope)):
+                # (the functions of the analytic syntax as locals: the names of the law's module stay free)
+                names = "".join(f"    {n} = {_ANALYTIC_SOURCE[n]}\n" for n in _ANALYTIC_SOURCE
+                                if re.search(rf"\b{n}\b", expression))
+                source.append(f"{jit.JIT}\ndef _analytic_{cv}_{part}({variables}):\n    mu0 = {mu0!r}\n{names}"
+                              f"    return {_analytic(expression)}\n")
+        source += [jit.JIT, f"def _f({', '.join(args)}):"]
+        source += [f"    {name} = {code(expr)}" for name, expr in d.get("expressions", {}).items()]
+        source.append(f"    return {code(text)}")
         n_in = len(sel.inputs)
         params = [f"a{k}" for k in range(len(args))]
         call = ", ".join(f"a{k}[i]" if k < n_in else f"a{k}" for k in range(len(args)))
-        run = [f"def _run(out, {', '.join(params)}):",
-               "    for i in range(out.shape[0]):",
-               f"        out[i] = _f({call})"]
-        exec("\n".join(run), namespace)  # noqa: S102
-        _COMPILED[key] = njit(namespace["_run"])
+        source += ["", jit.JIT, f"def _run(out, {', '.join(params)}):", "    for i in range(out.shape[0]):",
+                   f"        out[i] = _f({call})", ""]
+        _COMPILED[key] = jit.load("\n".join(source))._run
     return _COMPILED[key]

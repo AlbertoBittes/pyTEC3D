@@ -38,6 +38,15 @@ class Quadrature:
             raise ModelError(f"quadrature: {self.size} points counted, {self.space.GetSize()} in the QuadratureSpace")
         #: the local element of each point
         self.element = np.repeat(np.arange(ne), counts)
+        self._geometry = geometries
+        #: the (element geometry, attribute) pairs of the whole mesh, sorted; the element geometries
+        pairs = np.unique(np.stack([geometries, model.attributes], axis=1), axis=0) if ne \
+            else np.zeros((0, 2), dtype=np.int64)
+        self._pairs = np.unique(np.concatenate(model.comm.allgather(pairs)).reshape(-1, 2), axis=0)
+        self.geometries = [int(g) for g in np.unique(self._pairs[:, 0])]
+        #: several element geometries: MFEM's quadrature interpolations of one geometry are not used (outputs.py)
+        self.mixed = len(self.geometries) > 1
+        self._weights: np.ndarray | None = None
         sdim = mesh.SpaceDimension()
         qf = mfem.QuadratureFunction(self.space, sdim)
         position = mfem.PositionVectorCoefficient(sdim)
@@ -68,6 +77,30 @@ class Quadrature:
         if name in self.frame:
             return self.frame[name]
         return self.coordinates[:, "xyz".index(name)]
+
+    def weights(self) -> np.ndarray:
+        """The physical weight of every point: its rule's weight times the Jacobian determinant (computed once).
+        MFEM computes them on meshes of one element geometry: a mesh of several, per geometry on the submesh of its
+        attributes (each attribute has one geometry: the regions). Collective."""
+        if self._weights is None:
+            mesh, pairs = self.model.mesh, self._pairs
+            if not self.mixed:
+                self._weights = np.asarray(self.space.GetWeights().GetDataArray()).copy() if self.size \
+                    else np.zeros(0)
+            else:
+                w = np.zeros(self.size)
+                for g in self.geometries:
+                    attrs = mfem.intArray(pairs[pairs[:, 0] == g, 1].astype(np.int32).tolist())
+                    sub = mfem.ParSubMesh.CreateFromDomain(mesh, attrs)
+                    sub.EnsureNodes()   # (collective: on every rank, with elements of the geometry or not)
+                    space = mfem.QuadratureSpace(sub, self.order)
+                    if sub.GetNE():
+                        parents = np.asarray(sub.GetParentElementIDMap().GetDataArray(), dtype=np.int64)
+                        n = self.rule(g).GetNPoints()
+                        idx = (self.offsets[parents][:, None] + np.arange(n)).reshape(-1)
+                        w[idx] = np.asarray(space.GetWeights().GetDataArray())
+                self._weights = w
+        return self._weights
 
     def rule(self, geometry: int) -> Any:
         """The integration rule of an element geometry (the one of the QuadratureSpace)."""
