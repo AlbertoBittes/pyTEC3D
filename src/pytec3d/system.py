@@ -40,6 +40,8 @@
   reassembled at every step: element loads). The step matrix - the forms combined by the time scheme, eliminated,
   reduced - and its preconditioner are set up again only when the weights (dt, theta), the essential DOFs or the
   couplings change: the steps of equal dt and the static steps reuse them (only the right-hand side is eliminated).
+  Each solve starts from the previous solution, to the residual of a solve from zero (rel_tol times the norm of b in
+  the solver's test: preconditioned for CG, true for FGMRES).
 * ``NonlinearSystem``: ``solve(dt)`` is MFEM's NewtonSolver on the residual R(u) = K u + C v(u) + M a(u) - F (zero
   on the essential DOFs; the forms at the current state) with the tangent K_t + c_v C_t + c_a M_t (essential rows and
   columns eliminated: the Newton steps keep the essential values), its linear systems solved by the same
@@ -112,7 +114,7 @@ class System:
         self.current_matrix: Any = None
         #: the linear systems' step matrix (reused while it does not change: LinearSystem._step_matrix) and the number
         #: of times it was set up
-        self._step: Any = None
+        self._step_cache: Any = None
         self.setups = 0
         self._coupling: Any = False
         self._coupling_key = 0
@@ -406,6 +408,12 @@ class LinearSystem(System):
             mfem.EliminateBC(step.A, step.Ae, step.ess_list, x, b)
         self.current_matrix = step.A
         self.last_system = (step.A, b)   # the solved (eliminated) system: its residual checks the solve
+        # from the previous step's solution (x: its essential values set), to the target of a solve from zero: MFEM's
+        # relative test would refer to the smaller initial residual. Its norm: the preconditioned one for CG (MFEM's
+        # CG tests sqrt(r . B r)), the true one for FGMRES (right preconditioned)
+        step.solver.iterative_mode = True
+        step.solver.SetRelTol(0.0)
+        step.solver.SetAbsTol(self.rel_tol * self._reference_norm(step.solver, b))
         step.solver.Mult(b, x)
         s = step.solver
         self.info = SolveInfo(bool(s.GetConverged()), int(s.GetNumIterations()), float(s.GetFinalNorm()))
@@ -416,6 +424,15 @@ class LinearSystem(System):
         self.advance(scheme, h_v, h_a, dt)
         return self.x
 
+    def _reference_norm(self, solver: Any, b: Any) -> float:
+        """The norm of @p b in the convergence test of @p solver: sqrt(b . B b) for CG, ||b|| for FGMRES."""
+        if not isinstance(solver, mfem.CGSolver):
+            return self.norm(b)
+        z = mfem.Vector(b.Size())
+        solver._prec.Mult(b, z)
+        dot = float(np.dot(np.asarray(b.GetDataArray()), np.asarray(z.GetDataArray())))
+        return float(np.sqrt(max(self.comm.allreduce(dot), 0.0)))
+
     def _step_matrix(self, scheme: TimeScheme, ess: np.ndarray, values: np.ndarray) -> _StepMatrix:
         """The step's eliminated (and reduced) matrix with its solver and preconditioner: made again only when what
         defines it changes - the weights of the forms (dt, theta: rounded to 12 digits, the same step to the rounding
@@ -425,9 +442,9 @@ class LinearSystem(System):
         coupling = self.coupling
         key = (tuple((f, float(f"{w:.12g}")) for f, w in weights.items()), ess.tobytes(),
                None if coupling is None else self._coupling_key)
-        if self._step is not None and self._step.key == key:
-            return self._step
-        self._step = None   # (the previous matrix and its preconditioner released first)
+        if self._step_cache is not None and self._step_cache.key == key:
+            return self._step_cache
+        self._step_cache = None   # (the previous matrix and its preconditioner released first)
         A = self.forms.combined(weights)
         red = None
         if coupling is not None:
@@ -439,8 +456,8 @@ class LinearSystem(System):
         self.current_matrix = A   # (read by the field split when the solver sets its operator)
         solver = self.linear_solver(A, self.singular(scheme), weights)
         self.setups += 1
-        self._step = _StepMatrix(key, A, Ae, ess_list, solver, red)
-        return self._step
+        self._step_cache = _StepMatrix(key, A, Ae, ess_list, solver, red)
+        return self._step_cache
 
 
 @dataclass

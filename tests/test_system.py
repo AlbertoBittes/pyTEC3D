@@ -277,7 +277,7 @@ def test_step_matrix_reuse():
         counts = []
         for dt, sides in steps:
             if reset_every_step:
-                system._step = None
+                system._step_cache = None
             bc = model.constraint("A_z")
             bc.free(np.arange(bc.values.size))
             bc.fix_boundary(sides, exact_z(system.t + dt))
@@ -290,3 +290,15 @@ def test_step_matrix_reuse():
     assert counts == [1, 1, 2, 3, 3]          # same dt: reused; another dt, another essential set: set up again
     fresh, _ = run(steps, reset_every_step=True)
     assert _max(reused.x.GetDataArray() - fresh.x.GetDataArray()) <= 1e-9 * _max(fresh.x.GetDataArray())
+
+
+def test_solves_start_from_the_previous_solution():
+    """A static step solved again with the same loads: the previous solution is the answer (no iterations needed)."""
+    model = cartesian_model(2, 0, order=2, domains=("NON_CONDUCTING",) * 2, data={"materials": {
+        "1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}, n=3)
+    system = LinearSystem.of(model)
+    model.constraint("A_z").fix_boundary([1, 2, 3, 4], lambda p: p[0] ** 2)
+    system.solve()
+    first = system.info.iterations
+    system.solve()
+    assert first > 0 and system.info.iterations == 0 and system.setups == 1

@@ -304,9 +304,11 @@ class Forms:
         else:
             for bf in self.bilinear[form].values():
                 # Update keeps the matrix of an unchanged space (its values zeroed): Assemble adds into its pattern,
-                # which must keep the entries that were zero (Finalize(0): MFEM's default drops them)
+                # which must keep the entries that were zero - in the element matrices (Assemble(0)) and at the
+                # finalization (Finalize(0)); MFEM's defaults drop them, and a coefficient that changes (a law's
+                # anisotropic tangent after an isotropic start) then fills entries the pattern does not have
                 bf.Update()
-                bf.Assemble()
+                bf.Assemble(0)
                 bf.Finalize(0)
             self._matrices.pop(form, None)
         self._assembled[form] = True
