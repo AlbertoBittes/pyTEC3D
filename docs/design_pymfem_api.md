@@ -68,6 +68,29 @@ down (history kept below).
 - Components: +1 / -1 arrays, selected by > 0 (``cm`` / ``cmsel``).
 - Modules: ``quadrature.py`` (Quadrature, independent of the coefficients), ``constraint.py`` (Constraint).
 
+## Layout (2026-11-23)
+
+One distribution at the root (``pyproject.toml``): the package ``src/pytec3d/`` with every module (the former
+``pytec3d.fem`` modules at its top level: ``pytec3d.model``, ``pytec3d.solver``, ...), the element library's JSON files
+in ``src/pytec3d/element_library/`` (no separate distribution), the model data template in ``src/pytec3d/resources/``;
+``tests/test_<module>.py``; ``tools/``.
+
+## Benchmark migration prerequisites (2026-11-23)
+
+- ``Solver.time_step`` as on main (``time``, ``transient_effects``, ``theta``, ``beta``, ``gamma``; read at every
+  ``solve()``: transient from the current time to ``time``, or static at ``time``).
+- Probes: ``selection.get_values_at(solver, name, points)`` (GSLIB FindPointsGSLIB; a block on its own space, a field
+  or an output field on the element-wise L2 projection of its quadrature values); integrals:
+  ``selection.integrate(solver, name | function, fields)`` over the selected elements (2D: times dl).
+- 3D axisymmetric axis: ``Solver(..., axis=<cylindrical coordinate system>)`` (its origin and local z; default the z
+  axis): ``e_r``, ``e_phi``, ``e_a`` and ``r`` are point symbols of the quadrature, the frame table uses ``e_a``.
+- Laws: curves as on main - points, a table with one argument (``power_law_jb``: E(J, Bt), bilinear), analytic
+  (``"<y>": expression``, ``"d<y>"``: its x derivative; ``^``, the functions, ``pi``, ``e``, ``mu0``).
+- ``tools/build_mfem.sh``: GSLIB, MFEM (MPI, hypre, METIS, MUMPS, GSLIB, OpenMP) and PyMFEM (parallel) from a conda
+  environment (Intel oneAPI stripped; GSLIB headers copied to include/ for MFEM's finder).
+- Open: T-phi cut layers (proposal: the cut as a global unknown I with the field I grad(zeta) in the layer, zeta 0 to 1
+  across it - no ND coupling).
+
 ## Axisymmetric formulations: expansion in the parser (2026-11-23)
 
 - ``axisymmetric: true`` on a ``3D`` or ``planar`` element type (``cyclic`` / ``axisymmetric`` geometries removed):

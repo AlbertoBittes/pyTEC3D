@@ -6,8 +6,7 @@ need it as a literal.
     python tools/set_version.py --check   exit 1 if a copy differs from VERSION (tests/test_version.py, the CI);
                                           with GITHUB_REF=refs/tags/v<X> (a tag build) also when X differs
 
-The copies: the version of the two distributions (python/, element_library/pyproject.toml: setuptools cannot read a
-file outside the folder of its pyproject) and the pin of pytec3d-element-library in python/pyproject.toml.
+The copy: the version of the distribution (pyproject.toml: setuptools cannot read a file outside it).
 """
 import os
 import re
@@ -18,9 +17,7 @@ VERSION_FILE = os.path.join(ROOT, "VERSION")
 NUMBER = r"[0-9]+\.[0-9]+\.[0-9]+"
 # file: (pattern whose group 2 is the version, how many matches)
 COPIES = {
-    "python/pyproject.toml": [(r'^(version = ")(' + NUMBER + ')(")', 1),
-                              (r'^(\s*"pytec3d-element-library==)(' + NUMBER + ')(")', 1)],
-    "element_library/pyproject.toml": [(r'^(version = ")(' + NUMBER + ')(")', 1)],
+    "pyproject.toml": [(r'^(version = ")(' + NUMBER + ')(")', 1)],
 }
 
 

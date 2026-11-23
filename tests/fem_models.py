@@ -1,4 +1,4 @@
-"""Small MFEM models for the tests of pytec3d.fem."""
+"""Small MFEM models for the tests of pytec3d."""
 
 import copy
 
@@ -7,12 +7,12 @@ import pytest
 
 pytest.importorskip("mfem.par")
 pytest.importorskip("mpi4py")
-from pytec3d.fem._mfem import MPI, mfem  # noqa: E402
-from pytec3d.fem.model import Model  # noqa: E402
+from pytec3d._mfem import MPI, mfem  # noqa: E402
+from pytec3d.model import Model  # noqa: E402
 
 
 def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=None,
-                    n=2, periodic=None, vertices=None, lz=1.0, frame=None):
+                    n=2, periodic=None, vertices=None, lz=1.0, frame=None, axis=None):
     """n x n (x n) cells of the unit square (cube): MATERIAL 2 (the second domain) on the elements with x < 0.5,
     MATERIAL 1 elsewhere (the domains added to the materials of @p data). Loaded with the formulation @p element_type
     (None: not loaded), @p order and the out-of-plane length @p lz. @p frame: a coordinate system of the model data
@@ -43,7 +43,7 @@ def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", 
     if periodic is not None:
         periodic(model)
     if element_type is not None:
-        model.load(element_type, order, lz)
+        model.load(element_type, order, lz, axis=axis)
     return model
 
 
@@ -77,7 +77,8 @@ class _Vector(mfem.VectorPyCoefficient):
 
 def project(forms, fields):
     """The true DOF block vector of the given fields: name -> function of x (a 3-vector for vector fields; H1
-    components take their entry: the cylindrical components r, phi of a cyclic type the projection on e_r, e_phi)."""
+    components take their entry: the cylindrical components r, phi, z of a 3D axisymmetric type the projections on
+    e_r, e_phi and the axis of the formulation)."""
     x = forms.layout.vector()
     data = x.GetDataArray()
     dim = forms.dim
@@ -89,17 +90,21 @@ def project(forms, fields):
         if b.field.fec in ("ND", "RT"):
             gf.ProjectCoefficient(_Vector(lambda p, f=f: f(p)[:dim], dim))
         else:
-            gf.ProjectCoefficient(_Scalar(lambda p, f=f, c=b.component: _component(f(p), c, p)))
+            axis = forms.model.loaded.axis if forms.model.element_type.axisymmetric and dim == 3 else None
+            gf.ProjectCoefficient(_Scalar(lambda p, f=f, c=b.component, a=axis: _component(f(p), c, p, a)))
         data[b.offset:b.offset + b.size] = gf.GetTrueDofs().GetDataArray()
     return x
 
 
-def _component(value, label, p):
+def _component(value, label, p, axis=None):
     if not label:
         return value
-    if label in ("r", "phi"):
-        r = np.hypot(p[0], p[1])
-        e = np.array([p[0], p[1], 0.0]) / r if label == "r" else np.array([-p[1], p[0], 0.0]) / r
+    if axis is not None:   # cylindrical components about the axis (origin, direction)
+        origin, a = axis
+        d = np.asarray(p, dtype=float) - origin
+        radial = d - np.dot(d, a) * a
+        e_r = radial / np.linalg.norm(radial)
+        e = {"r": e_r, "phi": np.cross(a, e_r), "z": a}[label]
         return float(np.dot(value, e))
     return value["xyz".index(label)]
 

@@ -1,7 +1,7 @@
 # Ruff (lint) for the Python of the repository: ruff check .
 line-length = 120
 target-version = "py312"
-src = ["python/src", "element_library"]
+src = ["src"]
 extend-exclude = [".deps", "build", "output", "docs", "pyTEC3D_APDL_benchmarks"]
 
 [lint]
