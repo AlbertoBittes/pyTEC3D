@@ -124,3 +124,16 @@ def test_options_and_model_state():
     assert model.distributed and model.loaded.element_type.name == "Elem0"
     with pytest.raises(ModelError, match="has a model already"):
         solver.load_model(model)
+
+
+def test_probes_of_cylindrical_components():
+    """An H1 field of a 3D axisymmetric type (cylindrical components about z) probed in Cartesian components: the
+    field A = e_phi = (-y, x, 0) / r (A_phi = 1: in the space) at points off the axis."""
+    from fem_models import project
+    from pytec3d.system import LinearSystem
+    model = cartesian_model(3, 7, domains=("NON_CONDUCTING",) * 2, data=AIR, vertices=lambda x: x + [1.0, 0.5, 0.0])
+    system = LinearSystem.of(model)
+    e_phi = lambda p: np.array([-p[1], p[0], 0.0]) / np.hypot(p[0], p[1])   # noqa: E731
+    system.x.GetDataArray()[:] = project(system.forms, {"A": e_phi}).GetDataArray()
+    points = np.array([[1.2, 0.7, 0.3], [1.9, 1.4, 0.8]])
+    assert np.allclose(sel.get_values_at(system, "A", points), [e_phi(p) for p in points])

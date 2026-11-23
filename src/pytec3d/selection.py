@@ -622,15 +622,55 @@ def _system_values(system: Any, name: str, location: str) -> np.ndarray:
     return out[:, 0] if squeeze else out
 
 
+def _h1_field_at(system: Any, name: str, points: np.ndarray) -> np.ndarray | None:
+    """An H1 scalar or vector field at physical points from its blocks, each on its own space (exact; its 3D
+    values: Cartesian components as they are, the cylindrical components of an axisymmetric type rotated with the
+    frame at the points), None for other fields (ND, RT, L2, tensors)."""
+    from .locate import probe
+    layout = system.model.layout
+    field = layout.fields.get(name)
+    if field is None or field.fec != "H1":
+        return None
+    blocks = layout.field_blocks(name)
+    labels = [b.component for b in blocks]
+    if labels == [""]:
+        return probe(system.gridfunction(blocks[0].name), points)
+    if any(lab not in ("x", "y", "z", *CYLINDRICAL) for lab in labels):
+        return None
+    pts = np.zeros((len(points), 3))
+    pts[:, : np.shape(points)[1]] = points
+    cylindrical = system.model.element_type.axisymmetric and system.model.mesh.Dimension() == 3
+    if cylindrical:
+        origin, a = system.model.loaded.axis
+        d = pts - origin
+        radial = d - np.outer(d @ a, a)
+        r = np.linalg.norm(radial, axis=1)
+        e_r = np.divide(radial, r[:, None], out=np.zeros_like(radial), where=r[:, None] > 0)
+        frame = {"r": e_r, "phi": np.cross(a, e_r), "z": np.broadcast_to(a, pts.shape)}
+    out = np.zeros((len(points), 3))
+    for b in blocks:
+        v = probe(system.gridfunction(b.name), points)
+        if cylindrical:
+            out += v[:, None] * frame[b.component]
+        else:
+            out[:, "xyz".index(b.component)] += v
+    return out
+
+
 def get_values_at(obj: Any, name: str, points: Any, component: int | str | None = None) -> np.ndarray:
     """The values of a solution field / block or an output field of a solver at physical @p points (n, 3; any rank
-    may give any points, GSLIB): a block on its own space; a field (its 3D values) or an output field on the L2
-    projection of its quadrature values, element by element (exact for polynomial fields). NaN outside the mesh.
-    @p component: of a vector, "magnitude", or None (all). Collective."""
+    may give any points, GSLIB): a block on its own space; an H1 field from its blocks (its 3D values: the
+    cylindrical components of an axisymmetric type rotated to Cartesian; exact); another field (its 3D values) or an
+    output field on the L2 projection of its quadrature values, element by element (exact for polynomial fields; not
+    on pyramids, whose H1 basis is rational). NaN outside the mesh. @p component: of a vector, "magnitude", or None
+    (all). Collective."""
     from .locate import probe
     system = _system(obj)
     layout = system.model.layout
-    if name in [b.name for b in layout.blocks] and name not in layout.fields:
+    h1 = _h1_field_at(system, name, np.atleast_2d(np.asarray(points, dtype=float)))
+    if h1 is not None:
+        values = h1
+    elif name in [b.name for b in layout.blocks] and name not in layout.fields:
         values = probe(system.gridfunction(name), points)
     else:
         _, projection = _tools(system)
