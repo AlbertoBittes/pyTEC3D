@@ -128,13 +128,14 @@ class Solver:
     # ---- results ---------------------------------------------------------------------------------------------
 
     def write_output(self, name: str, directory: str | os.PathLike = "output", format: str = "paraview",
-                     fields: tuple[str, ...] | None = None) -> None:
+                     fields: tuple[str, ...] | None = None, precision: str = "single", compression: int = 1) -> None:
         """Writes the current state (the DOF fields, the output fields of the formulation or @p fields) as the next
-        cycle of the collection @p name in @p directory (output.py: ParaView or VisIt). Collective."""
+        cycle of the collection @p name in @p directory (output.py: ParaView or VisIt; @p precision of the ParaView
+        data, "single" or "double"; @p compression: zlib level, 0 none). Collective."""
         from .output import Writer
         key = (name, str(Path(directory)), format)
         if key not in self._writers:
-            self._writers[key] = Writer(self.system, name, directory, format, fields)
+            self._writers[key] = Writer(self.system, name, directory, format, fields, precision, compression)
         self._writers[key].write()
 
     def write_model(self, stem: str | os.PathLike) -> Path:

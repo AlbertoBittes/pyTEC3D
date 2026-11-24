@@ -111,14 +111,16 @@ def _bilinear_transform(Pt: np.ndarray, Pu: np.ndarray, term: library.Term, Lt: 
     ``pointwise``); P the quantity maps."""
     nt, nu = term.nt, term.nu
 
-    def transform(C: np.ndarray) -> np.ndarray:
+    def transform(C: np.ndarray, idx: np.ndarray | None = None) -> np.ndarray:
+        """C at the points @p idx (a pointwise transform: its maps L there; None: every point)."""
         n = C.shape[0]
         Cm = C[:, None, None] * np.eye(nt)[None] if term.scalar else C.reshape(n, nt, nu)
         if Lt is not None:
-            Cm = np.einsum("ai,nab->nib", Lt, Cm) if Lt.ndim == 2 else np.einsum("nai,nab->nib", Lt, Cm)
+            L = Lt if Lt.ndim == 2 or idx is None else Lt[idx]
+            Cm = (L.T if L.ndim == 2 else np.swapaxes(L, 1, 2)) @ Cm
         if Lu is not None:
-            Cm = np.einsum("nib,bj->nij", Cm, Lu) if Lu.ndim == 2 else np.einsum("nib,nbj->nij", Cm, Lu)
-        D = np.einsum("ai,nab,bj->nij", Pt, Cm, Pu)
+            Cm = Cm @ (Lu if Lu.ndim == 2 or idx is None else Lu[idx])
+        D = Pt.T @ Cm @ Pu
         if shape == "scalar" or scalar_curl:
             return D[:, 0, 0]
         if shape == "trial":
@@ -138,10 +140,10 @@ def _linear_transform(Pt: np.ndarray, term: library.Term, Lt: np.ndarray | None,
     """P_t^T L_t^T c on a batch of kernel coefficients c (term.nt values)."""
     nt = term.nt
 
-    def transform(C: np.ndarray) -> np.ndarray:
+    def transform(C: np.ndarray, idx: np.ndarray | None = None) -> np.ndarray:
         c = C.reshape(C.shape[0], nt)
         if Lt is not None:
-            c = c @ Lt if Lt.ndim == 2 else np.einsum("nai,na->ni", Lt, c)
+            c = c @ Lt if Lt.ndim == 2 else np.einsum("nai,na->ni", Lt if idx is None else Lt[idx], c)
         d = c @ Pt
         return d[:, 0] if shape == "scalar" else d
 
@@ -156,6 +158,17 @@ def _integrator(name: str, coeff: Any) -> Any:
 
 
 # ---- forms -------------------------------------------------------------------------------------------------------
+
+def _assembled(bf: Any) -> Any:
+    """A bilinear form (re)assembled. Update keeps the matrix of an unchanged space (its values zeroed): Assemble adds
+    into its pattern, which must keep the entries that were zero - in the element matrices (Assemble(0)) and at the
+    finalization (Finalize(0)); MFEM's defaults drop them, and a coefficient that changes (a law's anisotropic tangent
+    after an isotropic start) then fills entries the pattern does not have."""
+    bf.Update()
+    bf.Assemble(0)
+    bf.Finalize(0)
+    return bf
+
 
 @dataclass
 class _Group:
@@ -176,8 +189,12 @@ class Forms:
         self.coefficients = coefficients or Coefficients(model)
         self.dim = model.mesh.Dimension()
         self.keep: list[Any] = []
-        #: form -> (test block, trial block) -> ParBilinearForm / ParMixedBilinearForm
+        #: form -> (test block, trial block) -> ParBilinearForm / ParMixedBilinearForm: the integrators whose
+        #: coefficients do not change (assembled once) and those of the dynamic ones (the nonlinear laws: assembled
+        #: again at every update, the static part kept)
         self.bilinear: dict[str, dict[tuple[int, int], Any]] = {f: {} for f in BILINEAR}
+        self.dynamic: dict[str, dict[tuple[int, int], Any]] = {f: {} for f in BILINEAR}
+        self._static_matrices: dict[str, dict[tuple[int, int], Any]] = {}
         #: F: test block -> ParLinearForm
         self.linear: dict[int, Any] = {}
         self._assembled: dict[str, bool] = {}
@@ -210,41 +227,58 @@ class Forms:
         return out
 
     def _groups(self) -> dict[tuple, _Group]:
+        """The integrators to make: per (form, test block, trial block, quantities, dynamic) the kernels summed. The
+        regions of a term are split by whether its coefficient changes after the load there (a law): the static ones
+        go into the forms assembled once."""
         groups: dict[tuple, _Group] = {}
         for etype, form, term, regions in self._term_regions():
             bt = self.layout.quantity_block(term.test)
             bu = self.layout.quantity_block(term.trial) if term.trial is not None else None
             if bt is None or (term.trial is not None and bu is None):
                 continue   # a field without regions in this model
-            value = self.coefficients.value(etype, term.coeff, regions)   # C: shared by the terms of its kernel
-            if all(v is not value for v in self.values.setdefault(form, [])):
-                self.values[form].append(value)
-            attrs = {r.attribute for r in regions}
-            qt = term.test.quantity
-            Pt = quantity_map(qt, self.dim)
-            Lt = self.coefficients.matrix(etype, term.lt) if term.lt is not None else None
-            if term.trial is None:
-                shape, name = _LINEAR[qt]
-                group = groups.setdefault((form, bt.index, None, qt, None), _Group(name))
-                group.parts.append((value, _linear_transform(Pt, term, Lt, shape)))
-                group.regions |= attrs
-                continue
-            Lu = self.coefficients.matrix(etype, term.lu) if term.lu is not None else None
-            qu = term.trial.quantity
-            if (qt, qu) not in _BILINEAR:
-                raise LoweringError(f"{etype.name} {form}: no integrator for the quantities {qt} / {qu}")
-            shape, same, mixed = _BILINEAR[(qt, qu)]
-            name = same if bt.fes is bu.fes or mixed is None else mixed
-            group = groups.setdefault((form, bt.index, bu.index, qt, qu), _Group(name))
-            scalar_curl = (qt, qu) == ("c", "c") and self.dim == 2
-            group.parts.append((value, _bilinear_transform(Pt, quantity_map(qu, self.dim), term, Lt, Lu, shape,
-                                                           scalar_curl)))
-            group.regions |= attrs
+            split = {False: [], True: []}
+            for r in regions:
+                split[term.trial is not None and self.coefficients.is_dynamic(etype, term.coeff, r)].append(r)
+            for dynamic, subset in split.items():
+                if subset:
+                    self._group(groups, etype, form, term, tuple(subset), bt, bu, dynamic)
         return groups
 
+    def _group(self, groups: dict[tuple, _Group], etype: library.ElementType, form: str, term: library.Term,
+               regions: tuple[Region, ...], bt: Any, bu: Any, dynamic: bool) -> None:
+        value = self.coefficients.value(etype, term.coeff, regions)   # C: shared by the terms of its kernel
+        if all(v is not value for v in self.values.setdefault(form, [])):
+            self.values[form].append(value)
+        attrs = {r.attribute for r in regions}
+        qt = term.test.quantity
+        Pt = quantity_map(qt, self.dim)
+        Lt = self.coefficients.matrix(etype, term.lt) if term.lt is not None else None
+        if term.trial is None:
+            shape, name = _LINEAR[qt]
+            group = groups.setdefault((form, bt.index, None, qt, None, False), _Group(name))
+            group.parts.append((value, _linear_transform(Pt, term, Lt, shape)))
+            group.regions |= attrs
+            return
+        Lu = self.coefficients.matrix(etype, term.lu) if term.lu is not None else None
+        qu = term.trial.quantity
+        if (qt, qu) not in _BILINEAR:
+            raise LoweringError(f"{etype.name} {form}: no integrator for the quantities {qt} / {qu}")
+        shape, same, mixed = _BILINEAR[(qt, qu)]
+        name = same if bt.fes is bu.fes or mixed is None else mixed
+        group = groups.setdefault((form, bt.index, bu.index, qt, qu, dynamic), _Group(name))
+        scalar_curl = (qt, qu) == ("c", "c") and self.dim == 2
+        group.parts.append((value, _bilinear_transform(Pt, quantity_map(qu, self.dim), term, Lt, Lu, shape,
+                                                       scalar_curl)))
+        group.regions |= attrs
+
     def _add(self, key: tuple, group: _Group) -> None:
+        form, i, j, qt, qu, dynamic = key
+        self._add_integrators((form, i, j, qt, qu), group.integrator, group.parts, group.regions,
+                              self.dynamic if dynamic else self.bilinear)
+
+    def _add_integrators(self, key: tuple, integrator: str, parts: list, regions: set[int], store: Any) -> None:
         form, i, j, qt, qu = key
-        coeff = self.coefficients.mfem_sum(group.parts)
+        coeff = self.coefficients.mfem_sum(parts)
         if coeff is None:
             return   # the kernels cancel (or vanish) on this block
         if j is not None:
@@ -255,17 +289,17 @@ class Forms:
             if target is None:
                 target = self.linear[i] = mfem.ParLinearForm(blocks[i].fes)
         else:
-            target = self.bilinear[form].get((i, j))
+            target = store[form].get((i, j))
             if target is None:
                 fi, fj = blocks[i].fes, blocks[j].fes
                 target = mfem.ParBilinearForm(fi) if fi is fj else mfem.ParMixedBilinearForm(fj, fi)
-                self.bilinear[form][(i, j)] = target
+                store[form][(i, j)] = target
         by_geometry: dict[int, list[int]] = {}
         for r in self.model.regions:
-            if r.attribute in group.regions:
+            if r.attribute in regions:
                 by_geometry.setdefault(r.geometry, []).append(r.attribute)
         for geometry, attrs in sorted(by_geometry.items()):
-            integ = _integrator(group.integrator, coeff)
+            integ = _integrator(integrator, coeff)
             integ.SetIntRule(self.coefficients.quadrature.rule(geometry))
             marker = self._keep(self.model.marker(attrs))
             target.AddDomainIntegrator(integ, marker)
@@ -295,6 +329,7 @@ class Forms:
             self._matrices.pop(form, None)
 
     def _assemble(self, form: str) -> None:
+        """Assembles a form: F, or the dynamic part of a bilinear form (its static part once)."""
         form = self.resolve(form)
         if self._assembled.get(form):
             return
@@ -302,14 +337,11 @@ class Forms:
             for lf in self.linear.values():
                 lf.Assemble()
         else:
-            for bf in self.bilinear[form].values():
-                # Update keeps the matrix of an unchanged space (its values zeroed): Assemble adds into its pattern,
-                # which must keep the entries that were zero - in the element matrices (Assemble(0)) and at the
-                # finalization (Finalize(0)); MFEM's defaults drop them, and a coefficient that changes (a law's
-                # anisotropic tangent after an isotropic start) then fills entries the pattern does not have
-                bf.Update()
-                bf.Assemble(0)
-                bf.Finalize(0)
+            if form not in self._static_matrices:
+                self._static_matrices[form] = {key: _assembled(bf).ParallelAssemble()
+                                               for key, bf in self.bilinear[form].items()}
+            for bf in self.dynamic[form].values():
+                _assembled(bf)
             self._matrices.pop(form, None)
         self._assembled[form] = True
 
@@ -321,15 +353,22 @@ class Forms:
 
     def has(self, form: str) -> bool:
         """Whether a form has any kernel on the model."""
-        return bool(self.linear) if form == "F" else bool(self.bilinear[self.resolve(form)])
+        if form == "F":
+            return bool(self.linear)
+        form = self.resolve(form)
+        return bool(self.bilinear[form]) or bool(self.dynamic[form])
 
     def matrices(self, form: str) -> dict[tuple[int, int], Any]:
-        """The HypreParMatrix of each block pair (test, trial) of a bilinear form (assembled once per update; not to be
-        modified). Collective."""
+        """The HypreParMatrix of each block pair (test, trial) of a bilinear form (not to be modified): its static
+        part (assembled once) plus its dynamic part (assembled at every update). Collective."""
         form = self.resolve(form)
         self._assemble(form)
         if form not in self._matrices:
-            self._matrices[form] = {key: bf.ParallelAssemble() for key, bf in self.bilinear[form].items()}
+            mats = dict(self._static_matrices[form])
+            for key, bf in self.dynamic[form].items():
+                D = bf.ParallelAssemble()
+                mats[key] = D if key not in mats else mfem.ParAdd(mats[key], D)
+            self._matrices[form] = mats
         return self._matrices[form]
 
     def operator(self, form: str) -> Any:

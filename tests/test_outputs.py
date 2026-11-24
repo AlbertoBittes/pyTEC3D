@@ -61,3 +61,23 @@ def test_axisymmetric_flux_density_and_coefficient_terms():
     conductor = np.isin(model.attributes[q.element], [r.attribute for r in model.regions
                                                      if r.domain == "STRANDED_CONDUCTOR"])
     assert np.allclose(jt[conductor], js[q.element[conductor]]) and np.allclose(jt[~conductor], 0.0)
+
+
+@pytest.mark.parametrize("vertices", [None, lambda x: x + 0.1 * x[:, [1, 2, 0]] ** 2])
+def test_projection_recovers_its_space(vertices):
+    """The element-wise L2 projection of the point values of a field of the projection's space gives back its DOFs:
+    affine elements (a cube) and curved ones (distorted vertices: per-element masses)."""
+    from pytec3d.coefficients import Coefficients
+    from pytec3d.outputs import Projection
+    from pytec3d._mfem import mfem
+    model = cartesian_model(3, 6, order=2, domains=("NON_CONDUCTING",) * 2,
+                            data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}, vertices=vertices)
+    coefficients = Coefficients(model)
+    projection = Projection(model, coefficients)
+    gf = mfem.ParGridFunction(projection.l2)
+    rng = np.random.default_rng(3)
+    gf.GetDataArray()[:] = rng.standard_normal(gf.Size())
+    qf = mfem.QuadratureFunction(coefficients.quadrature.space, 1)
+    mfem.GridFunctionCoefficient(gf).Project(qf)
+    dofs = projection.project(np.asarray(qf.GetDataArray()).reshape(-1, 1))
+    assert np.allclose(dofs[0], gf.GetDataArray(), atol=1e-10)

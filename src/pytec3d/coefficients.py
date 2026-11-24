@@ -264,6 +264,12 @@ class Coefficients:
         value.dynamic = dynamic
         return value
 
+    def is_dynamic(self, etype: library.ElementType, text: str, region: Region) -> bool:
+        """Whether an expression changes after the model is loaded in a region (it reads an element load or a point
+        override: a nonlinear law)."""
+        _, leaves = self._closure(etype, text, region)
+        return any(self._dynamic(etype, region, leaf) for leaf in leaves)
+
     def _dynamic(self, etype: library.ElementType, region: Region, leaf: str) -> bool:
         """Whether a leaf symbol changes after the model is loaded: an element load or a point override."""
         if leaf in self.overrides and region.attribute in self.overrides[leaf][1]:
@@ -354,7 +360,7 @@ class Coefficients:
         when a part is dynamic (an element load, a law: zero when the forms are built, set after the model is
         loaded). Collective."""
         drop_zero = drop_zero and not any(v.dynamic for v, _ in parts)
-        parts = [(v, t or (lambda a: a)) for v, t in parts]
+        parts = [(v, t or (lambda a, idx=None: a)) for v, t in parts]
         comm = self.model.mesh.GetComm()
 
         def global_max(x: float) -> float:
@@ -375,12 +381,19 @@ class Coefficients:
                 return None
             return self._piecewise(data, np.shape(next(iter(data.values()))))
 
+        q = self.quadrature
+        # the points of each part's regions: a value is zero elsewhere (its transform evaluated there only)
+        where = [q.points([r.attribute for r in v.regions]) for v, _ in parts]
+
         def compute() -> tuple[np.ndarray, float]:
             total, scale = None, 0.0
-            for v, t in parts:
-                x = np.asarray(t(v.points if v.level == "point" else self._region_points(v)), dtype=float)
+            for (v, t), idx in zip(parts, where):
+                values = v.points[idx] if v.level == "point" else self._region_points(v)[idx]
+                x = np.asarray(t(values, idx), dtype=float)
                 scale = max(scale, float(np.abs(x).max(initial=0.0)))
-                total = x if total is None else total + x
+                if total is None:
+                    total = np.zeros((q.size,) + x.shape[1:])
+                total[idx] += x
             return total, scale
 
         data, scale = compute()

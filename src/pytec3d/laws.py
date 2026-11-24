@@ -128,7 +128,7 @@ class Laws:
         for sel in self.selections:
             regions = tuple(sel.regions)
             idx = q.points([r.attribute for r in regions])
-            inputs = [np.ascontiguousarray(self.outputs.field(sel.etype, f, regions, vectors)[idx])
+            inputs = [np.ascontiguousarray(self.outputs.field(sel.etype, f, regions, vectors, law=True)[idx])
                       for f in sel.inputs]
             curves = [a for name, spec in sel.curves.items() for a in _curve(sel, name, spec)[1]]
             constants = [float(v) if np.ndim(v) == 0 else np.ascontiguousarray(v, dtype=float)

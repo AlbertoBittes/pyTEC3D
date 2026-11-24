@@ -6,12 +6,13 @@ No nodal or centroidal averaging:
   function (its blocks share one space: ordered by nodes), a single component as a scalar named after it (``A_z``);
 * output fields (B, H, E, Jt, ... of the formulation: outputs.py) L2-projected element by element on a
   discontinuous space of the model order: their values at the quadrature points integrated against the L2 basis with
-  the quadrature's rules (one linear form per component, per element geometry), then MFEM's ``DGMassInverse``.
+  the quadrature's rules and the inverse element masses, element by element (outputs.Projection, NumPy).
 
 ``Writer.write()`` saves a cycle (default: the next one) at the system's time.
 
 * ``paraview``: ``mfem.ParaViewDataCollection`` (VTU of high-order Lagrange cells: ``<directory>/<name>/<name>.pvd``
-  and a ``Cycle<n>`` directory per cycle);
+  and a ``Cycle<n>`` directory per cycle; binary, 32-bit floats by default, zlib level 1 - MFEM built with zlib; each
+  element writes its own points: the output fields are discontinuous);
 * ``visit``: ``mfem.VisItDataCollection`` (``<directory>/<name>_<cycle>.mfem_root`` and the MFEM meshes and grid
   functions of each cycle), read by VisIt and GLVis.
 """
@@ -32,7 +33,9 @@ class Writer:
     """Writes a system's solution and output fields (default: every output field of the formulation)."""
 
     def __init__(self, system: System, name: str, directory: str | Path = "output", format: str = "paraview",
-                 fields: tuple[str, ...] | None = None):
+                 fields: tuple[str, ...] | None = None, precision: str = "single", compression: int = 1):
+        """@p precision of the ParaView data ("single": 32-bit floats, "double"); @p compression: zlib level
+        (0: none; ParaView: binary compressed; VisIt: gzipped text files)."""
         self.system = system
         model = system.model
         mesh = model.mesh
@@ -43,11 +46,15 @@ class Writer:
         Path(directory).mkdir(parents=True, exist_ok=True)
         if format == "paraview":
             dc = mfem.ParaViewDataCollection(name, mesh)
-            dc.SetDataFormat(mfem.VTKFormat_BINARY)
+            if precision not in ("single", "double"):
+                raise ValueError(f"precision {precision!r}: single or double")
+            dc.SetDataFormat(mfem.VTKFormat_BINARY32 if precision == "single" else mfem.VTKFormat_BINARY)
+            dc.SetCompressionLevel(int(compression))
             dc.SetHighOrderOutput(True)
             dc.SetLevelsOfDetail(max(model.order, 1))
         elif format == "visit":
             dc = mfem.VisItDataCollection(name, mesh)
+            dc.SetCompression(bool(compression))
         else:
             raise ValueError(f"output format {format!r}: paraview or visit")
         dc.SetPrefixPath(str(directory))
@@ -97,13 +104,15 @@ class Writer:
                     data[k * n:(k + 1) * n] = s.gridfunction(b.name).GetDataArray()
             else:
                 self.gridfunctions[blocks[0].name].GetDataArray()[:] = s.gridfunction(blocks[0].name).GetDataArray()
+        operands: dict = {}   # (each operand once for all the fields)
         for f in self.fields:
-            self.gridfunctions[f].GetDataArray()[:] = self.project(self.values(f)).reshape(-1)
+            self.gridfunctions[f].GetDataArray()[:] = self.project(self.values(f, operands)).reshape(-1)
 
-    def values(self, name: str) -> np.ndarray:
-        """An output field at every quadrature point, (points, components)."""
+    def values(self, name: str, operands: dict | None = None) -> np.ndarray:
+        """An output field at every quadrature point, (points, components); @p operands: shared by the fields of one
+        update."""
         s = self.system
-        return self.outputs.model_field(s.model, name, (s.x, s.v, s.a))
+        return self.outputs.model_field(s.model, name, (s.x, s.v, s.a), operands)
 
     def project(self, values: np.ndarray) -> np.ndarray:
         """The L2 projection of point values (points, components): the L2 DOFs, component after component."""

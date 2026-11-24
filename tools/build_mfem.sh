@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds the parallel MFEM and PyMFEM pyTEC3D runs on: GSLIB, MFEM (MPI, hypre, METIS, MUMPS, GSLIB, OpenMP, shared
+# Builds the parallel MFEM and PyMFEM pyTEC3D runs on: GSLIB, MFEM (MPI, hypre, METIS, MUMPS, GSLIB, OpenMP, zlib, shared
 # libraries) and PyMFEM (parallel only) against it, with the MPI, compilers and libraries of a conda environment.
 #
 #   conda create -n pytec3d -c conda-forge python=3.12 compilers cmake make openmpi mpi4py hypre metis \
-#       mumps-mpi scalapack libblas liblapack numpy numba scipy pytest
+#       mumps-mpi scalapack libblas liblapack zlib numpy numba scipy pytest
 #   conda activate pytec3d
 #   tools/build_mfem.sh [--prefix DIR] [--jobs N] [--force]
 #
@@ -77,9 +77,10 @@ if [[ $FORCE == 1 || ! -f "$MFEM_DIR/lib/libmfem.so" ]]; then
     scalapack="$(ls -d "$ENV"/lib/cmake/scalapack-* 2>/dev/null | head -1 || true)"
     cmake -S "$SRC/mfem-$MFEM_VERSION" -B "$SRC/mfem-$MFEM_VERSION/build" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$MFEM_DIR" -DBUILD_SHARED_LIBS=ON \
-        -DMFEM_USE_MPI=ON -DMFEM_USE_METIS=ON -DMFEM_USE_MUMPS=ON -DMFEM_USE_GSLIB=ON -DMFEM_USE_OPENMP=ON \
+        -DMFEM_USE_MPI=ON -DMFEM_USE_METIS=ON -DMFEM_USE_MUMPS=ON -DMFEM_USE_GSLIB=ON -DMFEM_USE_OPENMP=ON -DMFEM_USE_ZLIB=ON \
         -DMFEM_ENABLE_TESTING=OFF -DMFEM_ENABLE_EXAMPLES=OFF -DMFEM_ENABLE_MINIAPPS=OFF \
         -DMPI_C_COMPILER="$CC" -DMPI_CXX_COMPILER="$CXX" -DMPI_Fortran_COMPILER="$FC" \
+        -DZLIB_ROOT="$ENV" -DZLIB_LIBRARY="$ENV/lib/libz.so" -DZLIB_INCLUDE_DIR="$ENV/include" \
         -DHYPRE_DIR="$ENV" -DMETIS_DIR="$ENV" -DMUMPS_DIR="$ENV" -DGSLIB_DIR="$GSLIB_DIR" \
         ${scalapack:+-DScaLAPACK_DIR="$scalapack"} \
         -DBLAS_LIBRARIES="$ENV/lib/libblas.so" -DLAPACK_LIBRARIES="$ENV/lib/liblapack.so"

@@ -99,11 +99,101 @@ in ``src/pytec3d/element_library/`` (no separate distribution), the model data t
   set or the couplings change (``System.setups`` counts them). Needed for the plasma algorithm and the ITER cases.
 - Global fields: their inactive DOFs are dropped by the couplings' prolongation (one reduced unknown per instance;
   the dense solve of the field split was 3921 x 3921 on a sector).
-- Open: AMS with zero-conductivity regions. The A block's AMS works on the block plus a small unit mass
-  (``fieldsplit.AMS_REGULARIZATION`` = 1e-4 of its largest diagonal; the exact block is solved). hypre's
+- AMS with zero-conductivity regions: the A block's AMS works on the block with its diagonal scaled by
+  1 + ``fieldsplit.AMS_REGULARIZATION`` (1e-4; no assembly - an assembled unit mass cost 3 s on 670k edges; the exact
+  block is solved). hypre's interior nodes: tried, not converging without rhs projections (user: keep the diagonal). hypre's
   ``HYPRE_AMSSetInteriorNodes`` is not reachable through MFEM / PyMFEM (no MFEM patch, user); later perhaps an AMS
   on hypre's C API through ctypes (interior nodes, a cylindrical Pi for rotational sectors).
 - Benchmark default rel_tol 1e-10 (the 3D edge cases stall near 1e-11 relative; pyTEC3D's default 1e-12 kept).
+
+## Performance against main (2026-11-24)
+
+Box case (scratchpad perf/: N^3 hexahedra, edge A-V, air + stranded bar (Js) + shorted solid bar, 5 transient steps of
+equal dt; main: HEX20, tree gauge + MUMPS; same B to 1e-10). N = 80 (1.57M edges + 531k V):
+
+| | main serial | new serial | main 8 ranks | new 8 ranks |
+| assembly | 20.7 s | 7.0 s | 2.8 s | 1.2 s + ~6 s ParallelAssemble |
+| first step | 154 s (factorization 112 s) | 32 s | 34.7 s (27.9 s) | 18.7 s |
+| later steps (solve) | 21 s (back-substitution 0.8 s, results into the mesh 14 s) | 13-15 s (16 its) | 3.7 s (0.24 s) | 3.9 s (18 its) |
+| run | 260 s | 106 s | 67 s | 41 s |
+
+Outputs (N = 60 serial, per step): main 6.4 s into the mesh + 3.9 s VTU; new 1.95 s fields to grid functions
+(operands once, NumPy element-wise L2 projections; was 5.5 s) + 3.0 s ParaView (362 MB: discontinuous L2 fields write
+every element's points) or 4.1 s VisIt (152 MB, ASCII). Done: AMS regularization diagonal (no mass assembly), the field
+split set up once, Newton forms split into static (assembled once) and dynamic (law regions) parts, coefficient
+transforms on their regions' points only with batched products (iron sector 62 -> 40 s).
+
+Roadmap (not done):
+- AMS tuning (cycle type, smoothers, AMG coarsening): ~29 matvecs per AMS cycle, 15-18 iterations; MFEM's HypreAMS
+  exposes no option - an AMS built on hypre's C API through ctypes would (and allow a cylindrical Pi).
+- Linear rel_tol 1e-8 by default: 11-12 iterations instead of 15-16 (B equal to 1e-9).
+- ParallelAssemble (P^T A P of the forms, hypre RAP): ~2 s (N = 60) / ~6 s (N = 80) on 8 ranks, once per run (each
+  Newton iterate for the dynamic part): MFEM's other assembly levels, hypre's RAP options.
+- V restricted to its conductors (its L2 / H1 space on the whole mesh: 96 % inactive DOFs; memory, vector work).
+- Output files: done - MFEM rebuilt with zlib (conda zlib): ParaView binary 32-bit, zlib level 1 by default
+  (Writer precision / compression): 46.5 MB, 2.4 s per step on N = 60 (was 362 MB, 3.45 s; main ~94 MB, 3.9 s). The
+  size comes from the discontinuous output fields (every element writes its own points), not from high order.
+  VisIt: text (MFEM has no binary grid function format), gzipped: 24 MB, 7.6 s.
+- OpenMP threads gave nothing (hypre's AMS not threaded in this build).
+- Direct solver (open point, user 2026-11-24): MUMPS (in our MFEM build; PyMFEM has no wrapper: a SWIG .i like its
+  strumpack.i, or petsc4py on the conda PETSc with MUMPS) on the step matrix with a small mass where it has none (the
+  AMS diagonal regularization, smaller), used as the preconditioner of CG / FGMRES on the exact matrix (1-2 iterations,
+  each a back-substitution): factored once per step matrix (the reuse as now), no gauge, any order; for Newton the
+  stale factorization as preconditioner until the iterations grow. Memory of 3D high-order factorizations: AMS stays
+  for the large cases.
+
+## Formulations suite on the MFEM API (2026-11-24)
+
+The benchmark suite `formulations` runs on the MFEM API (benchmarks `suites/formulations/common/pytec3d_driver.py`,
+the O-grid as an MFEM mesh of order 2: `mfem_mesh.py`). Library fixes it needed:
+
+- Linear solves: the absolute tolerance of a step was rel_tol ||b|| with the eliminated rows in b (they hold the
+  fixed values: PHI on the box of a scalar potential, 1e5, against free rows of order mu H): loose by orders of
+  magnitude (PHI3D patch 1e-6). Now ||b|| on the free rows.
+- Right-hand side consistency restored (`system.GradientKernel`, the user's decision of 2026-11-17, lost in the
+  refactor): b -= M G_k L^-1 Y_k^T b, Y_k the left kernel of the step matrix among the discrete gradients - pure
+  ones (the air, magnetostatics) and, with V on the conductors, the pairs (G e_i, beta e_i) (the gauge of A in the
+  conductors: A + grad psi, V - psi / dt; the A-V matrices are not symmetric, beta = -1 for the left kernel where the
+  right one has -1 / dt) - found from A^T itself, once per step matrix. A cell-wise Js (not discretely solenoidal)
+  made CG diverge on the ungauged curl-curl, and a coil one cell from a conductor stalled FGMRES (coil_core: 400
+  iterations at 7e-4 -> 18). Not on reduced systems (couplings) yet.
+- Boundary values from functions (`selection._project_function`): projected on the elements holding the DOFs only,
+  the function called once on all their points (was: the whole mesh through a per-point Python callback, 13 s of a
+  2.5 s step on the 117k-DOF eddy_sphere).
+
+Then (second pass, the user's decisions):
+- The rate of a law output (`NonlinearSystem.output_rates`, main's Stage::RateResidual): where the coefficients of C
+  (M) come from laws of inputs without rates (mu(H) of T-phi; not sigma(E), E = -dt(A) - grad(V)), the residual is the
+  rate of Q(u) = C(u) u by the time scheme, c_v Q(u) + hu_v Q(u_n) + hv_v Q'_n + ha_v Q''_n: dB(H)/dt, consistent with
+  the tangent c_v C_t. Q, Q', Q'' are block vectors kept from step to step (Q' = Q'' = 0 after a static step; the
+  first step from the state: C(u) u, C_t v, C_t a). bh_slab: 0-5 Newton iterations per step, 1e-3 from the analytic
+  solution (it stalled).
+- Permanent magnets, MAPDL's model in every formulation (the user's decision): M is the coercive force (MGXX..), the
+  magnet's B-H curve shifted by it, B = B(H + M) (linear: B = mu0 mur (H + M), B_r = mu0 mur M). A formulations:
+  `nu_br` is `M` (`b_r` removed), H = H(B) - M with the law on B; the source no longer depends on A (main computed
+  `nu_br` from the linear `nu`; the new library had re-evaluated it with nu(B)). Scalar potentials (Elem12 / 4 / 5,
+  Elem13): `b_m` = `mu @ M` and the law reads H + M in HARD_MAGNETIC (`law_inputs`, an element-type section: an
+  output field as the laws read it, by domain; the output H stays the field itself), B = mu_s(H + M) (H + M); the
+  tangent mu_t(H + M) of the kernels on T, grad(PHI) is then exact. magnet_bh: all three formulations against the
+  exact field of the shifted curve (AVA3D_edge 1e-4, the first order scalar potentials 3 %); closed_core nonlinear:
+  A within 1 % of both scalar potentials (was 19 %).
+- Newton's relative test is relative to the largest residual of the analysis so far (`max_residual`, libMesh's
+  relative_residual_tolerance of pyTEC3D 0.5), not the step's first one: a step near steady state (bh_slab after the
+  ramp, ||R(u_n)|| ~ 1e-10) was held to round-off.
+- Transient steps start from the state extrapolated by its rates (`System.predict`, ``extrapolate``): u_n + dt v_n
+  (+ dt^2 / 2 a_n) - the linear extrapolation of the last two solutions for theta = 1, any dt. The tolerances keep
+  their reference (linear: ||b||; Newton: the residual at u_n, evaluated once more). On by default for the linear
+  systems; off for Newton: it saves 20-35 % of the iterations (bean_slab), but undamped Newton diverged from the
+  extrapolated state on one step of bean_slab n = 100 (the field reversal; MFEM aborts on the NaN) where it converges
+  from u_n. With ``extrapolate=True`` the extrapolated state is kept only if its residual is finite and smaller.
+- The kernel cleaning is a no-op on the simple suite (removed part <= 1.6e-14 of ||b||: its sources are discretely
+  solenoidal); main's edge A had the tree gauge and a direct solve, which accept an inconsistent b (the tree rows'
+  equations are dropped, the source's gradient part with them).
+
+Open points:
+- Newton's linear solves get no kernel cleaning (PCG breaks down near convergence on the singular curl-curl).
+- Cut layers (T-phi net currents: ring, ring_transport, two_rings, norris_wire) and the tree gauge of T
+  (eddy_sphere TPHI3D_edge_tree): not migrated.
 
 ## Axisymmetric formulations: expansion in the parser (2026-11-23)
 

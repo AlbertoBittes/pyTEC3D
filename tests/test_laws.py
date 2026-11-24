@@ -143,3 +143,81 @@ def test_newton_on_two_materials_in_series():
                                    op=MPI.MAX)
     assert err <= 1e-6
     assert system.newton_info.converged and 1 < system.newton_info.iterations < 15
+    # the linear part (the air) is a static form, assembled once; only the law's region is assembled at each iterate
+    forms = system.forms
+    assert forms.bilinear["K"] and forms.dynamic["K"]
+    static_K = forms._static_matrices["K"]
+    system.update(system.x)            # (an iterate: the laws evaluated, the forms updated)
+    forms.matrices("K")
+    assert forms._static_matrices["K"] is static_K
+
+
+def _tphi_slab(h_table, b_table, n=6):
+    """2D planar T-PHI (Elem4): a conductor (x < 0.5, MATERIAL 2: bh_curve_h, rho) and air, T = (0, h) on the
+    conductor's boundary edges, PHI = 0 on the box."""
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-6}},
+            "nonlinear_laws": {"2": {"type": "bh_curve_h", "H": h_table.tolist(), "B": b_table.tolist()}}}
+    return cartesian_model(2, 4, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=n)
+
+
+def test_rate_of_the_law_output():
+    """T-phi with mu(H) in C: the step residual is dB(H)/dt (Q(u) - Q(u_n)) / dt, Q(u) = C(u) u, not mu_s(H) dH/dt;
+    with it Newton's tangent c_v C_t is exact (quadratic convergence)."""
+    h = np.linspace(0.0, 4e5, 401)
+    b = 1.8 * np.tanh(h / 2e4) + MU0 * h          # saturating
+    model = _tphi_slab(h, b)
+    system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
+    assert system.output_rates == ("C",)
+    model.constraint("PHI").fix_boundary([1, 2, 3, 4], 0.0)
+    dt, iterations = 0.01, []
+    for step in range(1, 4):
+        value = 2e4 * step
+        model.constraint("T").fix_boundary([1, 2, 3, 4], lambda p, v=value: np.array([0.0, v, 0.0]))
+        states = [system.layout.vector() for _ in range(3)]
+        for w, s in zip(states, (system.x, system.v, system.a)):
+            w.GetDataArray()[:] = s.GetDataArray()
+        system.solve(dt)
+        iterations.append(system.newton_info.iterations)
+    assert max(iterations) <= 6
+    # the last step's equation K(u) u + (Q(u) - Q(u_n)) / dt = 0 on the free rows, Q from the law at each state
+    ess, _ = system.essential()
+    forms = system.forms
+
+    def at(state, form, x):
+        system.laws.update(state)
+        forms.update()
+        return np.array(forms.apply(form, x).GetDataArray())
+
+    q_n = at(tuple(states), "C", states[0])
+    current = (system.x, system.v, system.a)
+    q, ku = at(current, "C", system.x), at(current, "K", system.x)
+    r = ku + (q - q_n) / dt
+    r[ess] = 0.0
+    secant = ku + at(current, "C", system.v)       # mu_s(H) dH/dt
+    secant[ess] = 0.0
+    assert _gmax(np.abs(r)) <= 1e-9 * _gmax(np.abs(ku))
+    assert _gmax(np.abs(secant)) > 1e-4 * _gmax(np.abs(ku))
+
+
+def _gmax(a):
+    return MPI.COMM_WORLD.allreduce(float(a.max(initial=0.0)), op=MPI.MAX)
+
+
+def test_no_output_rate_without_a_law_in_c():
+    """bh_curve of A_z (Elem0): nu is in K only - the C form keeps the secant times the rate."""
+    assert NonlinearSystem.of(_model()).output_rates == ()
+
+
+def test_magnet_law_input_is_shifted_by_m():
+    """MAPDL's permanent magnet: the curve's argument is H + M (M the coercive force) in HARD_MAGNETIC, H elsewhere;
+    the A formulations' source is M itself (H = H(B) - M, the law on B)."""
+    from pytec3d import library
+    for name, operand in (("Elem12", "T - grad(PHI)"), ("Elem13", "Hs - grad(PHI)")):
+        t = library.element_type(name)
+        magnet = t.law_input("H").terms["HARD_MAGNETIC"]
+        assert [x.coeff for x in magnet if x.operand is None] == ["M"]
+        assert t.law_input("H").terms["SOFT_MAGNETIC"] == t.output_fields["H"].terms["SOFT_MAGNETIC"]
+        assert t.output_fields["H"].terms["HARD_MAGNETIC"] != magnet      # the output H is the field itself
+        assert t.expressions["b_m"].text == "mu @ M"
+    for name in ("Elem0", "Elem6", "Elem8"):
+        assert library.element_type(name).expressions["nu_br"].text == "M"

@@ -302,3 +302,53 @@ def test_solves_start_from_the_previous_solution():
     first = system.info.iterations
     system.solve()
     assert first > 0 and system.info.iterations == 0 and system.setups == 1
+
+
+def test_inconsistent_source_is_cleaned():
+    """Edge A magnetostatics (singular curl-curl, no gauge) with a cell-wise source that is not discretely
+    solenoidal, Js = (x, 0, 0) at the element centres: the right-hand side is made orthogonal to the kernel gradients
+    (GradientKernel: CG converges, else it diverges)."""
+    from fem_models import element_centres
+
+    from pytec3d._mfem import mfem
+    model = _model(3, 8, [0.0, 0.0, 0.0], order=1, n=4)
+    model.constraint("A").fix_boundary([1, 2, 3, 4, 5, 6], 0.0)
+    system = LinearSystem.of(model)
+    model.array("elem", "Js")[:, 0] = element_centres(model.mesh)[:, 0]
+    system.solve()
+    assert system.info.converged
+    A, b = system.last_system
+    kernel = system._step_cache.kernel(system)
+    assert kernel.parts
+    for GkT, _, _, _ in kernel.parts:
+        v = mfem.Vector(GkT.Height())
+        GkT.Mult(b, v)
+        assert np.sqrt(MPI.COMM_WORLD.allreduce(float(np.dot(v.GetDataArray(), v.GetDataArray())))) <= \
+            1e-10 * system.norm(b)
+
+
+@pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
+def test_extrapolated_initial_guess(cls):
+    """A_z linear in time (test_first_order_transient): from the second step the extrapolation u_n + dt v_n is the
+    solution - no iteration; without it, iterations."""
+    sigma, k, dt = 1e7, 1e-3, 1e-3
+
+    def exact_z(t):
+        return lambda p: k * (p[0] ** 2 + 2 * NU[1] * t / sigma)
+
+    data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
+    counts = {}
+    for extrapolate in (True, False):
+        model = cartesian_model(2, 0, order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
+        system = cls.of(model, extrapolate=extrapolate)
+        assert cls.of(cartesian_model(2, 0, data=data, domains=("SOLID_CONDUCTOR",) * 2)).extrapolate is \
+            (cls is LinearSystem)
+        system.x.GetDataArray()[:] = project(system.forms, {"A": lambda p: np.array(
+            [0.0, 0.0, exact_z(0.0)(p)])}).GetDataArray()
+        system.v.GetDataArray()[:] = 2 * NU[1] * k / sigma
+        for _ in range(3):
+            model.constraint("A_z").fix_boundary([1, 2, 3, 4], exact_z(system.t + dt))
+            system.solve(dt)
+        info = system.info if cls is LinearSystem else system.newton_info
+        counts[extrapolate] = info.iterations
+    assert counts[True] == 0 and counts[False] > 0

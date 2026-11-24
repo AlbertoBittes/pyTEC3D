@@ -77,3 +77,24 @@ def test_files(tmp_path, fmt):
     assert writer.cycle == 1
     if MPI.COMM_WORLD.rank == 0:
         assert (directory / ("res/res.pvd" if fmt == "paraview" else "res_000001.mfem_root")).exists()
+
+
+@pytest.mark.parametrize("precision", ["single", "double"])
+def test_paraview_precision_and_compression(tmp_path, precision):
+    """32- or 64-bit binary data, zlib compressed (level 1 by default, 0 none); an unknown precision is refused."""
+    directory = Path(MPI.COMM_WORLD.bcast(str(tmp_path), root=0))
+    model = cartesian_model(2, 0, data=DATA, n=8)
+    system = LinearSystem.of(model)
+    sizes = {}
+    for level in (0, 1):
+        writer = Writer(system, f"res{level}", directory, fields=("B",), precision=precision, compression=level)
+        writer.write()
+        MPI.COMM_WORLD.Barrier()
+        sizes[level] = sum(f.stat().st_size for f in (directory / f"res{level}").rglob("*.vtu"))
+        if MPI.COMM_WORLD.rank == 0:
+            text = next((directory / f"res{level}").rglob("*.vtu")).read_bytes()
+            assert (b"Float32" if precision == "single" else b"Float64") in text
+            assert (b"vtkZLibDataCompressor" in text) == bool(level)
+    assert sizes[1] < sizes[0]
+    with pytest.raises(ValueError, match="precision"):
+        Writer(system, "bad", directory, precision="half")

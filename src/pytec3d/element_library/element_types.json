@@ -26,8 +26,7 @@
             "expressions": {
                 "nu[][]": "np.linalg.inv(mu0 * mur)",
                 "nu_t[][]": "nu",
-                "b_r[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
-                "nu_br[]": {"value": "nu @ b_r", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
+                "nu_br[]": {"value": "M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
                 "sigma[][]": {"value": "np.linalg.inv(rho)", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
                 "e_v[]": {"value": "np.array([0.0, 0.0, 1.0]) / dl", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
                 "sigma_v[]": {"value": "sigma @ e_v", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
@@ -171,8 +170,7 @@
                 "nu[][]": "np.linalg.inv(mu0 * mur)",
                 "nu_t[][]": "nu",
                 "nu_gauge": "np.cbrt(abs(np.linalg.det(nu)))",
-                "b_r[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
-                "nu_br[]": {"value": "nu @ b_r", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
+                "nu_br[]": {"value": "M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
                 "sigma[][]": {"value": "np.linalg.inv(rho)", "domain": ["SOLID_CONDUCTOR"]},
                 "sigma_t[][]": {"value": "sigma", "domain": ["SOLID_CONDUCTOR"]},
                 "turns_density": {"value": "turns / (cross_section * resistance)", "domain": ["STRANDED_COIL"]},
@@ -327,7 +325,7 @@
                 "mu[][]": "mu0 * mur",
                 "mu_t[][]": "mu",
                 "rho_t[][]": {"value": "rho", "domain": ["SOLID_CONDUCTOR"]},
-                "b_m[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC"]}
+                "b_m[]": {"value": "mu @ M", "domain": ["HARD_MAGNETIC"]}
             },
             "dof_fields": {
                 "PHI": {"fec": "H1"},
@@ -345,6 +343,9 @@
                 "C_t": [{"trial": "grad(PHI)", "coeff": "-mu_t", "test": "T"},
                         {"trial": "T", "coeff": "mu_t", "test": "T"}],
                 "F": [{"coeff": "b_m", "test": "grad(PHI)", "domain": ["HARD_MAGNETIC"]}]
+            },
+            "law_inputs": {
+                "H": {"HARD_MAGNETIC": "T - grad(PHI) + M"}
             },
             "output_fields": {
                 "E": {"domain": ["SOLID_CONDUCTOR"], "value": "rho @ curl(T)"},
@@ -369,7 +370,7 @@
             "expressions": {
                 "mu[][]": "mu0 * mur",
                 "mu_t[][]": "mu",
-                "b_m[]": {"value": "mu0 * mur @ M", "domain": ["HARD_MAGNETIC"]}
+                "b_m[]": {"value": "mu @ M", "domain": ["HARD_MAGNETIC"]}
             },
             "dof_fields": {
                 "PHI": {"fec": "H1"},
@@ -384,6 +385,9 @@
                         {"trial": "grad(PHI)", "coeff": "mu_t", "test": "grad(PHI)"}],
                 "F": [{"coeff": "Js", "test": "curl(Hs)", "domain": ["STRANDED_CONDUCTOR"]},
                       {"coeff": "b_m", "test": "grad(PHI)", "domain": ["HARD_MAGNETIC"]}]
+            },
+            "law_inputs": {
+                "H": {"HARD_MAGNETIC": "Hs - grad(PHI) + M"}
             },
             "output_fields": {
                 "B": {"value": "mu @ (Hs - grad(PHI))", "HARD_MAGNETIC": "mu @ (Hs - grad(PHI)) + b_m"},

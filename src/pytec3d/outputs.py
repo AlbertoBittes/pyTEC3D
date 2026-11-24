@@ -89,13 +89,15 @@ class Outputs:
         return out
 
     def field(self, etype: library.ElementType, name: str, regions: tuple[Region, ...],
-              vectors: tuple[Any, ...]) -> np.ndarray:
+              vectors: tuple[Any, ...], operands: dict | None = None, law: bool = False) -> np.ndarray:
         """The output field @p name of @p etype on @p regions at every quadrature point (zero elsewhere), 3D:
-        (points, 3 ** rank). @p vectors: the solution and its rates (u, v, a)."""
-        of = etype.output_fields[name]
+        (points, 3 ** rank). @p vectors: the solution and its rates (u, v, a); @p operands: the operands at the
+        points already computed for these vectors (shared by the fields of one output, filled here); @p law: the
+        field as the nonlinear laws read it (ElementType.law_input)."""
+        of = etype.law_input(name) if law else etype.output_fields[name]
         q = self.quadrature
         out = np.zeros((q.size, 3 ** of.rank))
-        operands: dict[library.Operand, np.ndarray] = {}
+        operands = {} if operands is None else operands
         for region in regions:
             terms = of.terms.get(region.domain, ())
             if not terms:
@@ -127,13 +129,14 @@ class Outputs:
             return value.points[idx]
         return np.broadcast_to(value.region_values[region.attribute], (len(idx),) + (3,) * value.rank).copy()
 
-    def model_field(self, model: Any, name: str, vectors: tuple[Any, ...]) -> np.ndarray | None:
+    def model_field(self, model: Any, name: str, vectors: tuple[Any, ...],
+                    operands: dict | None = None) -> np.ndarray | None:
         """An output field of the model's formulation on every region at every quadrature point, (points,
         3 ** rank); None if the formulation has no such field."""
         etype = model.element_type
         if name not in etype.output_fields:
             return None
-        return self.field(etype, name, tuple(model.regions), vectors)
+        return self.field(etype, name, tuple(model.regions), vectors, operands)
 
 
 class Projection:
@@ -146,20 +149,35 @@ class Projection:
         self._fec = mfem.L2_FECollection(model.order if order is None else order, mesh.Dimension())
         #: the discontinuous L2 space of the projections
         self.l2 = mfem.ParFiniteElementSpace(mesh, self._fec)
-        # the inverse of the element mass matrices, assembled (block diagonal; DGMassInverse's partial assembly
-        # takes meshes of one element geometry only)
-        self._mass = mfem.ParBilinearForm(self.l2)
-        self._mass.AddDomainIntegrator(mfem.InverseIntegrator(mfem.MassIntegrator()))
-        self._mass.Assemble()
-        self._mass.Finalize()
-        self.mass_inverse = self._mass.SpMat()
         q = self.quadrature
         self.weights = q.weights()   # physical: ip weight * |J|
         self.starts = q.offsets[:-1]
         self.volumes = np.add.reduceat(self.weights, self.starts) if q.size else np.zeros(0)
-        self._groups: dict[int, list[int]] = {}
-        for r in model.regions:
-            self._groups.setdefault(r.geometry, []).append(r.attribute)
+        self._l2_starts = model.topology.layout(self.l2)["elem"][:-1].astype(np.int64)
+        #: per element geometry: its elements, their point and DOF indices, the projectors (element by element,
+        #: from the basis table at the rule's points: one matrix for the affine elements, inverse masses otherwise)
+        self._plans: list[tuple[np.ndarray, np.ndarray, np.ndarray, Any, np.ndarray, Any]] = []
+        for g in np.unique(q._geometry).tolist():
+            elems = np.nonzero(q._geometry == g)[0]
+            rule = q.rule(g)
+            fe = self._fec.FiniteElementForGeometry(g)
+            nq, nd = rule.GetNPoints(), fe.GetDof()
+            phi = np.zeros((nq, nd))
+            shape = mfem.Vector(nd)
+            for k in range(nq):
+                fe.CalcShape(rule.IntPoint(k), shape)
+                phi[k] = shape.GetDataArray()
+            w_ref = np.array([rule.IntPoint(k).weight for k in range(nq)])
+            points = self.starts[elems][:, None] + np.arange(nq)
+            dofs = self._l2_starts[elems][:, None] + np.arange(nd)
+            W = self.weights[points]                                   # (elements, nq): w |J|
+            ratio = W / w_ref
+            affine = np.all(np.abs(ratio - ratio[:, :1]) <= 1e-12 * np.abs(ratio[:, :1]), axis=1)
+            # affine: x = M_ref^-1 phi^T diag(w_ref) q (|J| cancels); else x = M_e^-1 phi^T diag(W_e) q
+            shared = np.linalg.solve(phi.T @ (w_ref[:, None] * phi), phi.T * w_ref)       # (nd, nq)
+            curved = np.nonzero(~affine)[0]
+            inverse = np.linalg.inv(np.einsum("qi,nq,qj->nij", phi, W[curved], phi)) if curved.size else None
+            self._plans.append((points, dofs, affine, shared, curved, (phi, W[curved], inverse)))
 
     def means(self, values: np.ndarray) -> np.ndarray:
         """The element means of point values (points, k) -> (elements, k)."""
@@ -170,25 +188,17 @@ class Projection:
         return np.add.reduceat(values * w, self.starts, axis=0) / self.volumes.reshape((-1,) + trailing)
 
     def project(self, values: np.ndarray) -> np.ndarray:
-        """The L2 projection of point values (points, k): the L2 DOFs, (k, DOFs): their integrals against the L2
-        basis with the quadrature's rules (one linear form per component, per element geometry), then the inverse of
-        the element mass matrices."""
-        q = self.quadrature
+        """The L2 projection of point values (points, k): the L2 DOFs, (k, DOFs), element by element - the integrals
+        against the L2 basis with the quadrature's rules, the inverse of the element mass (NumPy, batched per element
+        geometry)."""
         n = self.l2.GetVSize()
+        values = np.asarray(values, dtype=float).reshape(len(values), -1)
         out = np.zeros((values.shape[1], n))
-        for k in range(values.shape[1]):
-            qf = mfem.QuadratureFunction(q.space, 1)
-            qf.GetDataArray()[:] = values[:, k]
-            coeff = mfem.QuadratureFunctionCoefficient(qf)
-            lf = mfem.ParLinearForm(self.l2)
-            markers = []
-            for geometry, attrs in sorted(self._groups.items()):
-                integ = mfem.DomainLFIntegrator(coeff)
-                integ.SetIntRule(q.rule(geometry))
-                markers.append(self.model.marker(attrs))
-                lf.AddDomainIntegrator(integ, markers[-1])
-            lf.Assemble()
-            x = mfem.Vector(n)
-            self.mass_inverse.Mult(lf, x)
-            out[k] = x.GetDataArray()
+        for points, dofs, affine, shared, curved, (phi, W, inverse) in self._plans:
+            V = values[points]                                          # (elements, nq, k)
+            x = np.einsum("iq,nqk->nik", shared, V)                     # (the affine elements' projection)
+            if curved.size:
+                b = np.einsum("qi,nq,nqk->nik", phi, W, V[curved])
+                x[curved] = np.einsum("nij,njk->nik", inverse, b)
+            out[:, dofs.reshape(-1)] = x.transpose(2, 0, 1).reshape(values.shape[1], -1)
         return out

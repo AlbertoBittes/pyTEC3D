@@ -497,46 +497,95 @@ def _projected(model: Model, block: Any, value: Any, ldofs: np.ndarray, same_nod
     if a is not None and a.ndim == 1 and same_nodes and a.size == int(mask.sum()) and a.size != 3:
         return _per_dof(a, ldofs, same_nodes, mask, f"set_boundary_condition({block.name})")
     sdim = model.mesh.SpaceDimension()
+    k = None if vector or not block.component else _component_index(block.component)
+    if a is None:   # a function: projected on the elements holding the DOFs, evaluated once on all their points
+        return _project_function(block.fes, value, ldofs, sdim, vector, k)
     gf = mfem.ParGridFunction(block.fes)
     gf.Assign(0.0)
     if vector:
-        if a is not None:
-            if a.ndim != 1:
-                raise ModelError(f"{block.name}: a vector value for an {block.field.fec} field")
-            v = np.zeros(sdim)
-            v[: min(sdim, a.size)] = a[:sdim]
-            coeff = mfem.VectorConstantCoefficient(mfem.Vector(v))
-        else:
-            coeff = _VectorFunction(value, sdim, sdim)
+        if a.ndim != 1:
+            raise ModelError(f"{block.name}: a vector value for an {block.field.fec} field")
+        v = np.zeros(sdim)
+        v[: min(sdim, a.size)] = a[:sdim]
+        coeff = mfem.VectorConstantCoefficient(mfem.Vector(v))
     else:
-        k = _component_index(block.component) if block.component else None
-        if a is not None:
-            number = float(a) if a.ndim == 0 else float(np.asarray(a).reshape(-1)[k or 0])
-            coeff = mfem.ConstantCoefficient(number)
-        else:
-            coeff = _ScalarFunction(value, sdim, k)
+        number = float(a) if a.ndim == 0 else float(np.asarray(a).reshape(-1)[k or 0])
+        coeff = mfem.ConstantCoefficient(number)
     gf.ProjectCoefficient(coeff)
     return np.asarray(gf.GetDataArray())[ldofs].copy()
 
 
-class _ScalarFunction(mfem.PyCoefficient):
-    def __init__(self, fn, sdim, component=None):
-        super().__init__()
-        self.fn, self.sdim, self.component = fn, sdim, component
+def _project_function(fes: Any, fn: Any, ldofs: np.ndarray, sdim: int, vector: bool, k: int | None) -> np.ndarray:
+    """The values on the local DOFs @p ldofs of a function of the coordinates (n, sdim) -> values, projected on the
+    space @p fes as MFEM's GridFunction::ProjectCoefficient does it (each element's projection, FiniteElement::Project:
+    nodal values, tangential / normal moments of the edge / face DOFs), on the elements holding the DOFs only. The
+    function is called once: a first pass records the points of the element projections, a second one replays the
+    values (MFEM evaluates the coefficient at the same points in the same order)."""
+    out = np.zeros(fes.GetVSize())
+    if not ldofs.size:
+        return out[ldofs]
+    from .entities import CSR
+    table = CSR.of_table(fes.GetElementToDofTable())
+    wanted = np.zeros(fes.GetVSize(), dtype=bool)
+    wanted[ldofs] = True
+    elements = np.flatnonzero(table.any(wanted))
+    recorder = _Recorder(sdim, sdim if vector else 0)
+    vals, vdofs = mfem.Vector(), mfem.intArray()
+    mesh = fes.GetMesh()
+    T = mfem.IsoparametricTransformation()   # (owned here: PyMFEM's GetElementTransformation(e) is a temporary)
+    for replay in (False, True):
+        recorder.start(replay, fn, k)
+        for e in elements.tolist():
+            mesh.GetElementTransformation(e, T)
+            fe = fes.GetFE(e)
+            vals.SetSize(fe.GetDof())   # (sized by the caller, as GridFunction::ProjectCoefficient does)
+            fe.Project(recorder.coeff, T, vals)
+            if replay:
+                fes.GetElementVDofs(e, vdofs)
+                d = np.asarray(vdofs.GetDataArray())
+                v = np.asarray(vals.GetDataArray())
+                out[np.where(d >= 0, d, -1 - d)] = np.where(d >= 0, v, -v)
+    return out[ldofs].copy()
 
-    def EvalValue(self, x):
-        v = np.asarray(self.fn(np.asarray(x, dtype=float).reshape(1, -1)[:, : self.sdim]), dtype=float).reshape(-1)
-        return float(v[self.component or 0] if v.size > 1 else v[0])
 
+class _Recorder:
+    """A coefficient of a vectorized function for the element projections of _project_function: first records the
+    points it is evaluated at (returning zeros), then replays the function's values at them in the same order."""
 
-class _VectorFunction(mfem.VectorPyCoefficient):
-    def __init__(self, fn, sdim, vdim):
-        super().__init__(vdim)
-        self.fn, self.sdim, self.vdim = fn, sdim, vdim
+    def __init__(self, sdim: int, vdim: int):
+        self.sdim, self.vdim = sdim, vdim
+        recorder = self
 
-    def EvalValue(self, x):
-        v = np.asarray(self.fn(np.asarray(x, dtype=float).reshape(1, -1)[:, : self.sdim]), dtype=float).reshape(-1)
-        return list(v[: self.vdim])
+        if vdim:
+            class _Coefficient(mfem.VectorPyCoefficient):
+                def EvalValue(self, x):
+                    return recorder.value(x)
+            self.coeff = _Coefficient(vdim)
+        else:
+            class _Coefficient(mfem.PyCoefficient):
+                def EvalValue(self, x):
+                    return recorder.value(x)
+            self.coeff = _Coefficient()
+
+    def start(self, replay: bool, fn: Any, k: int | None) -> None:
+        if replay:
+            x = np.array(self.points, dtype=float).reshape(-1, self.sdim) if self.points else np.zeros((0, self.sdim))
+            v = np.asarray(fn(x), dtype=float).reshape(len(x), -1) if len(x) else np.zeros((0, max(self.vdim, 1)))
+            if self.vdim:
+                self.values = v[:, : self.vdim]
+            else:
+                self.values = v[:, k or 0] if v.shape[1] > 1 else v[:, 0]
+        else:
+            self.points: list = []
+        self.replay, self.count = replay, 0
+
+    def value(self, x):
+        if not self.replay:
+            self.points.append(np.asarray(x, dtype=float)[: self.sdim].copy())
+            return [0.0] * self.vdim if self.vdim else 0.0
+        v = self.values[self.count]
+        self.count += 1
+        return list(map(float, v)) if self.vdim else float(v)
 
 
 # ---------------------------------------------------------------------------------------------------- reading

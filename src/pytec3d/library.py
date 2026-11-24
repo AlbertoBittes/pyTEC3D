@@ -28,7 +28,10 @@ after ``inherits`` is resolved section by section) - declares:
   tangents ``K_t``, ``C_t``, ``M_t`` (the Jacobian of the residual of the form; the form itself when absent). A kernel
   is ``test . coeff . trial`` (``test . coeff`` for ``F``); ``coeff`` is any expression (``"1"`` by default);
 * ``output_fields``: per domain, sums of ``coefficient @ operand`` (tensor), ``coefficient * operand``, operands or
-  coefficients alone; ``"0"`` where the field vanishes.
+  coefficients alone; ``"0"`` where the field vanishes;
+* ``law_inputs``: an output field as the nonlinear laws read it, redefined on some domains (the same syntax, by domain
+  only; the output field elsewhere): the argument of the curve of a hard magnet, H + M (MAPDL's coercive force: the
+  B-H curve of the magnet shifted by it), not the field H itself.
 
 Expansion. An operand of a field is a sum of ``L @ q`` over the shape quantities q of its blocks (value s, gradient g of
 an H1 / L2 component or scalar; vector value v, curl c, divergence d of ND / RT): an H1 / L2 component u of unit vector
@@ -313,12 +316,18 @@ class ElementType:
     #: the kernels expanded on the blocks' quantities: what the forms lower to integrators
     terms: list[Term] = field(default_factory=list)
     output_fields: dict[str, OutputField] = field(default_factory=dict)
+    #: the fields the nonlinear laws read where they differ from the output fields (``law_inputs``)
+    law_inputs: dict[str, OutputField] = field(default_factory=dict)
     #: dummy values of the symbols (constants, parameters, expressions, geometry): the ranks of new expressions
     samples: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
     def dimension(self) -> int:
         return GEOMETRIES[self.geometry]
+
+    def law_input(self, name: str) -> OutputField:
+        """The field a nonlinear law reads as its input @p name: the output field, or its ``law_inputs`` redefinition."""
+        return self.law_inputs.get(name) or self.output_fields[name]
 
     def fields_in(self, domain: str) -> list[DofField]:
         return [f for f in self.dof_fields.values() if domain in f.domains]
@@ -722,35 +731,47 @@ class _Parser:
     # -- output fields --------------------------------------------------------------------------------------------
 
     def _outputs(self) -> None:
-        ranks = field_ranks()
         for fname, spec in self.d.get("output_fields", {}).items():
-            spec = spec or {}
-            where = f"{self.where}: output field '{fname}'"
-            if fname not in ranks:
-                raise LibraryError(f"{where}: not a field of fields.json")
-            exprs = {k: v for k, v in spec.items() if k in self.all or k == "value"}
-            unknown = set(spec) - set(exprs) - {"domain"}
-            if unknown:
-                raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
-            field_doms = _domain_set(spec, self.all, where) & self.t.supported_domains
-            explicit = {k for k in exprs if k != "value"}
-            terms: dict[str, tuple[OutputTerm, ...]] = {}
-            for key, text in exprs.items():
-                doms = frozenset({key}) & field_doms if key != "value" else field_doms - explicit
-                if not doms:
-                    continue
-                parsed = tuple(self._output_terms(str(text), f"{where} = {text}", ranks[fname]))
-                for dom in doms:
-                    # a field absent from a domain is zero there: its terms drop out
-                    kept = tuple(t for t in parsed
-                                 if t.operand is None or dom in self.t.dof_fields[t.operand.field].domains)
-                    for t in kept:
-                        if t.coeff is not None:
-                            self._check_available(t.coeff, frozenset({dom}), f"{where} = {text}")
-                    if kept:
-                        terms[dom] = tuple(t if t.operand is None else replace(t, parts=expand(self.t, t.operand))
-                                           for t in kept)
-            self.t.output_fields[fname] = OutputField(fname, ranks[fname], terms)
+            self.t.output_fields[fname] = self._field(fname, spec or {}, f"{self.where}: output field '{fname}'")
+        # the inputs of the laws: an output field, redefined on the domains listed
+        for fname, spec in self.d.get("law_inputs", {}).items():
+            where = f"{self.where}: law input '{fname}'"
+            if fname not in self.t.output_fields:
+                raise LibraryError(f"{where}: not an output field of the type")
+            if "value" in (spec or {}) or "domain" in (spec or {}):
+                raise LibraryError(f"{where}: by domain only (the output field elsewhere)")
+            own = self._field(fname, spec or {}, where)
+            base = self.t.output_fields[fname]
+            terms = {d: t for d, t in base.terms.items() if d not in (spec or {})}
+            self.t.law_inputs[fname] = OutputField(fname, base.rank, {**terms, **own.terms})
+
+    def _field(self, fname: str, spec: dict[str, Any], where: str) -> OutputField:
+        ranks = field_ranks()
+        if fname not in ranks:
+            raise LibraryError(f"{where}: not a field of fields.json")
+        exprs = {k: v for k, v in spec.items() if k in self.all or k == "value"}
+        unknown = set(spec) - set(exprs) - {"domain"}
+        if unknown:
+            raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
+        field_doms = _domain_set(spec, self.all, where) & self.t.supported_domains
+        explicit = {k for k in exprs if k != "value"}
+        terms: dict[str, tuple[OutputTerm, ...]] = {}
+        for key, text in exprs.items():
+            doms = frozenset({key}) & field_doms if key != "value" else field_doms - explicit
+            if not doms:
+                continue
+            parsed = tuple(self._output_terms(str(text), f"{where} = {text}", ranks[fname]))
+            for dom in doms:
+                # a field absent from a domain is zero there: its terms drop out
+                kept = tuple(t for t in parsed
+                             if t.operand is None or dom in self.t.dof_fields[t.operand.field].domains)
+                for t in kept:
+                    if t.coeff is not None:
+                        self._check_available(t.coeff, frozenset({dom}), f"{where} = {text}")
+                if kept:
+                    terms[dom] = tuple(t if t.operand is None else replace(t, parts=expand(self.t, t.operand))
+                                       for t in kept)
+        return OutputField(fname, ranks[fname], terms)
 
     def _output_terms(self, text: str, where: str, rank: int) -> list[OutputTerm]:
         fields = set(self.t.dof_fields)
