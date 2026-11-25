@@ -11,6 +11,161 @@ VTK cells and point/cell arrays. VTK and ParaView become optional viewers; GLVis
 Results are compared with the MAPDL benchmarks by matching fields (sampling), not by reproducing the APDL elements:
 serendipity cells (HEX20, WEDGE15, PYRAMID13) are no longer represented; meshes are converted.
 
+## Python package structure (2026-11-24 cleanup)
+
+The package was reorganized so that the documentation shows only what an analysis uses, while every internal object
+stays reachable for expert use. Rules (user, 2026-11-24): every module is built around classes (no module-level
+functions except the user API of ``selection`` and the ``convert`` command line); every attribute is commented
+(``#:``); docstrings in the Google style of ``main`` (Args / Returns / Raises), private methods too; the names a user
+does not need are private.
+
+### Public API
+
+| Module | What the user does with it |
+|---|---|
+| ``pytec3d.solver`` | ``Solver(formulation, order, ..., log_file, root_only_output)``: ``load_model``, ``time_step``, ``solve``, ``time``, ``write_output``, ``write_model``, ``close`` (context manager; the run summary), ``steps``, ``log_file``; ``Solver.system`` for expert use (forms, matrices, layout, state) |
+| ``pytec3d`` | ``set_log_level`` (also ``PYTEC3D_LOG_LEVEL``; the log file ``PYTEC3D_LOG_FILE``) |
+| ``pytec3d.model`` | ``Model``: ``read``, ``write``, ``check_data``, ``data``, ``mesh``, ``comm``, ``materials`` / ``set_materials``, ``add_array`` / ``array`` / ``has_array``, ``coupling``, ``refine``; read-only ``loaded``, ``element_type``, ``order``, ``lz``, ``distributed`` |
+| ``pytec3d.selection`` | the selection commands (``select``, ``select_pos``, ``select_ext``, ``nsle``, ``cm`` / ``cmsel``, ...), the values (``set_material``, ``set_boundary_condition``, ``set_load``) and the readings (``get_values``, ``get_selection_values``, ``get_values_at``, ``integrate``): module functions, as in the analyses |
+| ``pytec3d.periodic`` | ``PeriodicBoundary(model, dx, dy, dz, coordinate_system)`` |
+| ``pytec3d.coordinate_system`` | the coordinate systems; ``CoordinateSystem.from_dict`` / ``to_dict`` (model data) |
+| ``pytec3d.convert`` | ``MeshConverter.cdb_to_vtu`` / ``to_mfem``; ``python -m pytec3d.convert FILE`` |
+| ``pytec3d.locate`` | ``PointLocator.probe(gf, points)``: any grid function at physical points (GSLIB, parallel) |
+| ``pytec3d.errors`` | every exception: ``PyTEC3DError`` and ``ModelError``, ``LibraryError``, ``ExpressionError``, ``LayoutError``, ``CouplingError``, ``LoweringError``, ``SolveError`` (each also a ``ValueError`` / ``RuntimeError``) |
+
+On ``Model`` the members the solver needs are private (``_layout``, ``_regions``, ``_topology``, ``_constraints``,
+``_loads``, ``_couplings``, ``_selection``, ``_load``, ``_constraint``, ...): the internal modules use them, a user
+does not. The DOF couplings are set by the analysis after loading, ``model.coupling(name, elements)`` (by elements
+only); ``dof_couplings`` is no model data any more.
+
+### Private modules (``_name.py``: plain class names inside)
+
+From the analysis down to MFEM:
+
+| Module | Objects | Role |
+|---|---|---|
+| ``_system.py`` | ``System``, ``LinearSystem``, ``NonlinearSystem``, ``GradientKernel``, ``SolveInfo`` | the discrete system of a model: state x, v, a, t; essential DOFs, elimination, couplings' reduction, Krylov / Newton solves, gradient-kernel cleaning |
+| ``_time_scheme.py`` | ``TimeScheme`` | v, a as linear functions of u (theta method, Newmark) |
+| ``_fieldsplit.py`` | ``FieldSplit`` | the block-diagonal preconditioner by field of mixed systems (AMS / ADS / BoomerAMG / dense) |
+| ``_couplings.py`` | ``Coupling`` | coupled DOF sets and their prolongation P (global fields: one unknown per instance) |
+| ``_forms.py`` | ``Forms``, ``KernelGroup`` | the library's terms lowered to MFEM integrators per block pair; assembly, combined step matrices |
+| ``_coefficients.py`` | ``Coefficients``, ``Value`` | the kernel coefficients: region values (NumPy) or point values (numba), as MFEM coefficients |
+| ``_laws.py`` | ``Laws``, ``LawSelection`` | the nonlinear laws: point overrides of the coefficients, evaluated from the output fields |
+| ``_outputs.py`` | ``Outputs``, ``Projection`` | output fields at the quadrature points; element means and L2 projections |
+| ``_output.py`` | ``Writer`` | ParaView / VisIt data collections of the results |
+| ``_run_log.py`` | ``RunLog`` | the log of an analysis: log file, load summary (provenance, analysis, mesh, materials, fields), a table per step (``StepReport`` of the system: phases, matrix reuse, start, kernel, Newton iterates), run summary + steps CSV |
+| ``_report.py`` | ``Table``, ``Report`` | the text tables of pyTEC3D 0.5 and the provenance of a run, printed on rank 0 and into the log file |
+| ``_logging.py`` | ``Log`` | the ``pytec3d`` logger of pyTEC3D 0.5: rank 0 only, solver-style timestamps, colors, level from the environment, warning / error counts. Collective figures are computed on every rank before a call; ``Log.enabled`` guards collective diagnostics (the level is the same on all ranks) |
+| ``_quadrature.py`` | ``Quadrature`` | the quadrature points of the model (rules per geometry, coordinates, weights) |
+| ``_blocks.py`` | ``BlockLayout``, ``Block``, ``FieldLayout`` | the unknowns: one space per collection, one block per field / component, inactive DOFs |
+| ``_constraint.py`` | ``Constraint`` | fixed / loaded DOFs of one block (values + MFEM marker) |
+| ``_entities.py`` | ``Topology``, ``CSR`` | mesh entities as masks, connectivity tables, DOF layouts, reductions over the ranks |
+| ``_library.py`` | ``Library``, ``ElementType``, ``Parser``, the dataclasses (``DofField``, ``Term``, ...) | the JSON element library parsed and expanded |
+| ``_expressions.py`` | ``Expressions``, ``KernelHelpers`` | evaluating the library's expressions (NumPy) and their numba sources |
+| ``_jit.py`` | ``JitCache`` | numba modules compiled once per machine (disk cache) |
+| ``_storage.py`` | ``ModelFiles``, ``StoredModel`` | reading / writing the model files |
+| ``_mfem.py`` | ``mfem``, ``MPI``, ``MfemHelpers`` | PyMFEM / mpi4py imported once; hypre CSR, injections, int arrays, attribute markers |
+
+### How an analysis runs through them
+
+1. ``Model.read`` (``ModelFiles.read``) gives a serial ``Model`` (its ``Topology``, regions, arrays); the setup -
+   materials, selections, ``PeriodicBoundary`` - works on it.
+2. ``Solver.load_model`` makes a ``LinearSystem`` / ``NonlinearSystem`` and loads the model (``Model._load``): it is
+   distributed, frozen, its ``BlockLayout`` built; then ``Quadrature`` -> ``Coefficients`` (and the ``Laws``
+   overriding them) -> ``Forms`` (the library's ``ElementType.terms`` as integrators).
+3. The selections set ``Constraint`` values (boundary conditions, DOF loads), element arrays (Js) and couplings.
+4. ``Solver.solve``: the ``TimeScheme`` of the step, the forms combined and eliminated, reduced by the couplings'
+   prolongation, solved by CG / FGMRES with hypre preconditioners (``FieldSplit``) or by Newton; the state advanced.
+5. ``Solver.write_output`` (``Writer``) and the readings of ``selection`` evaluate the output fields (``Outputs``,
+   ``Projection``, ``locate.PointLocator``).
+
+## Analysis setup on attributes: roadmap (2026-11-25)
+
+**Why.** The setup layer (``selection``, ``_entities``, ``_constraint``, ``_couplings``) still assumes one DOF per
+physical entity (node, edge, face, element), the APDL way. It no longer holds in MFEM: at order > 1, or when the field
+order differs from the mesh order, the element holds the DOFs, and no physical node carries them. MFEM addresses every
+condition by **attributes** (element attributes, boundary attributes) through **marker** arrays (``marker[a-1] = 1``:
+attribute ``a`` takes part). The setup is rebuilt on that, in levels; each level uses only the one below.
+
+| Level | Object | Changed by | Consumed by |
+|---|---|---|---|
+| 0 | element attributes, boundary elements + their attributes (the mesh) | selections: set attribute, generate faces | everything |
+| 1 | attribute sets, boundary attribute sets (named components) | the user | markers |
+| 2 | coefficients, loads, boundary conditions on sets | the analysis | integrators, ``GetEssentialTrueDofs``, ``ProjectBdrCoefficient*`` |
+| 3 | submeshes of sets (later, if useful) | the solver | subdomain operators |
+
+Selections are transient masks (the current selection, as in APDL) over **elements** and **boundary elements**
+only (no nodes, edges, DOFs); attributes and sets are their persistent result, saved with the mesh (MFEM mesh v1.3:
+``attribute_sets`` / ``bdr_attribute_sets``, copied to the ParMesh by MFEM). Levels 0-1 work on the serial model,
+before loading.
+
+Decisions (user, 2026-11-25):
+
+- **Material = element attribute, one to one** (as now). The per-geometry split of the integrators' quadrature rules
+  (one ``IntRule`` per MFEM integrator) is postponed: kept as it is until clarified.
+- **Markers are the base of every subdomain**; submeshes are an optional layer built on them (separate physics,
+  another discretization, surface fields, outputs per region). A field of a monolithic formulation restricted to a
+  region (T, V) uses the restricted true DOFs of the parent space first.
+- **Boundary elements on interior faces** (interfaces) are generated on the parent mesh: fields of the parent use
+  them (``GetEssentialTrueDofs``), submeshes inherit their attributes (``SubMesh::CreateFromDomain``: a face with a
+  parent boundary element takes its attribute, else ``max + 1``).
+
+Roadmap:
+
+1. **Level 0 - elements.** Select elements by attribute (material) or by their centroid (position, predicate,
+   mask); modes s / a / r / u; set the attribute of the selected elements. *(done)*
+2. **Level 0 - boundary elements and vertices.** Generate boundary elements on the faces around an element selection
+   (``generate_boundary(model, attribute, other)``: faces of exactly one selected element; ``other`` = all,
+   "exterior", "interior" or the neighbour's attributes), oriented outward; a face that already has one keeps it,
+   relabelled (interior: reoriented); select boundary elements by boundary attribute, centroid, predicate, mask; set
+   their attribute. Vertices (geometric logic only, no conditions): by position; ``nsle`` / ``esln`` /
+   ``nslb`` / ``bsln``; shared vertices made consistent over the ranks on a loaded model. *(done)*
+3. **Level 1 - sets.** Attribute sets and boundary attribute sets by name (``set_attribute_set``: from the selection
+   only if it holds whole attributes; ``delete_attribute_set``, ``attribute_sets``); select by set; saved with the
+   mesh (v1.3) through the model files, copied to the ParMesh by MFEM (and onto the gathered serial mesh when a
+   loaded model is written). *(done)*
+
+   Implementation findings (2026-11-25, MFEM 4.10 / PyMFEM): PyMFEM cannot call ``Mesh::AddBdrElements`` (no
+   ``Array<Element*>`` wrapper): boundary elements are added by ``AddBdrSegment / Triangle / Quad`` then
+   ``FinalizeTopology(False)`` - verified to keep the edge / face numbering and the nodes (refined, curved meshes;
+   quad / tri / hex / tet), ``be_to_face`` right, no duplicate over the ranks after distribution. Face vertices
+   (``GetFaceVertices``) are ordered outward from the face's ``Elem1``; ``CheckBdrElementOrientation`` (Finalize,
+   reading a file) only reorients exterior boundary elements, so interior ones keep their orientation. A boundary
+   ``SubMesh`` aborts when an interior boundary meets the exterior (non-manifold surface): boundary centroids are
+   integrated per boundary element (transformations: ~33 us each), boundary vertices come from the face / edge
+   tables. Element centroids: L2 order-0 linear forms of the coordinates, a rule per geometry (vectorized,
+   ~5 us per element). Non-conforming meshes: generation refused (to be done if needed).
+4. **Level 2 - analysis.** *Done (2026-11-25):* ``Constraint`` removed; essential boundary conditions the MFEM way
+   (``_boundary_conditions.BoundaryConditions``; ``selection.set_boundary_condition(model, field, value,
+   boundary=<set name | attribute(s)>, component)``, user decision: by name / attributes, not by the selection):
+   ordered (block, attributes, value) entries, ``GetEssentialTrueDofs`` of the marker, values by
+   ``ProjectBdrCoefficient`` / ``Tangent`` (MFEM's parallel projections, consistent over the ranks) / ``Normal`` (local
+   in MFEM: averaged over the ranks here; no RT formulation to test it yet), functions by one vectorized call (record /
+   replay), evaluated once per layout (again after refinement), later entries win, None frees attributes.
+   ``System.essential`` reads them; boundary conditions are no longer saved in the model files (user). DOF loads
+   (AMPS, CURR, CSG, VLTG) removed from the library, the setters and the system (user). ``set_load``: element loads
+   (Js) on the selected elements. **Open points:** circuit loads (CURR, VOLT drives) -> circuit equations (scalar
+   block unknowns); AMPS / CSG / VLTG -> MFEM boundary loads (boundary integrators on boundary sets) now that
+   boundaries exist; a field fixed in a region (static T = 0 in conductors, prescribed Hs, global instances) -
+   pending, small helper later; the readings (``get_values_at``, ``integrate``) and ``PeriodicBoundary``'s master
+   selection to rebuild on the new selection.
+
+   Original plan: markers from sets; essential DOFs of boundary sets (``GetEssentialTrueDofs``, values by
+   ``ProjectBdrCoefficient`` / ``Tangent`` / ``Normal``); the DOFs of an element set (fixed in a region: the one
+   helper MFEM lacks, ``GetElementDofs`` over the marked elements); coefficients and loads on sets (domain markers;
+   per-element values as L2 order-0 grid functions); boundary loads (boundary integrators on boundary sets); field
+   supports from the library's domains; conductors / circuits as scalar block unknowns instead of DOF couplings.
+   Then the node / edge path is removed (``_entities`` reduced to elements + faces, CP couplings, ``location=``).
+5. **Level 3 - submeshes** (when a case needs them): ``ParSubMesh`` of a set, its boundary, the signed boolean map P
+   of its true DOFs into the parent's (the map of ``ParTransferMap``), contributions ``P^T K_sub P``.
+
+Pitfalls to respect: with interior boundary elements, "every boundary attribute" (``ess_bdr = 1``, a boundary
+integrator without a marker) includes the interfaces - markers always come from named sets
+(``MarkExternalBoundaries`` / ``UnmarkInternalBoundaries`` exist); integrators on boundary *faces*
+(``AddBdrFaceIntegrator``) see one side (``Elem1``) only; markers are kept alive by the caller (MFEM keeps pointers);
+markers have size ``attributes.Max()`` on every rank. Non-conforming refinement with interior boundary elements: to
+be tested.
+
 ## Materials, formulation and order (2026-11-23)
 
 Supersedes the TYPE / MATERIAL / CONSTANT ids and the model data ``element_types`` / ``constants`` described further
@@ -23,7 +178,7 @@ down (history kept below).
 - A material is a flat dict of properties: its ``domain`` (NON_CONDUCTING by default; a name or its index in
   domains.json) and every parameter of the element types - the old real constants (``turns``, ``cross_section``,
   ``resistance``, ``T``, ...) are material properties.
-- Model data: ``materials``, ``dof_couplings``, ``nonlinear_laws`` (by material id: a nonlinearity always comes from a
+- Model data: ``materials``, ``nonlinear_laws`` (by material id: a nonlinearity always comes from a
   material; the laws' ``source`` key removed) - nothing else (old sections refused, no translation; the
   ``coordinate_systems`` section removed later, see "API structure").
 - The formulation (element type, e.g. ``Elem8``; axisymmetric = an axisymmetric formulation), the order and the
@@ -36,7 +191,9 @@ down (history kept below).
   revisited.
 - Model files: ``<stem>.mesh``, ``<stem>.json`` (model data only), ``<stem>.files.json`` (the saved grid functions:
   arrays, coordinate system ids, boundary conditions and DOF loads, applied when the model is loaded).
-- ``dof_couplings`` is kept in the model data but not consumed yet (couplings: ``Model.couple``).
+- ``dof_couplings`` removed from the model data (2026-11-24, user): the DOF couplings are set by the analysis after
+  loading, ``Model.coupling(name, elements)`` (by elements only: the DOFs of a high-order space are not mesh nodes
+  MFEM exposes); old model data with the section is refused.
 - No compiled code: the pybind11 extension (python/ext/mfem_ext.cpp) is removed; its only remaining use, the element
   attributes, is PyMFEM's SetAttribute per changed element + SetAttributes (_mfem.set_attributes). MUMPS, AMS options
   and the fused vector H1 integrators of the extension were unused (recoverable from history).
@@ -168,15 +325,14 @@ Then (second pass, the user's decisions):
   the tangent c_v C_t. Q, Q', Q'' are block vectors kept from step to step (Q' = Q'' = 0 after a static step; the
   first step from the state: C(u) u, C_t v, C_t a). bh_slab: 0-5 Newton iterations per step, 1e-3 from the analytic
   solution (it stalled).
-- Permanent magnets, MAPDL's model in every formulation (the user's decision): M is the coercive force (MGXX..), the
-  magnet's B-H curve shifted by it, B = B(H + M) (linear: B = mu0 mur (H + M), B_r = mu0 mur M). A formulations:
-  `nu_br` is `M` (`b_r` removed), H = H(B) - M with the law on B; the source no longer depends on A (main computed
-  `nu_br` from the linear `nu`; the new library had re-evaluated it with nu(B)). Scalar potentials (Elem12 / 4 / 5,
-  Elem13): `b_m` = `mu @ M` and the law reads H + M in HARD_MAGNETIC (`law_inputs`, an element-type section: an
-  output field as the laws read it, by domain; the output H stays the field itself), B = mu_s(H + M) (H + M); the
-  tangent mu_t(H + M) of the kernels on T, grad(PHI) is then exact. magnet_bh: all three formulations against the
-  exact field of the shifted curve (AVA3D_edge 1e-4, the first order scalar potentials 3 %); closed_core nonlinear:
-  A within 1 % of both scalar potentials (was 19 %).
+- Permanent magnets (the user's convention, not MAPDL's coercive force): M is the remanent magnetization M0,
+  B = B_rev(H) + mu0 M (linear: B = mu H + mu0 M; MAPDL's MGXX = M / mur). Scalar potentials (Elem12 / 4 / 5,
+  Elem13): `b_m` = `mu0 * M`, constant, the law on H. A formulations: `b_r` = `mu0 * M`, `nu_br` = `nu @ b_r`, H =
+  nu(B - b_r) (B - b_r): the reluctivity law reads B - mu0 M where M exists (`law_inputs`, the user's one exception
+  to "the law reads B"; the output B stays curl A), and the tangent of the curl-curl kernels is then exact. Linear
+  results change where mur != 1 (the old source was mu0 mur M). `law_inputs`: an element-type section, an output
+  field as the laws read it, by domain. magnet_bh: all three formulations against B = B_rev(H) + mu0 M (AVA3D_edge
+  1e-4, the first order scalar potentials 3 %).
 - Newton's relative test is relative to the largest residual of the analysis so far (`max_residual`, libMesh's
   relative_residual_tolerance of pyTEC3D 0.5), not the step's first one: a step near steady state (bh_slab after the
   ramp, ||R(u_n)|| ~ 1e-10) was held to round-off.
@@ -186,12 +342,17 @@ Then (second pass, the user's decisions):
   systems; off for Newton: it saves 20-35 % of the iterations (bean_slab), but undamped Newton diverged from the
   extrapolated state on one step of bean_slab n = 100 (the field reversal; MFEM aborts on the NaN) where it converges
   from u_n. With ``extrapolate=True`` the extrapolated state is kept only if its residual is finite and smaller.
+- Gradient kernels kept (`System.gradient_kernel`): one per set of fixed DOFs and set of forms in the step matrix
+  (K; K + C; ...), not per matrix - which gradients are in the kernel does not depend on dt, theta or the laws'
+  coefficients (curl grad = 0 for any nu; the coupled A-V vectors (G e_i, -e_i) of the left kernel hold for any dt
+  and sigma). The transient steps, the static steps and Newton's iterations share it (at most 4 kept). Newton's
+  residual is cleaned with it (the loads' part in the kernel: no iterate removes it - Newton's test would never pass
+  - and the curl-curl steps broke PCG down): closed_core's nonlinear A-V with a cell-wise Js.
 - The kernel cleaning is a no-op on the simple suite (removed part <= 1.6e-14 of ||b||: its sources are discretely
   solenoidal); main's edge A had the tree gauge and a direct solve, which accept an inconsistent b (the tree rows'
   equations are dropped, the source's gradient part with them).
 
 Open points:
-- Newton's linear solves get no kernel cleaning (PCG breaks down near convergence on the singular curl-curl).
 - Cut layers (T-phi net currents: ring, ring_transport, two_rings, norris_wire) and the tree gauge of T
   (eddy_sphere TPHI3D_edge_tree): not migrated.
 

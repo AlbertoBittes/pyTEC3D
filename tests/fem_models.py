@@ -43,7 +43,7 @@ def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", 
     if periodic is not None:
         periodic(model)
     if element_type is not None:
-        model.load(element_type, order, lz, axis=axis)
+        model._load(element_type, order, lz, axis=axis)
     return model
 
 

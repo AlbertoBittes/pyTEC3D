@@ -9,13 +9,13 @@ documentation) lives on `main` and in the history of this branch.
 
 ## Structure
 
-- `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The model (`model.py`: the mesh, the material of
-  each element as its attribute, the model data; serial until loaded), the selections (`selection.py`: also probes and
-  integrals), the solver (`solver.py`: the orchestrator of an analysis - formulation, order, `load_model`,
-  `time_step`, output), the systems (`system.py`: linear and Newton solves, time steps), the element library lowered
-  to MFEM integrators (`library.py`, `coefficients.py`, `forms.py`, `blocks.py`), nonlinear laws (`laws.py`),
-  couplings, periodic boundaries (`periodic.py`), outputs (`outputs.py`, `output.py`: ParaView / VisIt), the model
-  files (`storage.py`), mesh conversion to MFEM (`convert.py`, serial), coordinate systems (`coordinate_system.py`).
+- `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The public API: the solver (`solver.py`: the
+  orchestrator of an analysis - formulation, order, `load_model`, `time_step`, solves, output), the model
+  (`model.py`: the mesh, the material of each element as its attribute, the arrays, the model data, the couplings;
+  serial until loaded), the selections (`selection.py`: selections, boundary conditions, loads, values, probes,
+  integrals), periodic boundaries (`periodic.py`), coordinate systems (`coordinate_system.py`), probes
+  (`locate.py`), mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals are private modules
+  (`_system.py`, `_forms.py`, `_library.py`, ...: see `docs/design_pymfem_api.md`, "Python package structure").
 - `src/pytec3d/element_library/`: the JSON element library: domains, fields, element types (the formulations),
   nonlinear laws.
 - `src/pytec3d/resources/model_data.json`: the model data template.
@@ -40,7 +40,7 @@ solver.write_output("coil")
 ```
 
 Model data (JSON): `materials` (per material id: its `domain`, its properties, its `coordinate_system`),
-`dof_couplings`, `nonlinear_laws` (per material id), `coordinate_systems`, stored with the mesh and the arrays in the model files: one MFEM data collection (VisIt / GLVis
+`nonlinear_laws` (per material id), `coordinate_systems`, stored with the mesh and the arrays in the model files: one MFEM data collection (VisIt / GLVis
 open it). ANSYS `.cdb`, VTU and Gmsh meshes are converted to it (`python -m pytec3d.convert mesh.cdb`: the mesh,
 the materials, the components).
 

@@ -1,4 +1,4 @@
-"""Mixed systems (several fields) solved by GMRES with the block preconditioner by field (pytec3d.fieldsplit):
+"""Mixed systems (several fields) solved by GMRES with the block preconditioner by field (pytec3d._fieldsplit):
 A-V, T-PHI, and A with the circuit scalars VOLT, EMF."""
 
 import numpy as np
@@ -6,9 +6,9 @@ import pytest
 from fem_models import cartesian_model, project
 
 from pytec3d import selection as sel
+from pytec3d._fieldsplit import FieldSplit
 from pytec3d._mfem import MPI, mfem
-from pytec3d.fieldsplit import field_ranges
-from pytec3d.system import LinearSystem, NonlinearSystem
+from pytec3d._system import LinearSystem, NonlinearSystem
 
 pytest.importorskip("numba")
 
@@ -38,14 +38,14 @@ def test_nodal_a_v(cls):
     """A (H1) fixed to (0, 0, x) on the boundary, V fixed to 3 on a conductor face: grad V = 0, A = (0, 0, x)."""
     model = cartesian_model(3, 6, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}}, n=2)
     for c in "xyz":
-        model.constraint(f"A_{c}").fix_boundary([1, 2, 3, 4, 5, 6], lambda p, c=c: p[0] if c == "z" else 0.0)
-    model.constraint("V").fix_boundary([5], 3.0)                     # x = 0: a face of the conductor x < 0.5
+        model._constraint(f"A_{c}").fix_boundary([1, 2, 3, 4, 5, 6], lambda p, c=c: p[0] if c == "z" else 0.0)
+    model._constraint("V").fix_boundary([5], 3.0)                     # x = 0: a face of the conductor x < 0.5
     system = cls.of(model)
-    assert [r[0] for r in field_ranges(system)] == ["A", "V"]
+    assert [r[0] for r in FieldSplit.field_ranges(system)] == ["A", "V"]
     system.solve()
     xe = project(system.forms, {"A": lambda p: np.array([0.0, 0.0, p[0]]), "V": lambda p: 3.0}).GetDataArray()
-    active = np.ones(model.layout.size, dtype=bool)
-    v = model.layout.block("V")
+    active = np.ones(model._layout.size, dtype=bool)
+    v = model._layout.block("V")
     active[v.offset + v.inactive_tdofs] = False                       # V is zero outside the conductor
     err = np.abs(system.x.GetDataArray() - xe)[active].max(initial=0.0)
     assert MPI.COMM_WORLD.allreduce(float(err), op=MPI.MAX) <= 1e-8
@@ -56,7 +56,7 @@ def test_planar_t_phi_step():
     nonsymmetric system solved to its tolerance."""
     data = {"materials": {"1": {"mur": 1.0, "M": [1e5, 0.0, 0.0]}, "2": {"mur": 1.0, "rho": 1e-6}}}
     model = cartesian_model(2, 4, domains=("HARD_MAGNETIC", "SOLID_CONDUCTOR"), data=data, n=4)
-    model.constraint("PHI").fix_boundary([1, 2, 3, 4], 0.0)
+    model._constraint("PHI").fix_boundary([1, 2, 3, 4], 0.0)
     system = LinearSystem.of(model)
     system.solve(1e-3)
     assert system.info.converged and _residual(system) <= 1e-7
@@ -69,16 +69,16 @@ def test_coil_with_circuit_scalars():
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "cross_section": 0.5, "turns": 10.0, "resistance": R,
                                                    "symmetry": symmetry, "T": [0.0, 0.0, 1.0]}}}
     model = cartesian_model(2, 0, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data, n=4)
-    coil = model.attributes == [r for r in model.regions if r.domain == "STRANDED_COIL"][0].attribute
-    model.couple("VOLT", elements=coil)
-    model.couple("EMF", elements=coil)
-    model.constraint("A_z").fix_boundary([1, 2, 3, 4], 0.0)
+    coil = model._attributes == [r for r in model._regions if r.domain == "STRANDED_COIL"][0].attribute
+    model.coupling("VOLT", elements=coil)
+    model.coupling("EMF", elements=coil)
+    model._constraint("A_z").fix_boundary([1, 2, 3, 4], 0.0)
     sel.select(model, "MATERIAL", 2, location="elem")
     sel.set_load(model, "CURR", current)
     system = LinearSystem.of(model)
-    assert [r[0] for r in field_ranges(system)] == ["A", "VOLT", "EMF"]
+    assert [r[0] for r in FieldSplit.field_ranges(system)] == ["A", "VOLT", "EMF"]
     # one reduced unknown per coil and global field (their DOFs outside the coil dropped)
-    sizes = {name: MPI.COMM_WORLD.allreduce(hi - lo) for name, lo, hi in field_ranges(system)}
+    sizes = {name: MPI.COMM_WORLD.allreduce(hi - lo) for name, lo, hi in FieldSplit.field_ranges(system)}
     assert sizes["VOLT"] == 1 and sizes["EMF"] == 1
     system.solve()
     assert system.info.converged and _residual(system) <= 1e-7

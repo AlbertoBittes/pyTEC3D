@@ -1,12 +1,12 @@
-"""Output fields at the quadrature points (pytec3d.outputs), from fields the spaces represent exactly."""
+"""Output fields at the quadrature points (pytec3d._outputs), from fields the spaces represent exactly."""
 
 import numpy as np
 import pytest
 from fem_models import cartesian_model, project
 
-from pytec3d.coefficients import Coefficients
-from pytec3d.forms import Forms
-from pytec3d.outputs import Outputs
+from pytec3d._coefficients import Coefficients
+from pytec3d._forms import Forms
+from pytec3d._outputs import Outputs
 
 pytest.importorskip("numba")
 
@@ -21,7 +21,7 @@ def _rotation_field(p):
 def _setup(dim, element_type, data, **kw):
     model = cartesian_model(dim, element_type, data=data, **kw)
     forms = Forms(model, Coefficients(model))
-    return model, forms, Outputs(model.layout, forms.coefficients)
+    return model, forms, Outputs(model._layout, forms.coefficients)
 
 
 @pytest.mark.parametrize("element_type", [6, 8])   # nodal, edge A
@@ -30,16 +30,16 @@ def test_flux_density_field_strength_and_electric_field(element_type):
     model, forms, outputs = _setup(3, element_type, data)
     etype = model.element_type
     a = project(forms, {"A": _rotation_field})
-    zero = model.layout.vector()
+    zero = model._layout.vector()
     q = outputs.quadrature
-    B = outputs.field(etype, "B", tuple(model.regions), (a, zero, zero))
+    B = outputs.field(etype, "B", tuple(model._regions), (a, zero, zero))
     assert np.allclose(B, [0.0, 0.0, 1.0])
-    air = tuple(r for r in model.regions if r.domain == "NON_CONDUCTING")
+    air = tuple(r for r in model._regions if r.domain == "NON_CONDUCTING")
     H = outputs.field(etype, "H", air, (a, zero, zero))
-    in_air = np.isin(model.attributes[q.element], [r.attribute for r in air])
+    in_air = np.isin(model._attributes[q.element], [r.attribute for r in air])
     assert np.allclose(H[in_air], [0.0, 0.0, 1.0 / (MU0 * MUR[2, 2])]) and np.allclose(H[~in_air], 0.0)
     # E = -dt(A) - grad(V) in the conductor: the rate of A is the rotation field, V = 0
-    E = outputs.field(etype, "E", tuple(model.regions), (zero, a, zero))
+    E = outputs.field(etype, "E", tuple(model._regions), (zero, a, zero))
     conductor = ~in_air
     expected = -np.array([_rotation_field(p) for p in q.coordinates[conductor]]).reshape(-1, 3)
     assert np.allclose(E[conductor], expected) and np.allclose(E[in_air], 0.0)
@@ -51,14 +51,14 @@ def test_axisymmetric_flux_density_and_coefficient_terms():
     model, forms, outputs = _setup(2, 1, data, order=2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
     etype = model.element_type
     u = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
-    zero = model.layout.vector()
-    assert np.allclose(outputs.field(etype, "B", tuple(model.regions), (u, zero, zero)), [0.0, -2.0, 0.0])
+    zero = model._layout.vector()
+    assert np.allclose(outputs.field(etype, "B", tuple(model._regions), (u, zero, zero)), [0.0, -2.0, 0.0])
     js = model.array("elem", "Js")
     js[:] = np.arange(js.size, dtype=float).reshape(js.shape)
     forms.coefficients.update()
-    jt = outputs.field(etype, "Jt", tuple(model.regions), (u, zero, zero))
+    jt = outputs.field(etype, "Jt", tuple(model._regions), (u, zero, zero))
     q = outputs.quadrature
-    conductor = np.isin(model.attributes[q.element], [r.attribute for r in model.regions
+    conductor = np.isin(model._attributes[q.element], [r.attribute for r in model._regions
                                                      if r.domain == "STRANDED_CONDUCTOR"])
     assert np.allclose(jt[conductor], js[q.element[conductor]]) and np.allclose(jt[~conductor], 0.0)
 
@@ -67,9 +67,9 @@ def test_axisymmetric_flux_density_and_coefficient_terms():
 def test_projection_recovers_its_space(vertices):
     """The element-wise L2 projection of the point values of a field of the projection's space gives back its DOFs:
     affine elements (a cube) and curved ones (distorted vertices: per-element masses)."""
-    from pytec3d.coefficients import Coefficients
-    from pytec3d.outputs import Projection
+    from pytec3d._coefficients import Coefficients
     from pytec3d._mfem import mfem
+    from pytec3d._outputs import Projection
     model = cartesian_model(3, 6, order=2, domains=("NON_CONDUCTING",) * 2,
                             data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}, vertices=vertices)
     coefficients = Coefficients(model)

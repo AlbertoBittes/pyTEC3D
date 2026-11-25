@@ -6,7 +6,8 @@ import pytest
 
 pv = pytest.importorskip("pyvista")
 pytest.importorskip("mfem.par")
-from pytec3d import convert, storage  # noqa: E402
+from pytec3d import convert  # noqa: E402
+from pytec3d._storage import ModelFiles  # noqa: E402
 
 
 def _box():
@@ -22,8 +23,8 @@ def _box():
 def test_vtu_to_mfem(tmp_path):
     grid = _box()
     grid.save(str(tmp_path / "box.vtu"), binary=True, compression=None)
-    root = convert.to_mfem(tmp_path / "box.vtu")
-    stored = storage.read(root)
+    root = convert.MeshConverter.to_mfem(tmp_path / "box.vtu")
+    stored = ModelFiles.read(root)
     attributes = np.asarray(stored.mesh.GetAttributeArray()).reshape(-1)
     assert np.array_equal(attributes, grid.cell_data["material"])             # attribute = material
     coil = np.asarray(stored.arrays[("elem", "COIL")].GetDataArray())
@@ -40,6 +41,6 @@ def test_linear_corner_grid():
     conn = [np.r_[c, len(pts) + 12 * i + np.arange(12)] for i, c in enumerate(cells)]
     hex20 = pv.UnstructuredGrid(np.concatenate([[20, *c] for c in conn]), np.full(len(cells), 25, np.uint8),
                                 np.vstack([pts, mids]))
-    out, used = convert.linear_grid(hex20)
+    out, used = convert.MeshConverter.linear_grid(hex20)
     assert out.celltypes.tolist() == [12] * len(cells) and out.n_points == len(pts)
     assert np.allclose(out.points, pts) and np.array_equal(used, np.arange(len(pts)))

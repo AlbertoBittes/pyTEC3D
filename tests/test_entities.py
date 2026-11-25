@@ -1,12 +1,12 @@
-"""Mesh entities, tables and DOF layouts (pytec3d.entities), on small Cartesian meshes (serial and parallel)."""
+"""Mesh entities, tables and DOF layouts (pytec3d._entities), on small Cartesian meshes (serial and parallel)."""
 
 import numpy as np
 import pytest
 
 pytest.importorskip("mfem.par")
-from pytec3d import entities  # noqa: E402
+from pytec3d import _entities  # noqa: E402
+from pytec3d._entities import CSR, Topology  # noqa: E402
 from pytec3d._mfem import MPI, mfem  # noqa: E402
-from pytec3d.entities import CSR, Topology  # noqa: E402
 
 
 def _quads(parallel=False):
@@ -16,21 +16,20 @@ def _quads(parallel=False):
 
 def test_csr_and_ranges():
     t = CSR.of_pairs(np.array([1, 0, 1, 2]), np.array([5, 3, 4, 6]), 3)
-    assert t.I.tolist() == [0, 1, 3, 4] and t.J.tolist() == [3, 5, 4, 6]
+    assert t.indptr.tolist() == [0, 1, 3, 4] and t.indices.tolist() == [3, 5, 4, 6]
     assert t.entries(np.array([False, True, False])).tolist() == [5, 4]
     mask = np.zeros(7, bool)
     mask[[3, 5]] = True
     assert t.count(mask).tolist() == [1, 1, 0]
     assert t.all(mask).tolist() == [True, False, False] and t.any(mask).tolist() == [True, True, False]
-    assert entities._ranges(np.array([2, 10]), np.array([3, 1])).tolist() == [2, 3, 4, 10]
-    assert entities._decode(np.array([4, -1, -6])).tolist() == [4, 0, 5]
+    assert _entities.CSR.ranges(np.array([2, 10]), np.array([3, 1])).tolist() == [2, 3, 4, 10]
 
 
 def test_serial_topology_tables_and_layouts():
     topo = Topology(_quads())
     assert topo.n == {"vertex": 9, "edge": 12, "face": 0, "elem": 4} and topo.kinds() == ("vertex", "edge", "elem")
     assert (topo.sub("vertex", "elem").sizes == 4).all() and (topo.sub("vertex", "edge").sizes == 2).all()
-    assert (topo._geometries("elem") == mfem.Geometry.SQUARE).all()
+    assert (topo.geometries("elem") == mfem.Geometry.SQUARE).all()
     h2 = topo.space("h1", 2)
     lay = topo.layout(h2)
     assert [int(lay[k][-1] - lay[k][0]) for k in ("vertex", "edge", "elem")] == [9, 12, 4]
@@ -49,9 +48,9 @@ def test_closure_and_filled_masks():
     topo = Topology(_quads())
     elem = np.zeros(4, bool)
     elem[0] = True
-    closed = entities.closure(topo, {"elem": elem})
+    closed = topo.closure({"elem": elem})
     assert closed["vertex"].sum() == 4 and closed["edge"].sum() == 4
-    filled = entities.filled(topo, "vertex", closed["vertex"])
+    filled = topo.filled("vertex", closed["vertex"])
     assert filled["elem"].tolist() == elem.tolist() and filled["edge"].sum() == 4
 
 

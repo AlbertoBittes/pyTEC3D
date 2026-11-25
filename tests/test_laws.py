@@ -1,14 +1,14 @@
-"""Nonlinear laws (pytec3d.laws): selection from the model data, secant and tangent values, Newton solves."""
+"""Nonlinear laws (pytec3d._laws): selection from the model data, secant and tangent values, Newton solves."""
 
 import numpy as np
 import pytest
 from fem_models import cartesian_model, project
 
+from pytec3d._coefficients import Coefficients
+from pytec3d._laws import Laws, LawSelection
 from pytec3d._mfem import MPI
-from pytec3d.coefficients import Coefficients
-from pytec3d.laws import Laws, selections
-from pytec3d.model import ModelError
-from pytec3d.system import NonlinearSystem
+from pytec3d._system import NonlinearSystem
+from pytec3d.errors import ModelError
 
 pytest.importorskip("numba")
 
@@ -27,11 +27,11 @@ def _model(law=None, **kw):
 
 def test_selections():
     model = _model()
-    (sel,) = selections(model)
+    (sel,) = LawSelection.of_model(model)
     assert sel.name == "bh_curve" and sel.coefficients == {"nu": True}   # Elem0 has no nu_gauge
     assert [r.material for r in sel.regions] == [2] and sel.inputs == ["B"]
     with pytest.raises(ModelError, match="unknown law"):
-        selections(_model({"type": "no_such_law"}))
+        LawSelection.of_model(_model({"type": "no_such_law"}))
     with pytest.raises(ModelError, match="the curve 'H' is missing"):
         Laws(*_laws_setup({"type": "bh_curve", "B": [0.0, 1.0]}))
     with pytest.raises(ModelError, match="needs its derivative"):
@@ -45,13 +45,13 @@ def _laws_setup(law):
 
 def _evaluate(model, coefficients, laws, b):
     """The law arrays at A_z = b x (B = (0, -b, 0)) and the points of the soft material."""
-    from pytec3d.forms import Forms
+    from pytec3d._forms import Forms
     forms = Forms(model, coefficients)
     a = project(forms, {"A": lambda p: np.array([0.0, 0.0, b * p[0]])})
-    zero = model.layout.vector()
+    zero = model._layout.vector()
     laws.update((a, zero, zero))
     q = coefficients.quadrature
-    return np.isin(model.attributes[q.element], [r.attribute for r in laws.selections[0].regions])
+    return np.isin(model._attributes[q.element], [r.attribute for r in laws.selections[0].regions])
 
 
 def test_analytic_curve():
@@ -72,8 +72,8 @@ def test_analytic_curve():
 def test_table_curve_with_an_argument():
     """power_law_jb on the planar T-PHI type: E(J, Bt) = J (1 + Bt) on a table (bilinear: exact), rho = E / J = 1 +
     mu0 |H| at every point of the conductor (T with curl 1: J = 1; H = T, PHI = 0)."""
-    from pytec3d.forms import Forms
-    from pytec3d.outputs import Outputs
+    from pytec3d._forms import Forms
+    from pytec3d._outputs import Outputs
     J, Bt = [0.0, 0.5, 2.0], [0.0, 1e-6, 1.0]
     E = [[j * (1 + bt) for bt in Bt] for j in J]
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}},
@@ -83,11 +83,11 @@ def test_table_curve_with_an_argument():
     laws = Laws(model, coefficients)
     forms = Forms(model, coefficients)
     x = project(forms, {"T": lambda p: np.array([-p[1], p[0], 0.0]) / 2})
-    zero = model.layout.vector()
+    zero = model._layout.vector()
     laws.update((x, zero, zero))
     q = coefficients.quadrature
-    conductor = np.isin(model.attributes[q.element], [r.attribute for r in laws.selections[0].regions])
-    h = Outputs(model.layout, coefficients).field(model.element_type, "H", tuple(model.regions), (x, zero, zero))
+    conductor = np.isin(model._attributes[q.element], [r.attribute for r in laws.selections[0].regions])
+    h = Outputs(model._layout, coefficients).field(model.element_type, "H", tuple(model._regions), (x, zero, zero))
     expected = 1 + MU0 * np.linalg.norm(h[conductor], axis=1)
     assert np.allclose(laws.arrays["rho"][conductor], expected[:, None, None] * np.eye(3))
     assert np.allclose(laws.arrays["rho_t"][conductor], expected[:, None, None] * np.eye(3))   # E linear in J
@@ -98,14 +98,14 @@ def test_secant_and_tangent_values():
     model = _model()
     coefficients = Coefficients(model)
     laws = Laws(model, coefficients)
-    from pytec3d.forms import Forms
+    from pytec3d._forms import Forms
     forms = Forms(model, coefficients)
     b = 1.234
     a = project(forms, {"A": lambda p: np.array([0.0, 0.0, b * p[0]])})
-    zero = model.layout.vector()
+    zero = model._layout.vector()
     laws.update((a, zero, zero))
     q = coefficients.quadrature
-    soft = np.isin(model.attributes[q.element], [r.attribute for r in laws.selections[0].regions])
+    soft = np.isin(model._attributes[q.element], [r.attribute for r in laws.selections[0].regions])
     h = np.interp(b, B_TABLE, H_TABLE)
     i = np.searchsorted(B_TABLE, b) - 1
     slope = (H_TABLE[i + 1] - H_TABLE[i]) / (B_TABLE[i + 1] - B_TABLE[i])
@@ -116,7 +116,7 @@ def test_secant_and_tangent_values():
     assert np.allclose(laws.arrays["nu"][~soft], 0.0)   # not overridden there: the expression's values are used
     # the coefficients follow: nu is the law's in the soft material, the expression's in the air
     forms.update()
-    nu = coefficients.value(model.element_type, "nu", tuple(model.regions))
+    nu = coefficients.value(model.element_type, "nu", tuple(model._regions))
     assert nu.level == "point" and np.allclose(nu.points[soft], nu_s * np.eye(3))
     assert np.allclose(nu.points[~soft], NU0 * np.eye(3))
 
@@ -125,7 +125,7 @@ def test_newton_on_two_materials_in_series():
     """A_z = 0 at x = 0, 1 at x = 1, free elsewhere: slopes b1 (law, x < 0.5), b2 (air) with b1 + b2 = 2 and
     H(b1) = nu0 b2; the FE solution is piecewise linear, exact (the curve interpolated as the law does)."""
     model = _model(n=4)
-    con = model.constraint("A_z")
+    con = model._constraint("A_z")
     con.fix_boundary([4], 0.0)
     con.fix_boundary([2], 1.0)
     system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
@@ -168,11 +168,11 @@ def test_rate_of_the_law_output():
     model = _tphi_slab(h, b)
     system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
     assert system.output_rates == ("C",)
-    model.constraint("PHI").fix_boundary([1, 2, 3, 4], 0.0)
+    model._constraint("PHI").fix_boundary([1, 2, 3, 4], 0.0)
     dt, iterations = 0.01, []
     for step in range(1, 4):
         value = 2e4 * step
-        model.constraint("T").fix_boundary([1, 2, 3, 4], lambda p, v=value: np.array([0.0, v, 0.0]))
+        model._constraint("T").fix_boundary([1, 2, 3, 4], lambda p, v=value: np.array([0.0, v, 0.0]))
         states = [system.layout.vector() for _ in range(3)]
         for w, s in zip(states, (system.x, system.v, system.a)):
             w.GetDataArray()[:] = s.GetDataArray()
@@ -208,16 +208,18 @@ def test_no_output_rate_without_a_law_in_c():
     assert NonlinearSystem.of(_model()).output_rates == ()
 
 
-def test_magnet_law_input_is_shifted_by_m():
-    """MAPDL's permanent magnet: the curve's argument is H + M (M the coercive force) in HARD_MAGNETIC, H elsewhere;
-    the A formulations' source is M itself (H = H(B) - M, the law on B)."""
-    from pytec3d import library
-    for name, operand in (("Elem12", "T - grad(PHI)"), ("Elem13", "Hs - grad(PHI)")):
-        t = library.element_type(name)
-        magnet = t.law_input("H").terms["HARD_MAGNETIC"]
-        assert [x.coeff for x in magnet if x.operand is None] == ["M"]
-        assert t.law_input("H").terms["SOFT_MAGNETIC"] == t.output_fields["H"].terms["SOFT_MAGNETIC"]
-        assert t.output_fields["H"].terms["HARD_MAGNETIC"] != magnet      # the output H is the field itself
-        assert t.expressions["b_m"].text == "mu @ M"
-    for name in ("Elem0", "Elem6", "Elem8"):
-        assert library.element_type(name).expressions["nu_br"].text == "M"
+def test_magnet_law_input_is_the_reversible_flux_density():
+    """Permanent magnets: B = B_rev(H) + mu0 M (M the remanent magnetization). The scalar potentials: the law on H,
+    the constant source mu0 M; the A formulations: H = nu(B - mu0 M) (B - mu0 M), the law's input B - mu0 M where
+    the magnetization exists (the output B stays curl A)."""
+    from pytec3d import _library
+    for name in ("Elem12", "Elem4", "Elem13"):
+        t = _library.Library.element_type(name)
+        assert not t.law_inputs and t.expressions["b_m"].text == "mu0 * M"
+    for name in ("Elem0", "Elem1", "Elem6", "Elem8"):
+        t = _library.Library.element_type(name)
+        assert t.expressions["b_r"].text == "mu0 * M" and t.expressions["nu_br"].text == "nu @ b_r"
+        magnet = t.law_input("B").terms["HARD_MAGNETIC"]
+        assert [(x.sign, x.coeff) for x in magnet if x.operand is None] == [(-1.0, "b_r")]
+        assert t.law_input("B").terms["SOFT_MAGNETIC"] == t.output_fields["B"].terms["SOFT_MAGNETIC"]
+        assert t.output_fields["B"].terms["HARD_MAGNETIC"] != magnet

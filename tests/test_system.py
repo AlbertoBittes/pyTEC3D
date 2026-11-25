@@ -1,4 +1,4 @@
-"""The systems of a model (pytec3d.system): essential DOFs, their elimination, linear solves with hypre
+"""The systems of a model (pytec3d._system): essential DOFs, their elimination, linear solves with hypre
 preconditioners and Newton's method, on manufactured solutions the spaces contain (the discrete solution is the exact
 one), periodic meshes included."""
 
@@ -9,7 +9,7 @@ from fem_models import cartesian_model, form_value, project
 from pytec3d import periodic
 from pytec3d import selection as sel
 from pytec3d._mfem import MPI
-from pytec3d.system import LinearSystem, NonlinearSystem, System
+from pytec3d._system import LinearSystem, NonlinearSystem, System
 
 pytest.importorskip("numba")
 
@@ -42,15 +42,15 @@ def _fix(model, blocks, exact, attributes):
     for name in blocks:
         comp = name.partition("_")[2]
         k = "xyz".index(comp) if comp else None
-        model.constraint(name).fix_boundary(attributes, lambda p, k=k: exact(p) if k is None else exact(p)[k])
+        model._constraint(name).fix_boundary(attributes, lambda p, k=k: exact(p) if k is None else exact(p)[k])
 
 
 def _test_type(monkeypatch, definition):
     """Registers a test-only element type as Elem99 (the library's types patched for the test)."""
-    from pytec3d import library
-    types = dict(library.element_types())
-    types["Elem99"] = library.parse({"Elem99": definition})["Elem99"]
-    monkeypatch.setattr(library, "element_types", lambda: types)
+    from pytec3d import _library
+    types = dict(_library.Library.element_types())
+    types["Elem99"] = _library.Library.parse({"Elem99": definition})["Elem99"]
+    monkeypatch.setattr(_library.Library, "element_types", staticmethod(lambda: types))
 
 
 def _max(a):
@@ -94,7 +94,7 @@ def test_periodic_planar_potential():
     _fix(model, ["A_z"], _parabola, [2, 4])
     _check(LinearSystem.of(model), {"A": _parabola})
     # 7 x 7 H1_2 nodes, the top row identified with the bottom one
-    assert MPI.COMM_WORLD.allreduce(model.layout.block("A_z").size) == 7 * 6
+    assert MPI.COMM_WORLD.allreduce(model._layout.block("A_z").size) == 7 * 6
 
 
 def test_h1_vector_potential():
@@ -109,11 +109,11 @@ def test_edge_vector_potential():
     """Edge A (ND, no gauge: singular curl-curl, AMS): A = (0, 0, x (1 - x)), curl nu curl A = (0, 0, 2 nu_yy). The
     discrete A is defined up to a gradient: its curl is checked (energy of the error)."""
     model = _model(3, 8, [0.0, 0.0, 2 * NU[1]], order=2, n=2)
-    model.constraint("A").fix_boundary([1, 2, 3, 4, 5, 6], _parabola)
+    model._constraint("A").fix_boundary([1, 2, 3, 4, 5, 6], _parabola)
     system = LinearSystem.of(model)
     x = system.solve()
     xe = project(system.forms, {"A": _parabola})
-    e = model.layout.vector()
+    e = model._layout.vector()
     e.GetDataArray()[:] = x.GetDataArray() - xe.GetDataArray()
     K = system.forms.matrix("K")
     assert form_value(K, e, e) <= 1e-16 * form_value(K, xe, xe)
@@ -132,7 +132,7 @@ def test_essential_dofs_and_unsupported_systems():
     model = cartesian_model(3, 6, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}})
     system = LinearSystem.of(model)
     ess, values = system.essential()
-    v = model.layout.block("V")
+    v = model._layout.block("V")
     assert np.array_equal(ess, v.offset + v.inactive_tdofs) and not values.any()
     assert system.mixed()
     with pytest.raises(NotImplementedError):
@@ -160,7 +160,7 @@ def test_first_order_transient(cls, theta):
     system.x.GetDataArray()[:] = project(system.forms, {"A": exact(0.0)}).GetDataArray()
     system.v.GetDataArray()[:] = rate     # the initial rate (theta < 1 uses it)
     for _ in range(3):
-        model.constraint("A_z").fix_boundary([1, 2, 3, 4], exact_z(system.t + dt))
+        model._constraint("A_z").fix_boundary([1, 2, 3, 4], exact_z(system.t + dt))
         system.solve(dt)
     assert np.isclose(system.t, 3 * dt)
     xe = project(system.forms, {"A": exact(system.t)})
@@ -190,7 +190,7 @@ def test_second_order_transient(monkeypatch):
     system.x.GetDataArray()[:] = project(system.forms, {"PHI": exact(0.0)}).GetDataArray()
     system.a.GetDataArray()[:] = acc
     for _ in range(3):
-        model.constraint("PHI").fix_boundary([1, 2, 3, 4], exact(system.t + dt))
+        model._constraint("PHI").fix_boundary([1, 2, 3, 4], exact(system.t + dt))
         system.solve(dt)
     xe = project(system.forms, {"PHI": exact(system.t)})
     assert _max(system.x.GetDataArray() - xe.GetDataArray()) <= 1e-8 * _max(xe.GetDataArray())
@@ -209,7 +209,7 @@ def test_raviart_thomas_div_div(monkeypatch, dim):
                               {"trial": "B", "coeff": "beta", "test": "B"}],
                         "F": [{"coeff": "beta * np.array([x, y, z])", "test": "B"}]}})
     model = cartesian_model(dim, 99, n=2)
-    model.constraint("B").fix_boundary(list(range(1, 2 * dim + 1)), lambda p: p)
+    model._constraint("B").fix_boundary(list(range(1, 2 * dim + 1)), lambda p: p)
     _check(LinearSystem.of(model), {"B": lambda p: np.array([p[0], p[1], p[2] if dim == 3 else 0.0])})
 
 
@@ -227,7 +227,7 @@ def test_discontinuous_field(monkeypatch):
 def test_static_steps_do_not_assemble_the_transient_forms():
     data = {"materials": {"1": {"mur": 1.0, "rho": 1e-7}, "2": {"mur": 1.0, "rho": 1e-7}}}
     model = cartesian_model(2, 0, domains=("SOLID_CONDUCTOR",) * 2, data=data)
-    model.constraint("A_z").fix_boundary([1, 2, 3, 4], lambda p: p[0])
+    model._constraint("A_z").fix_boundary([1, 2, 3, 4], lambda p: p[0])
     system = LinearSystem.of(model)
     system.solve()
     assert system.forms.has("C") and "C" not in system.forms._assembled
@@ -254,7 +254,7 @@ def test_cyclic_sector():
     model = _model(3, 7, [0.0, 0.0, 0.0], order=2, n=3, mur=np.eye(3), vertices=sector, periodic=make)
     for name, value in (("A_r", 0.0), ("A_z", 0.0), ("A_phi", lambda p: np.hypot(p[0], p[1]) / 3
                                                        + 2 / (3 * np.hypot(p[0], p[1])))):
-        model.constraint(name).fix_boundary([3, 5], value)
+        model._constraint(name).fix_boundary([3, 5], value)
     system = LinearSystem.of(model)
     x = system.solve()
     xe = project(system.forms, {"A": exact})
@@ -278,7 +278,7 @@ def test_step_matrix_reuse():
         for dt, sides in steps:
             if reset_every_step:
                 system._step_cache = None
-            bc = model.constraint("A_z")
+            bc = model._constraint("A_z")
             bc.free(np.arange(bc.values.size))
             bc.fix_boundary(sides, exact_z(system.t + dt))
             system.solve(dt)
@@ -297,34 +297,41 @@ def test_solves_start_from_the_previous_solution():
     model = cartesian_model(2, 0, order=2, domains=("NON_CONDUCTING",) * 2, data={"materials": {
         "1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}, n=3)
     system = LinearSystem.of(model)
-    model.constraint("A_z").fix_boundary([1, 2, 3, 4], lambda p: p[0] ** 2)
+    model._constraint("A_z").fix_boundary([1, 2, 3, 4], lambda p: p[0] ** 2)
     system.solve()
     first = system.info.iterations
     system.solve()
     assert first > 0 and system.info.iterations == 0 and system.setups == 1
 
 
-def test_inconsistent_source_is_cleaned():
+@pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
+def test_inconsistent_source_is_cleaned(cls):
     """Edge A magnetostatics (singular curl-curl, no gauge) with a cell-wise source that is not discretely
-    solenoidal, Js = (x, 0, 0) at the element centres: the right-hand side is made orthogonal to the kernel gradients
-    (GradientKernel: CG converges, else it diverges)."""
+    solenoidal, Js = (x, 0, 0) at the element centres: the right-hand side (Newton's: the residual) is made orthogonal
+    to the kernel gradients (GradientKernel: CG converges, else it diverges); the kernel is made once for the fixed
+    DOFs and the forms of the step, shared by the steps (and the Newton iterations)."""
     from fem_models import element_centres
 
     from pytec3d._mfem import mfem
     model = _model(3, 8, [0.0, 0.0, 0.0], order=1, n=4)
-    model.constraint("A").fix_boundary([1, 2, 3, 4, 5, 6], 0.0)
-    system = LinearSystem.of(model)
+    model._constraint("A").fix_boundary([1, 2, 3, 4, 5, 6], 0.0)
+    system = cls.of(model)
     model.array("elem", "Js")[:, 0] = element_centres(model.mesh)[:, 0]
-    system.solve()
-    assert system.info.converged
-    A, b = system.last_system
-    kernel = system._step_cache.kernel(system)
+    for scale in (1.0, 2.0):
+        model.array("elem", "Js")[:, 0] *= scale
+        system.solve()
+        info = system.info if cls is LinearSystem else system.newton_info
+        assert info.converged
+    assert len(system._kernels) == 1
+    (kernel,) = system._kernels.values()
     assert kernel.parts
-    for GkT, _, _, _ in kernel.parts:
-        v = mfem.Vector(GkT.Height())
-        GkT.Mult(b, v)
-        assert np.sqrt(MPI.COMM_WORLD.allreduce(float(np.dot(v.GetDataArray(), v.GetDataArray())))) <= \
-            1e-10 * system.norm(b)
+    if cls is LinearSystem:
+        A, b = system.last_system
+        for GkT, _, _, _ in kernel.parts:
+            v = mfem.Vector(GkT.Height())
+            GkT.Mult(b, v)
+            assert np.sqrt(MPI.COMM_WORLD.allreduce(float(np.dot(v.GetDataArray(), v.GetDataArray())))) <= \
+                1e-10 * system.norm(b)
 
 
 @pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
@@ -347,7 +354,7 @@ def test_extrapolated_initial_guess(cls):
             [0.0, 0.0, exact_z(0.0)(p)])}).GetDataArray()
         system.v.GetDataArray()[:] = 2 * NU[1] * k / sigma
         for _ in range(3):
-            model.constraint("A_z").fix_boundary([1, 2, 3, 4], exact_z(system.t + dt))
+            model._constraint("A_z").fix_boundary([1, 2, 3, 4], exact_z(system.t + dt))
             system.solve(dt)
         info = system.info if cls is LinearSystem else system.newton_info
         counts[extrapolate] = info.iterations

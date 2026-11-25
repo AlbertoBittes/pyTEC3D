@@ -1,4 +1,4 @@
-"""The model files (pytec3d.storage): one MFEM VisIt data collection, the model data in its root file."""
+"""The model files (pytec3d._storage): one MFEM VisIt data collection, the model data in its root file."""
 
 import json
 
@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 
 pytest.importorskip("mfem.par")
-from pytec3d import storage  # noqa: E402
 from pytec3d._mfem import mfem  # noqa: E402
+from pytec3d._storage import ModelFiles  # noqa: E402
 
 
 def _mesh():
@@ -21,11 +21,11 @@ def test_round_trip(tmp_path):
     gf = mfem.GridFunction(fes)
     gf.GetDataArray()[:] = np.arange(12) / 7.0                 # 17 digits: exact
     data = {"materials": {"1": {"mur": 2.0, "domain": "NON_CONDUCTING"}}}
-    root = storage.write(tmp_path / "m", mesh, data, {("elem", "Js"): gf})
-    assert root == storage.root_path(tmp_path / "m") and root.name == "m_000000.mfem_root"
+    root = ModelFiles.write(tmp_path / "m", mesh, data, {("elem", "Js"): gf})
+    assert root == ModelFiles.root_path(tmp_path / "m") and root.name == "m_000000.mfem_root"
     content = json.loads(root.read_text())
-    assert "dsets" in content and content[storage.KEY] == {"data": data, "fields": {"Js": {"array": "elem"}}}
-    stored = storage.read(root)                                 # the stem or the root file
+    assert "dsets" in content and content[ModelFiles.KEY] == {"data": data, "fields": {"Js": {"array": "elem"}}}
+    stored = ModelFiles.read(root)                                 # the stem or the root file
     assert stored.data == data and stored.mesh.GetNE() == 4
     (key, read), = stored.arrays.items()
     assert key == ("elem", "Js") and read.FESpace().GetVDim() == 3
@@ -34,10 +34,10 @@ def test_round_trip(tmp_path):
 
 def test_errors(tmp_path):
     with pytest.raises(FileNotFoundError):
-        storage.read(tmp_path / "none")
+        ModelFiles.read(tmp_path / "none")
     mesh = _mesh()
     fec = mfem.L2_FECollection(0, 2)
     fes = mfem.FiniteElementSpace(mesh, fec)   # (kept alive: PyMFEM does not keep a grid function's space)
     gf = mfem.GridFunction(fes)
     with pytest.raises(ValueError, match="two arrays"):
-        storage.write(tmp_path / "m", mesh, {}, {("elem", "a"): gf, ("node", "a"): gf})
+        ModelFiles.write(tmp_path / "m", mesh, {}, {("elem", "a"): gf, ("node", "a"): gf})

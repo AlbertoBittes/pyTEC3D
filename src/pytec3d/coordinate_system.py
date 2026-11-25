@@ -11,8 +11,8 @@ The orientation is given by one of:
 * the rotation matrix ``local_to_global_cart``;
 * nothing: the global axes, rotated as the type does by default.
 
-The model data stores a coordinate system as ``{"type", "origin", "matrix"}`` (:func:`coordinate_system_to_dict`);
-:func:`coordinate_system_from_dict` reads it back, and also accepts ``angles`` or ``points``.
+The model data stores a coordinate system as ``{"type", "origin", "matrix"}`` (``CoordinateSystem.to_dict``);
+``CoordinateSystem.from_dict`` reads it back, and also accepts ``angles`` or ``points``.
 """
 
 from __future__ import annotations
@@ -22,96 +22,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar, Self
 
 import numpy as np
-
-#: Orientation angles (thxy, thyz, thzx) of the cylindrical systems whose axis is the global x, y or z axis.
-X_AXIS_CYLINDRICAL_ANGLES = (0.0, 0.0, 90.0)
-Y_AXIS_CYLINDRICAL_ANGLES = (0.0, -90.0, 0.0)
-Z_AXIS_CYLINDRICAL_ANGLES = (0.0, 0.0, 0.0)
-
-#: Trigonometric values closer than this to 0 or +-1 are snapped, so that right angles give exact matrices.
-_SNAP_TOLERANCE = 1e-12
-
-
-def _vector3(values: Any, name: str) -> np.ndarray:
-    array = np.asarray(values, dtype=float)
-    if array.shape != (3,):
-        raise ValueError(f"{name} must have 3 components, got shape {array.shape}.")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must be finite.")
-    return array
-
-
-def _points3(values: Any, name: str) -> np.ndarray:
-    """Points or vectors as a finite (N, 3) array; a single (3,) input becomes (1, 3)."""
-    array = np.asarray(values, dtype=float)
-    if array.ndim == 1 and array.shape[0] == 3:
-        array = array.reshape(1, 3)
-    if array.ndim != 2 or array.shape[1] != 3:
-        raise ValueError(f"{name} must have shape (N, 3) or (3,), got {array.shape}.")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must be finite.")
-    return array
-
-
-def _rotation_matrix(values: Any, name: str) -> np.ndarray:
-    array = np.asarray(values, dtype=float)
-    if array.shape != (3, 3):
-        raise ValueError(f"{name} must have shape (3, 3), got {array.shape}.")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must be finite.")
-    if not np.allclose(array.T @ array, np.eye(3), atol=1e-8):
-        raise ValueError(f"{name} must be orthonormal (R^T R = I).")
-    return array
-
-
-def _unit(vector: np.ndarray, message: str) -> np.ndarray:
-    norm = np.linalg.norm(vector)
-    if norm <= 0.0:
-        raise ValueError(message)
-    return vector / norm
-
-
-def rotation_coefficients_from_angles(angles_deg: Any) -> np.ndarray:
-    """Local-to-global rotation matrices of angle triplets, flattened row by row.
-
-    Args:
-        angles_deg: Shape (N, 3): ``thxy, thyz, thzx`` in degrees (APDL ``LOCAL`` convention).
-
-    Returns:
-        Shape (N, 9): ``R[0, 0], R[0, 1], ..., R[2, 2]`` for each triplet.
-
-    Raises:
-        ValueError: If the shape is not (N, 3) or a value is not finite.
-    """
-    angles = np.asarray(angles_deg, dtype=float)
-    if angles.ndim != 2 or angles.shape[1] != 3:
-        raise ValueError(f"angles_deg must have shape (N, 3), got {angles.shape}.")
-    if not np.all(np.isfinite(angles)):
-        raise ValueError("angles_deg must be finite.")
-
-    def snapped(values: np.ndarray) -> np.ndarray:
-        out = values.copy()
-        out[np.abs(out) < _SNAP_TOLERANCE] = 0.0
-        out[np.abs(out - 1.0) < _SNAP_TOLERANCE] = 1.0
-        out[np.abs(out + 1.0) < _SNAP_TOLERANCE] = -1.0
-        return out
-
-    radians = np.deg2rad(angles)
-    c1, s1 = snapped(np.cos(radians[:, 0])), snapped(np.sin(radians[:, 0]))
-    c2, s2 = snapped(np.cos(radians[:, 1])), snapped(np.sin(radians[:, 1]))
-    c3, s3 = snapped(np.cos(radians[:, 2])), snapped(np.sin(radians[:, 2]))
-
-    coefficients = np.empty((angles.shape[0], 9), dtype=float)
-    coefficients[:, 0] = c1 * c3 - s1 * s2 * s3
-    coefficients[:, 1] = -s1 * c2
-    coefficients[:, 2] = c1 * s3 + s1 * s2 * c3
-    coefficients[:, 3] = s1 * c3 + c1 * s2 * s3
-    coefficients[:, 4] = c1 * c2
-    coefficients[:, 5] = s1 * s3 - c1 * s2 * c3
-    coefficients[:, 6] = -c2 * s3
-    coefficients[:, 7] = s2
-    coefficients[:, 8] = c2 * c3
-    return coefficients
 
 
 class CoordinateSystem(ABC):
@@ -125,6 +35,8 @@ class CoordinateSystem(ABC):
     TYPE: ClassVar[str]
     #: Point of the local xy plane used when no orientation is given (with ``nxax = (1, 0, 0)``).
     DEFAULT_NXYPL: ClassVar[tuple[float, float, float]] = (0.0, 0.0, -1.0)
+    #: Trigonometric values closer than this to 0 or +-1 are snapped, so that right angles give exact matrices.
+    _SNAP_TOLERANCE: ClassVar[float] = 1e-12
 
     def __init__(
         self,
@@ -151,7 +63,7 @@ class CoordinateSystem(ABC):
             ValueError: If the orientation is given more than one way, only some of the angles are given, or the
                 values are invalid (not finite, collinear points, non-orthonormal matrix).
         """
-        self._origin = _vector3(origin, "origin")
+        self._origin = self._vector3(origin, "origin")
         self._rotation = self._resolve_rotation(nxax, nxypl, (thxy_deg, thyz_deg, thzx_deg), local_to_global_cart)
 
     def _resolve_rotation(
@@ -167,17 +79,18 @@ class CoordinateSystem(ABC):
         if matrix is not None:
             if nxax is not None or nxypl is not None or any(given_angles):
                 raise ValueError("local_to_global_cart cannot be combined with nxax / nxypl or angles.")
-            return _rotation_matrix(matrix, "local_to_global_cart")
+            return self._rotation_matrix(matrix, "local_to_global_cart")
         if all(given_angles):
             if nxax is not None or nxypl is not None:
                 raise ValueError("The angles cannot be combined with nxax / nxypl.")
             return CoordinateSystem.build_local_to_global_matrix(*angles)  # type: ignore[arg-type]
         x_point = np.asarray((1.0, 0.0, 0.0) if nxax is None else nxax, dtype=float)
         plane_point = np.asarray(self.DEFAULT_NXYPL if nxypl is None else nxypl, dtype=float)
-        x_axis = _unit(x_point - self._origin, "The local x axis is degenerate (nxax at the origin).")
-        plane = _unit(plane_point - self._origin, "The local xy plane is degenerate (nxypl at the origin).")
-        z_axis = _unit(np.cross(x_axis, plane), "nxax and nxypl are collinear with the origin.")
-        y_axis = _unit(np.cross(z_axis, x_axis), "The local y axis is degenerate.")
+        x_axis = self._unit(x_point - self._origin, "The local x axis is degenerate (nxax at the origin).")
+        plane = self._unit(plane_point - self._origin,
+                           "The local xy plane is degenerate (nxypl at the origin).")
+        z_axis = self._unit(np.cross(x_axis, plane), "nxax and nxypl are collinear with the origin.")
+        y_axis = self._unit(np.cross(z_axis, x_axis), "The local y axis is degenerate.")
         return np.column_stack((x_axis, y_axis, z_axis))
 
     # ------------------------------------------------------------------------------------------- constructors
@@ -198,7 +111,8 @@ class CoordinateSystem(ABC):
     @staticmethod
     def build_local_to_global_matrix(angle_xy_deg: float, angle_yz_deg: float, angle_xz_deg: float) -> np.ndarray:
         """The local-to-global rotation matrix of three angles in degrees."""
-        return rotation_coefficients_from_angles([[angle_xy_deg, angle_yz_deg, angle_xz_deg]])[0].reshape(3, 3)
+        angles = [[angle_xy_deg, angle_yz_deg, angle_xz_deg]]
+        return CoordinateSystem.rotation_coefficients_from_angles(angles)[0].reshape(3, 3)
 
     @staticmethod
     def build_global_to_local_matrix(angle_xy_deg: float, angle_yz_deg: float, angle_xz_deg: float) -> np.ndarray:
@@ -209,10 +123,10 @@ class CoordinateSystem(ABC):
     def build_local_to_global_coefficients(angles_deg: Any) -> np.ndarray:
         """Flattened local-to-global matrices of an (N, 3) array of angles in degrees.
 
-        See :func:`rotation_coefficients_from_angles`; the frames of the ``node_angles`` point array
+        See :meth:`rotation_coefficients_from_angles`; the frames of the ``node_angles`` point array
         (:func:`pytec3d.solver_input.node_rotations`).
         """
-        return rotation_coefficients_from_angles(angles_deg)
+        return CoordinateSystem.rotation_coefficients_from_angles(angles_deg)
 
     # ------------------------------------------------------------------------------------------- attributes
 
@@ -241,7 +155,7 @@ class CoordinateSystem(ABC):
     # ------------------------------------------------------------------------------------------- points
 
     def _local_cartesian(self, global_points: Any) -> np.ndarray:
-        return (_points3(global_points, "global_points") - self._origin) @ self._rotation
+        return (self._points3(global_points, "global_points") - self._origin) @ self._rotation
 
     def to_local(self, global_points: Any) -> np.ndarray:
         """Coordinates of the type (x y z, r theta z, or r theta phi; angles in degrees) of global points.
@@ -263,7 +177,8 @@ class CoordinateSystem(ABC):
         Returns:
             Shape (N, 3).
         """
-        return self._origin + self._to_cartesian(_points3(local_points, "local_points")) @ self._rotation.T
+        local = self._points3(local_points, "local_points")
+        return self._origin + self._to_cartesian(local) @ self._rotation.T
 
     # ------------------------------------------------------------------------------------------- vectors
 
@@ -312,7 +227,7 @@ class CoordinateSystem(ABC):
         Returns:
             Shape (N, 3, 3).
         """
-        positions = _points3(global_positions, "global_positions")
+        positions = self._points3(global_positions, "global_positions")
         matrices = np.zeros((positions.shape[0], 3, 3), dtype=float)
         for axis in range(3):
             unit = np.zeros_like(positions)
@@ -334,7 +249,7 @@ class CoordinateSystem(ABC):
         Returns:
             Shape (3, 3) for a single tensor input, (N, 3, 3) otherwise.
         """
-        positions = _points3(global_positions, "global_positions")
+        positions = self._points3(global_positions, "global_positions")
         matrices = self.local_to_global_matrices(positions)
         tensors = np.asarray(local_tensors, dtype=float)
         single = tensors.shape == (3, 3)
@@ -351,8 +266,8 @@ class CoordinateSystem(ABC):
 
     @staticmethod
     def _check_pairs(vectors: Any, positions: Any, name: str) -> tuple[np.ndarray, np.ndarray]:
-        vectors_array = _points3(vectors, name)
-        positions_array = _points3(positions, "global_positions")
+        vectors_array = CoordinateSystem._points3(vectors, name)
+        positions_array = CoordinateSystem._points3(positions, "global_positions")
         if vectors_array.shape[0] != positions_array.shape[0]:
             raise ValueError(f"{name} and global_positions must have the same number of rows.")
         return vectors_array, positions_array
@@ -374,6 +289,160 @@ class CoordinateSystem(ABC):
     @abstractmethod
     def _components_to_cartesian(self, components: np.ndarray, local: np.ndarray) -> np.ndarray:
         """Local Cartesian vectors of components in the basis of the type, at points ``local``."""
+
+    # ---- model data -----------------------------------------------------------------------------------------------
+
+    @classmethod
+    def types(cls) -> dict[str, type[CoordinateSystem]]:
+        """The ``type`` names of the model data and their classes."""
+        return {"cartesian": CartesianCoordinateSystem, "cylindrical": CylindricalCoordinateSystem,
+                "x_axis_cylindrical": XAxisCylindricalCoordinateSystem,
+                "y_axis_cylindrical": YAxisCylindricalCoordinateSystem,
+                "z_axis_cylindrical": ZAxisCylindricalCoordinateSystem, "spherical": SphericalCoordinateSystem}
+
+    @classmethod
+    def from_dict(cls, spec: Mapping[str, Any]) -> CoordinateSystem:
+        """Build a coordinate system from its attributes in the model data.
+
+        Attributes of ``spec``:
+
+        * ``type``: a type name (:meth:`types`; required);
+        * ``origin``: default (0, 0, 0);
+        * at most one of ``matrix`` (3x3 local-to-global rotation), ``angles`` (``[thxy, thyz, thzx]`` in degrees) and
+          ``points`` (``{"nxax": [...], "nxypl": [...]}``); none gives the default orientation of the type. The x / y /
+          z axis cylindrical types only accept ``matrix``.
+
+        Args:
+            spec: The attributes.
+
+        Returns:
+            The coordinate system, of the class of its type.
+
+        Raises:
+            ValueError: On an unknown type or attribute, or an invalid combination or value.
+        """
+        if not isinstance(spec, Mapping):
+            raise ValueError(f"A coordinate system must be an object, got {type(spec).__name__}.")
+        unknown = set(spec) - {"type", "origin", "matrix", "angles", "points"}
+        if unknown:
+            raise ValueError(f"Unknown coordinate system attributes: {sorted(unknown)}.")
+
+        type_name = spec.get("type")
+        types = cls.types()
+        kind = types.get(type_name) if isinstance(type_name, str) else None
+        if kind is None:
+            raise ValueError(f"type must be one of {sorted(types)}, got {type_name!r}.")
+
+        orientations = [key for key in ("matrix", "angles", "points") if spec.get(key) is not None]
+        if len(orientations) > 1:
+            raise ValueError(f"Give one of matrix, angles or points, not {orientations}.")
+        if issubclass(kind, _AxisCylindricalCoordinateSystem) and orientations not in ([], ["matrix"]):
+            raise ValueError(f"The type {type_name!r} has a fixed orientation: only 'matrix' is accepted.")
+
+        kwargs: dict[str, Any] = {}
+        if "origin" in spec:
+            kwargs["origin"] = spec["origin"]
+        if orientations == ["matrix"]:
+            kwargs["local_to_global_cart"] = np.asarray(spec["matrix"], dtype=float)
+        elif orientations == ["angles"]:
+            angles = spec["angles"]
+            if len(angles) != 3:
+                raise ValueError("angles must be [thxy, thyz, thzx] in degrees.")
+            kwargs.update(thxy_deg=angles[0], thyz_deg=angles[1], thzx_deg=angles[2])
+        elif orientations == ["points"]:
+            points = spec["points"]
+            if not isinstance(points, Mapping) or set(points) != {"nxax", "nxypl"}:
+                raise ValueError("points must be an object with 'nxax' and 'nxypl'.")
+            kwargs.update(nxax=points["nxax"], nxypl=points["nxypl"])
+        return kind(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        """The model data attributes of the coordinate system: ``{"type", "origin", "matrix"}``."""
+        return {"type": self.type, "origin": self.origin.tolist(), "matrix": self.local_to_global_cart.tolist()}
+
+    # ---- helpers ------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _vector3(values: Any, name: str) -> np.ndarray:
+        array = np.asarray(values, dtype=float)
+        if array.shape != (3,):
+            raise ValueError(f"{name} must have 3 components, got shape {array.shape}.")
+        if not np.all(np.isfinite(array)):
+            raise ValueError(f"{name} must be finite.")
+        return array
+
+    @staticmethod
+    def _points3(values: Any, name: str) -> np.ndarray:
+        """Points or vectors as a finite (N, 3) array; a single (3,) input becomes (1, 3)."""
+        array = np.asarray(values, dtype=float)
+        if array.ndim == 1 and array.shape[0] == 3:
+            array = array.reshape(1, 3)
+        if array.ndim != 2 or array.shape[1] != 3:
+            raise ValueError(f"{name} must have shape (N, 3) or (3,), got {array.shape}.")
+        if not np.all(np.isfinite(array)):
+            raise ValueError(f"{name} must be finite.")
+        return array
+
+    @staticmethod
+    def _rotation_matrix(values: Any, name: str) -> np.ndarray:
+        array = np.asarray(values, dtype=float)
+        if array.shape != (3, 3):
+            raise ValueError(f"{name} must have shape (3, 3), got {array.shape}.")
+        if not np.all(np.isfinite(array)):
+            raise ValueError(f"{name} must be finite.")
+        if not np.allclose(array.T @ array, np.eye(3), atol=1e-8):
+            raise ValueError(f"{name} must be orthonormal (R^T R = I).")
+        return array
+
+    @staticmethod
+    def _unit(vector: np.ndarray, message: str) -> np.ndarray:
+        norm = np.linalg.norm(vector)
+        if norm <= 0.0:
+            raise ValueError(message)
+        return vector / norm
+
+    @staticmethod
+    def rotation_coefficients_from_angles(angles_deg: Any) -> np.ndarray:
+        """Local-to-global rotation matrices of angle triplets, flattened row by row.
+
+        Args:
+            angles_deg: Shape (N, 3): ``thxy, thyz, thzx`` in degrees (APDL ``LOCAL`` convention).
+
+        Returns:
+            Shape (N, 9): ``R[0, 0], R[0, 1], ..., R[2, 2]`` for each triplet.
+
+        Raises:
+            ValueError: If the shape is not (N, 3) or a value is not finite.
+        """
+        angles = np.asarray(angles_deg, dtype=float)
+        if angles.ndim != 2 or angles.shape[1] != 3:
+            raise ValueError(f"angles_deg must have shape (N, 3), got {angles.shape}.")
+        if not np.all(np.isfinite(angles)):
+            raise ValueError("angles_deg must be finite.")
+
+        def snapped(values: np.ndarray) -> np.ndarray:
+            out = values.copy()
+            out[np.abs(out) < CoordinateSystem._SNAP_TOLERANCE] = 0.0
+            out[np.abs(out - 1.0) < CoordinateSystem._SNAP_TOLERANCE] = 1.0
+            out[np.abs(out + 1.0) < CoordinateSystem._SNAP_TOLERANCE] = -1.0
+            return out
+
+        radians = np.deg2rad(angles)
+        c1, s1 = snapped(np.cos(radians[:, 0])), snapped(np.sin(radians[:, 0]))
+        c2, s2 = snapped(np.cos(radians[:, 1])), snapped(np.sin(radians[:, 1]))
+        c3, s3 = snapped(np.cos(radians[:, 2])), snapped(np.sin(radians[:, 2]))
+
+        coefficients = np.empty((angles.shape[0], 9), dtype=float)
+        coefficients[:, 0] = c1 * c3 - s1 * s2 * s3
+        coefficients[:, 1] = -s1 * c2
+        coefficients[:, 2] = c1 * s3 + s1 * s2 * c3
+        coefficients[:, 3] = s1 * c3 + c1 * s2 * s3
+        coefficients[:, 4] = c1 * c2
+        coefficients[:, 5] = s1 * s3 - c1 * s2 * c3
+        coefficients[:, 6] = -c2 * s3
+        coefficients[:, 7] = s2
+        coefficients[:, 8] = c2 * c3
+        return coefficients
 
 
 class CartesianCoordinateSystem(CoordinateSystem):
@@ -544,85 +613,19 @@ class _AxisCylindricalCoordinateSystem(CylindricalCoordinateSystem):
 class XAxisCylindricalCoordinateSystem(_AxisCylindricalCoordinateSystem):
     """Cylindrical coordinates around the global x axis."""
 
-    ANGLES = X_AXIS_CYLINDRICAL_ANGLES
+    #: The orientation angles (thxy, thyz, thzx): the local z axis along the global x axis.
+    ANGLES = (0.0, 0.0, 90.0)
 
 
 class YAxisCylindricalCoordinateSystem(_AxisCylindricalCoordinateSystem):
     """Cylindrical coordinates around the global y axis (the axis of a 2D axisymmetric model)."""
 
-    ANGLES = Y_AXIS_CYLINDRICAL_ANGLES
+    #: The orientation angles (thxy, thyz, thzx): the local z axis along the global y axis.
+    ANGLES = (0.0, -90.0, 0.0)
 
 
 class ZAxisCylindricalCoordinateSystem(_AxisCylindricalCoordinateSystem):
     """Cylindrical coordinates around the global z axis."""
 
-    ANGLES = Z_AXIS_CYLINDRICAL_ANGLES
-
-
-#: The ``type`` names of the model data and their classes.
-COORDINATE_SYSTEM_TYPES: dict[str, type[CoordinateSystem]] = {
-    "cartesian": CartesianCoordinateSystem,
-    "cylindrical": CylindricalCoordinateSystem,
-    "x_axis_cylindrical": XAxisCylindricalCoordinateSystem,
-    "y_axis_cylindrical": YAxisCylindricalCoordinateSystem,
-    "z_axis_cylindrical": ZAxisCylindricalCoordinateSystem,
-    "spherical": SphericalCoordinateSystem,
-}
-
-
-def coordinate_system_from_dict(spec: Mapping[str, Any]) -> CoordinateSystem:
-    """Build a coordinate system from its attributes in the model data.
-
-    Attributes of ``spec``:
-
-    * ``type``: a key of :data:`COORDINATE_SYSTEM_TYPES` (required);
-    * ``origin``: default (0, 0, 0);
-    * at most one of ``matrix`` (3x3 local-to-global rotation), ``angles`` (``[thxy, thyz, thzx]`` in degrees) and
-      ``points`` (``{"nxax": [...], "nxypl": [...]}``); none gives the default orientation of the type. The x / y /
-      z axis cylindrical types only accept ``matrix``.
-
-    Raises:
-        ValueError: On an unknown type or attribute, or an invalid combination or value.
-    """
-    if not isinstance(spec, Mapping):
-        raise ValueError(f"A coordinate system must be an object, got {type(spec).__name__}.")
-    unknown = set(spec) - {"type", "origin", "matrix", "angles", "points"}
-    if unknown:
-        raise ValueError(f"Unknown coordinate system attributes: {sorted(unknown)}.")
-
-    type_name = spec.get("type")
-    cls = COORDINATE_SYSTEM_TYPES.get(type_name) if isinstance(type_name, str) else None
-    if cls is None:
-        raise ValueError(f"type must be one of {sorted(COORDINATE_SYSTEM_TYPES)}, got {type_name!r}.")
-
-    orientations = [key for key in ("matrix", "angles", "points") if spec.get(key) is not None]
-    if len(orientations) > 1:
-        raise ValueError(f"Give one of matrix, angles or points, not {orientations}.")
-    if issubclass(cls, _AxisCylindricalCoordinateSystem) and orientations not in ([], ["matrix"]):
-        raise ValueError(f"The type {type_name!r} has a fixed orientation: only 'matrix' is accepted.")
-
-    kwargs: dict[str, Any] = {}
-    if "origin" in spec:
-        kwargs["origin"] = spec["origin"]
-    if orientations == ["matrix"]:
-        kwargs["local_to_global_cart"] = np.asarray(spec["matrix"], dtype=float)
-    elif orientations == ["angles"]:
-        angles = spec["angles"]
-        if len(angles) != 3:
-            raise ValueError("angles must be [thxy, thyz, thzx] in degrees.")
-        kwargs.update(thxy_deg=angles[0], thyz_deg=angles[1], thzx_deg=angles[2])
-    elif orientations == ["points"]:
-        points = spec["points"]
-        if not isinstance(points, Mapping) or set(points) != {"nxax", "nxypl"}:
-            raise ValueError("points must be an object with 'nxax' and 'nxypl'.")
-        kwargs.update(nxax=points["nxax"], nxypl=points["nxypl"])
-    return cls(**kwargs)
-
-
-def coordinate_system_to_dict(coordinate_system: CoordinateSystem) -> dict[str, Any]:
-    """The model data attributes of a coordinate system: ``{"type", "origin", "matrix"}``."""
-    return {
-        "type": coordinate_system.type,
-        "origin": coordinate_system.origin.tolist(),
-        "matrix": coordinate_system.local_to_global_cart.tolist(),
-    }
+    #: The orientation angles (thxy, thyz, thzx): the local z axis along the global z axis.
+    ANGLES = (0.0, 0.0, 0.0)

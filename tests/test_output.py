@@ -1,4 +1,4 @@
-"""Results written by pytec3d.output: DOF fields in their spaces, output fields L2-projected, data collections."""
+"""Results written by pytec3d._output: DOF fields in their spaces, output fields L2-projected, data collections."""
 
 from pathlib import Path
 
@@ -7,8 +7,8 @@ import pytest
 from fem_models import cartesian_model, project
 
 from pytec3d._mfem import MPI
-from pytec3d.output import Writer
-from pytec3d.system import LinearSystem
+from pytec3d._output import Writer
+from pytec3d._system import LinearSystem
 
 pytest.importorskip("numba")
 

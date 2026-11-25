@@ -25,10 +25,6 @@
             "mur": 1000.0
         }
     },
-    "dof_couplings": {
-        "1": ["A", "VOLT"],
-        "2": ["A"]
-    },
     "nonlinear_laws": {
         "25": {
             "type": "bh_curve",

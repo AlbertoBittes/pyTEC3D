@@ -5,7 +5,7 @@ import pytest
 from fem_models import cartesian_model
 
 from pytec3d import selection as sel
-from pytec3d.model import ModelError
+from pytec3d.errors import ModelError
 from pytec3d.solver import Solver
 
 pytest.importorskip("numba")
@@ -15,12 +15,9 @@ MU0 = 4e-7 * np.pi
 
 
 def _potential(solver):
-    """A_z = 0 at x = 0, 1 at x = 1 on the loaded model: A_z = x, B = (0, -1, 0)."""
-    model = solver.model
-    sel.select_pos(model, 0, (-1e-9, 1e-9))
-    sel.set_boundary_condition(model, "A_z", 0.0)
-    sel.select_pos(model, 0, (1 - 1e-9, 1 + 1e-9))
-    sel.set_boundary_condition(model, "A_z", 1.0)
+    """A_z = 0 at x = 0, 1 at x = 1 on the loaded model (boundary attributes 4 and 2): A_z = x, B = (0, -1, 0)."""
+    sel.set_boundary_condition(solver, "A_z", 0.0, boundary=4)
+    sel.set_boundary_condition(solver, "A_z", 1.0, boundary=2)
 
 
 def _solved(lz=1.0, order=2):
@@ -71,8 +68,12 @@ def test_probes_on_a_mixed_mesh():
     for tri in ([1, 2, 5], [1, 5, 4], [4, 5, 8], [4, 8, 7]):
         mesh.AddTriangle(tri, 1)
     mesh.FinalizeMesh()
+    model = Model(mesh, AIR)
+    for x, attribute in ((0.0, 4), (1.0, 2)):   # (MFEM's generated boundary: attribute 1) the sides x = 0, x = 1
+        sel.select_position(model, 0, (x - 1e-9, x + 1e-9), location="boundary")
+        sel.set_attribute(model, attribute, location="boundary")
     solver = Solver("Elem0", order=2)
-    solver.load_model(Model(mesh, AIR))
+    solver.load_model(model)
     _potential(solver)
     solver.time_step["transient_effects"] = False
     solver.solve()
@@ -130,7 +131,8 @@ def test_probes_of_cylindrical_components():
     """An H1 field of a 3D axisymmetric type (cylindrical components about z) probed in Cartesian components: the
     field A = e_phi = (-y, x, 0) / r (A_phi = 1: in the space) at points off the axis."""
     from fem_models import project
-    from pytec3d.system import LinearSystem
+
+    from pytec3d._system import LinearSystem
     model = cartesian_model(3, 7, domains=("NON_CONDUCTING",) * 2, data=AIR, vertices=lambda x: x + [1.0, 0.5, 0.0])
     system = LinearSystem.of(model)
     e_phi = lambda p: np.array([-p[1], p[0], 0.0]) / np.hypot(p[0], p[1])   # noqa: E731

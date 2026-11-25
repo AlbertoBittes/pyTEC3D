@@ -22,31 +22,61 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class TimeScheme:
+    """The coefficients of one step: v and a as linear functions of u and of the state at the start of the step.
+
+    All coefficients are 0 for a static step. Build it with :meth:`make`.
+    """
+
+    #: Coefficient of u in v: the weight of C in the step's matrix.
     c_v: float = 0.0
+    #: Coefficient of u_n in v.
     hu_v: float = 0.0
+    #: Coefficient of v_n in v.
     hv_v: float = 0.0
+    #: Coefficient of a_n in v.
     ha_v: float = 0.0
+    #: Coefficient of u in a: the weight of M in the step's matrix.
     c_a: float = 0.0
+    #: Coefficient of u_n in a.
     hu_a: float = 0.0
+    #: Coefficient of v_n in a.
     hv_a: float = 0.0
+    #: Coefficient of a_n in a.
     ha_a: float = 0.0
 
     @property
     def static(self) -> bool:
+        """Whether the step is static: v = a = 0, the step's matrix is K alone."""
         return self.c_v == 0.0 and self.c_a == 0.0
 
-    @staticmethod
-    def make(dt: float, time_order: int, transient_effects: bool, theta: float = 1.0, beta: float = 0.25,
+    @classmethod
+    def make(cls, dt: float, time_order: int, transient_effects: bool, theta: float = 1.0, beta: float = 0.25,
              gamma: float = 0.5) -> TimeScheme:
+        """Create the time scheme of a step.
+
+        Args:
+            dt: Time step; ignored by a static step.
+            time_order: Time order of the system: 0 (static), 1 (theta method) or 2 (Newmark).
+            transient_effects: False for a static step, whatever the time order.
+            theta: Theta of the first order scheme, in (0, 1]: 1 backward Euler, 0.5 Crank-Nicolson.
+            beta: Newmark beta of the second order scheme (0.25: average acceleration).
+            gamma: Newmark gamma of the second order scheme (0.5: no numerical damping).
+
+        Returns:
+            The scheme: all coefficients 0 for a static step.
+
+        Raises:
+            ValueError: If a transient step has a time step not positive, or a first order step a theta out of (0, 1].
+        """
         if not transient_effects or time_order == 0:
-            return TimeScheme()
+            return cls()
         if dt <= 0.0:
             raise ValueError(f"a transient step needs a positive time step, got dt = {dt}")
         if time_order == 1:
             if not 0.0 < theta <= 1.0:
                 raise ValueError(f"theta must be in (0, 1], got {theta}")
-            return TimeScheme(c_v=1.0 / (theta * dt), hu_v=-1.0 / (theta * dt), hv_v=-(1.0 - theta) / theta)
-        return TimeScheme(
+            return cls(c_v=1.0 / (theta * dt), hu_v=-1.0 / (theta * dt), hv_v=-(1.0 - theta) / theta)
+        return cls(
             c_a=1.0 / (beta * dt * dt), hu_a=-1.0 / (beta * dt * dt), hv_a=-1.0 / (beta * dt),
             ha_a=-(1.0 / (2.0 * beta) - 1.0),
             c_v=gamma / (beta * dt), hu_v=-gamma / (beta * dt), hv_v=1.0 - gamma / beta,

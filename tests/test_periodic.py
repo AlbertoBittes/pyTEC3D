@@ -7,13 +7,13 @@ from fem_models import cartesian_model
 
 pytest.importorskip("mfem.par")
 from pytec3d import selection as sel  # noqa: E402
-from pytec3d.model import ModelError  # noqa: E402
+from pytec3d.errors import ModelError
 from pytec3d.periodic import PeriodicBoundary  # noqa: E402
 
 
 def _dofs(model, order):
     """The H1 DOFs of the serial model (every rank holds all of it: no sum over the ranks)."""
-    return model.topology.space("h1", order).GetNDofs()
+    return model._topology.space("h1", order).GetNDofs()
 
 
 def _select_y(model, y):
@@ -23,14 +23,14 @@ def _select_y(model, y):
 def test_translation_carries_the_arrays():
     model = cartesian_model(2, n=3)              # at least three elements across the period
     model.add_array("elem", "w", np.arange(model.mesh.GetNE(), dtype=float))
-    x = model.topology.centres("node")
+    x = model._topology.centres("node")
     model.add_array("node", "f", np.where(np.isclose(x[:, 0], 0.0), 1.0, -1.0))
     _select_y(model, 0.0)
     boundary = PeriodicBoundary(model, dy=1.0)   # y = 0 (masters) -> y = 1
     assert boundary.pairs == 4
     assert _dofs(model, 2) == 7 * 6              # the H1_2 nodes: the top row identified with the bottom one
     assert np.array_equal(model.array("elem", "w"), np.arange(model.mesh.GetNE()))   # carried, element by element
-    f, x = model.array("node", "f"), model.topology.centres("node")
+    f, x = model.array("node", "f"), model._topology.centres("node")
     assert np.allclose(f, np.where(np.isclose(x[:, 0], 0.0), 1.0, -1.0))
     assert not sel.selected_ids(model, "node").size                                    # the selection cleared
 

@@ -1,8 +1,9 @@
-"""The element library parser of the MFEM solver (pytec3d.library)."""
+"""The element library parser of the MFEM solver (pytec3d._library)."""
 
 import pytest
 
-from pytec3d import library as L
+from pytec3d import _library as L
+from pytec3d.errors import LibraryError
 
 
 def _type(**sections):
@@ -11,12 +12,12 @@ def _type(**sections):
          "dof_fields": {"A": {"fec": "H1"}},
          "dof_kernels": {"K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"}]}}
     d.update(sections)
-    return L.parse({"Elem0": d})["Elem0"]
+    return L.Library.parse({"Elem0": d})["Elem0"]
 
 
 def test_shipped_library():
-    types = L.element_types()
-    assert L.element_type(0) is types["Elem0"]
+    types = L.Library.element_types()
+    assert L.Library.element_type(0) is types["Elem0"]
     a2d = types["Elem0"].dof_fields["A"]
     assert (a2d.fec, a2d.components) == ("H1", ("z",))
     assert types["Elem0"].dof_fields["V"].fec == "global"
@@ -31,18 +32,18 @@ def test_shipped_library():
 
 def test_components(monkeypatch):
     assert _type().dof_fields["A"].components == ("x", "y", "z")
-    monkeypatch.setattr(L, "field_ranks", lambda: {"A": 1, "S": 2})
+    monkeypatch.setattr(L.Library, "field_ranks", staticmethod(lambda: {"A": 1, "S": 2}))
     s = _type(geometry="planar", dof_fields={"A": {"fec": "H1", "components": ["z"]}, "S": {"fec": "L2"}})
     assert s.dof_fields["S"].components == ("xx", "xy", "yx", "yy")
-    with pytest.raises(L.LibraryError, match="components"):
+    with pytest.raises(LibraryError, match="components"):
         _type(dof_fields={"A": {"fec": "H1", "components": ["xy"]}})
     assert _type(axisymmetric=True, dof_fields={"A": {"fec": "H1", "components": ["phi"]}}).dof_fields["A"] \
         .components == ("phi",)
-    with pytest.raises(L.LibraryError, match="cylindrical"):
+    with pytest.raises(LibraryError, match="cylindrical"):
         _type(axisymmetric=True, dof_fields={"A": {"fec": "H1", "components": ["x"]}})
-    with pytest.raises(L.LibraryError, match="old library format"):
+    with pytest.raises(LibraryError, match="old library format"):
         _type(geometry="cyclic")
-    with pytest.raises(L.LibraryError, match="components are for H1"):
+    with pytest.raises(LibraryError, match="components are for H1"):
         _type(dof_fields={"A": {"fec": "ND", "components": ["z"]}})
 
 
@@ -62,14 +63,14 @@ def test_kernel_validation(fields, kernel, message):
     if message is None:
         assert _type(**sections).kernels[0].coeff_rank == 0
         return
-    with pytest.raises(L.LibraryError, match=message):
+    with pytest.raises(LibraryError, match=message):
         _type(**sections)
 
 
 def test_coefficient_domains():
     expressions = {"nu[][]": "np.linalg.inv(mu0 * mur)", "sigma[][]": {"value": "nu", "domain": ["SOLID_CONDUCTOR"]}}
     kernel = {"trial": "A", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR", "NON_CONDUCTING"]}
-    with pytest.raises(L.LibraryError, match=r"'sigma' is not defined in \['NON_CONDUCTING'\]"):
+    with pytest.raises(LibraryError, match=r"'sigma' is not defined in \['NON_CONDUCTING'\]"):
         _type(expressions=expressions, dof_kernels={"K": [kernel]})
     # a field absent from a domain restricts its kernels to the domains where it exists
     t = _type(expressions=expressions, dof_fields={"A": {"fec": "H1", "domain": ["SOLID_CONDUCTOR"]}},
@@ -82,14 +83,14 @@ def test_output_terms_of_absent_fields_vanish():
               output_fields={"E": {"value": "-dt(A) - grad(V)"}})
     assert [x.operand.field for x in t.output_fields["E"].terms["SOLID_CONDUCTOR"]] == ["A", "V"]
     assert [x.operand.field for x in t.output_fields["E"].terms["NON_CONDUCTING"]] == ["A"]
-    with pytest.raises(L.LibraryError, match="rank"):
+    with pytest.raises(LibraryError, match="rank"):
         _type(output_fields={"E": {"value": "nu * A"}})
 
 
 def test_axisymmetric_expansion():
     """The axisymmetric types are their planar / 3D parents with the flag: the same kernels, expanded on the
     cylindrical frame (the A_z / r, A_r / r terms of the frame's derivatives)."""
-    types = L.element_types()
+    types = L.Library.element_types()
     planar, axisym = types["Elem0"], types["Elem1"]
     assert [k.coeff for k in planar.kernels] == [k.coeff for k in axisym.kernels]
     assert "dl" in axisym.expressions and axisym.expressions["dl"].text == "lz * 2 * pi * r"

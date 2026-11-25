@@ -1,13 +1,13 @@
-"""The kernels lowered to MFEM forms (pytec3d.forms): assembled energies and couplings of fields the spaces
+"""The kernels lowered to MFEM forms (pytec3d._forms): assembled energies and couplings of fields the spaces
 represent exactly, against their integrals by hand (unit cube / square; the conductor: x < 0.5)."""
 
 import numpy as np
 import pytest
 from fem_models import cartesian_model, form_value, project, true_dot
 
+from pytec3d._forms import Forms
 from pytec3d._mfem import MPI, mfem
-from pytec3d.forms import Forms
-from pytec3d.outputs import Outputs
+from pytec3d._outputs import Outputs
 
 pytest.importorskip("numba")
 
@@ -37,8 +37,8 @@ def test_3d_magnetodynamics(element_type):
     assert np.isclose(form_value(C, xa, xv), -SIGMA / 8, rtol=1e-10)
     # int_conductor sigma |A|^2 = sigma (1/24 + 1/6) / 4
     assert np.isclose(form_value(C, xa, xa), SIGMA * (1 / 24 + 1 / 6) / 4, rtol=1e-10)
-    # F: int_conductor nu b_r . curl A = M_z / 2 (nu b_r = M)
-    assert np.isclose(true_dot(forms.vector("F"), xa), M_Z / 2, rtol=1e-10)
+    # F: int_conductor nu b_r . curl A = M_z / (2 mur_zz) (b_r = mu0 M: nu b_r = M / mur)
+    assert np.isclose(true_dot(forms.vector("F"), xa), M_Z / (2 * MUR[2, 2]), rtol=1e-10)
     # the operator of the blocks and the merged matrix agree
     op = forms.operator("K")
     y = mfem.Vector(op.Height())
@@ -60,7 +60,7 @@ def test_2d_planar_out_of_plane_potential():
     xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})   # curl(A_z e_z) = (0, -1, 0)
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), lz / (MU0 * MUR[1, 1]), rtol=1e-10)
     assert np.isclose(form_value(forms.matrix("C"), xa, xa), lz * SIGMA / 24, rtol=1e-10)
-    assert np.isclose(true_dot(forms.vector("F"), xa), -lz * M_Z / 2, rtol=1e-10)
+    assert np.isclose(true_dot(forms.vector("F"), xa), -lz * M_Z / (2 * MUR[1, 1]), rtol=1e-10)
 
 
 def test_2d_planar_t_phi():
@@ -81,15 +81,15 @@ def test_2d_planar_t_phi():
 def test_element_coordinate_systems_reach_the_integrators(element_type):
     """mur in a cylindrical frame about the x axis (through y = z = -1): one rotation per element, at its centre;
     curl A = e_z: the K energy is the sum over the elements of their volume times the rotated nu_zz."""
-    from pytec3d.coordinate_system import coordinate_system_from_dict
+    from pytec3d.coordinate_system import CoordinateSystem
     frame = {"type": "x_axis_cylindrical", "origin": [0.0, -1.0, -1.0]}
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": (np.eye(3) / SIGMA).tolist()}}}
     model = cartesian_model(3, element_type, data=data, frame=frame)
     forms = Forms(model)
-    assert forms.coefficients.value(model.element_type, "nu", model.regions).level == "point"
+    assert forms.coefficients.value(model.element_type, "nu", model._regions).level == "point"
     xa = project(forms, {"A": _rotation_field})
     centres = np.array([[x, y, z] for x in (0.25, 0.75) for y in (0.25, 0.75) for z in (0.25, 0.75)])
-    R = coordinate_system_from_dict(frame).local_to_global_matrices(centres)
+    R = CoordinateSystem.from_dict(frame).local_to_global_matrices(centres)
     nu = 1.0 / (MU0 * np.diag(MUR))
     expected = float(np.sum(np.einsum("ek,k,ek->e", R[:, 2, :], nu, R[:, 2, :]))) / 8   # 8 cells of volume 1/8
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), expected, rtol=1e-10)
@@ -107,8 +107,8 @@ def test_2d_axisymmetric_potential(lz):
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), lz * 4 * np.pi / (MU0 * MUR[1, 1]), rtol=1e-10)
     # int_conductor sigma A_z^2 dV = 2 pi sigma int_0^0.5 r^3 dr = pi sigma / 32
     assert np.isclose(form_value(forms.matrix("C"), xa, xa), lz * np.pi * SIGMA / 32, rtol=1e-10)
-    # int_conductor nu b_r . B dV = M_y (-2) 2 pi int_0^0.5 r dr = -pi M_y / 2
-    assert np.isclose(true_dot(forms.vector("F"), xa), -lz * np.pi * M_Z / 2, rtol=1e-10)
+    # int_conductor nu b_r . B dV = M_y / mur_yy (-2) 2 pi int_0^0.5 r dr = -pi M_y / (2 mur_yy)
+    assert np.isclose(true_dot(forms.vector("F"), xa), -lz * np.pi * M_Z / (2 * MUR[1, 1]), rtol=1e-10)
 
 
 def test_2d_axisymmetric_t_phi():
@@ -143,7 +143,7 @@ def test_tangent_aliases_and_targeted_updates(monkeypatch):
     """Elem0 defines K_t but no C_t: C_t is C (same forms, same matrices). Updating F re-evaluates only the dynamic
     values of F (element loads, laws): the point values of the materials (here mur, rho, M in a cylindrical frame,
     rotated per element) are evaluated once, when they are built."""
-    from pytec3d import coefficients
+    from pytec3d import _coefficients
 
     data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1e-7}, "2": {"mur": MUR.tolist(), "rho": 1e-7,
                                                                          "M": [1.0, 0.0, 0.0]}}}
@@ -153,13 +153,13 @@ def test_tangent_aliases_and_targeted_updates(monkeypatch):
     assert forms.alias == {"C_t": "C", "M_t": "M"} and not forms.bilinear["C_t"]
     assert forms.matrices("C_t") is forms.matrices("C") and forms.has("C_t")
     updated = []
-    original = coefficients.Value.update
+    original = _coefficients.Value.update
 
     def record(value):
         updated.append(value.text)
         original(value)
 
-    monkeypatch.setattr(coefficients.Value, "update", record)
+    monkeypatch.setattr(_coefficients.Value, "update", record)
     forms.update(("F",))
     point_values = {v.text for v in forms.values["F"] if v.level == "point"}
     assert updated == [] and not any(v.dynamic for v in forms.values["F"])
@@ -199,12 +199,12 @@ def test_3d_cyclic_cylindrical_components():
     energy = nu[1] * gamma ** 2 + nu[2] * beta ** 2 * inv_r2 + nu_gauge * alpha ** 2 * inv_r2
     # MFEM's quadrature of the 1 / r^2 terms: 3e-6 (5e-8 at half the size)
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), energy, rtol=1e-5)
-    # F: int nu b_r . curl A = M_z beta int 1 / r (the linear form of a position-dependent operand)
-    assert np.isclose(true_dot(forms.vector("F"), xa), M_Z * beta * inv_r, rtol=1e-5)
+    # F: int nu b_r . curl A = M_z / mur_zz beta int 1 / r (the linear form of a position-dependent operand)
+    assert np.isclose(true_dot(forms.vector("F"), xa), M_Z / MUR[2, 2] * beta * inv_r, rtol=1e-5)
     # B at the quadrature points, exact
-    outputs = Outputs(model.layout, forms.coefficients)
-    zero = model.layout.vector()
-    B = outputs.field(model.element_type, "B", tuple(model.regions), (xa, zero, zero))
+    outputs = Outputs(model._layout, forms.coefficients)
+    zero = model._layout.vector()
+    B = outputs.field(model.element_type, "B", tuple(model._regions), (xa, zero, zero))
     p = outputs.quadrature.coordinates
     expected = np.stack([0.0 * p[:, 0], -gamma + 0.0 * p[:, 0], beta / np.hypot(p[:, 0], p[:, 1])], axis=1)
     assert np.allclose(B, expected, rtol=1e-10, atol=1e-12)
@@ -229,9 +229,9 @@ def test_3d_axisymmetric_about_another_axis():
     xr = project(reference, {"A": field})
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), form_value(reference.matrix("K"), xr, xr), rtol=1e-10)
     assert np.isclose(true_dot(forms.vector("F"), xa), true_dot(reference.vector("F"), xr), rtol=1e-10)
-    outputs = Outputs(model.layout, forms.coefficients)
-    zero = model.layout.vector()
-    B = outputs.field(model.element_type, "B", tuple(model.regions), (xa, zero, zero))
+    outputs = Outputs(model._layout, forms.coefficients)
+    zero = model._layout.vector()
+    B = outputs.field(model.element_type, "B", tuple(model._regions), (xa, zero, zero))
     p = Q.T @ outputs.quadrature.coordinates.T          # the old coordinates of the points
     expected = Q @ np.stack([0.0 * p[0], -gamma + 0.0 * p[0], beta / np.hypot(p[0], p[1])])
     assert np.allclose(B, expected.T, rtol=1e-10, atol=1e-12)

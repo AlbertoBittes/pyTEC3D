@@ -1,8 +1,8 @@
-"""The time schemes of the DOF system (pytec3d.time_scheme): their coefficients."""
+"""The time schemes of the DOF system (pytec3d._time_scheme): their coefficients."""
 
 import pytest
 
-from pytec3d.time_scheme import TimeScheme
+from pytec3d._time_scheme import TimeScheme
 
 
 def test_static():
