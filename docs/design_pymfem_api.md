@@ -345,7 +345,17 @@ be tested.
   2D axisymmetric T-phi: n x T = 0 only on the conductor's faces on the air, not on the axis (bulk: 0.56 T trapped, as
   main); a CUT_LAYER material must be a cut (coil_core: the hole, T fixed, a SOLID_CONDUCTOR). Open (user: postponed):
   sel.integrate is a volume integral (axisymmetric: 2 pi r) - no area / current helper.
-- **Next:** the user manual pages (model, selections, boundary conditions and loads, circuits, cuts, solver, outputs).
+- **Cuts as library terms (an alternative, tried, not adopted; branch ``cut-terms``, commit ac8ad143):** instead of the
+  carrier (T = T' + P ICUT, P = G zeta: forms P^T A P, readback), ICUT coupled to T and PHI by explicit kernels of
+  Elem12 / Elem4 with the coefficients g (the cut field G zeta on the layer's closure) and curl g - g reaches the
+  conductor's elements on the layer, where it is no gradient, so the curl terms (rho, rho_t: the power law) are needed
+  too, and the mu / mu_t terms in K, K_t, C, C_t (nonlinear regions included); ICUT's instances the CUT_LAYER
+  materials, the conductor's elements mapped to the cut reaching them (_cuts.py, static point overrides of the
+  coefficients); T inactive on the layers; a native integrator int s (c . curl w) (MFEM has none in 3D). Same discrete
+  solution (test_cuts, the T-phi examples, the formulations cut cases ring, ring_transport, two_rings, norris_wire
+  within tolerance). User: more code than the carrier - kept as a possible implementation (the coupling would show in
+  the formulation; cheaper per assembly if the carrier's products ever matter).
+- **Next:** theory pages, and the ITER examples once the plasma algorithm is ported.
 
 ## Materials, formulation and order (2026-11-23)
 
