@@ -20,7 +20,7 @@ def test_shipped_library():
     assert L.Library.element_type(0) is types["Elem0"]
     a2d = types["Elem0"].dof_fields["A"]
     assert (a2d.fec, a2d.components) == ("H1", ("z",))
-    assert types["Elem0"].dof_fields["V"].fec == "global"
+    assert types["Elem0"].dof_fields["V"].scalar and types["Elem0"].dof_fields["V"].fec == "scalar"
     assert types["Elem8"].dof_fields["A"].fec == "ND"
     assert (types["Elem7"].geometry, types["Elem7"].axisymmetric) == ("3D", True)
     assert types["Elem7"].dof_fields["A"].components == ("r", "phi", "z")
@@ -45,6 +45,21 @@ def test_components(monkeypatch):
         _type(geometry="cyclic")
     with pytest.raises(LibraryError, match="components are for H1"):
         _type(dof_fields={"A": {"fec": "ND", "components": ["z"]}})
+
+
+def test_scalar_dofs(monkeypatch):
+    """The flag "scalar": true: one unknown per instance, a scalar field without collection."""
+    monkeypatch.setattr(L.Library, "field_ranks", staticmethod(lambda: {"A": 1, "VOLT": 0, "S": 2}))
+    kernels = {"K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"},
+                     {"trial": "VOLT", "coeff": "1", "test": "VOLT"}]}
+    t = _type(dof_fields={"A": {"fec": "H1"}, "VOLT": {"scalar": True}}, dof_kernels=kernels)
+    assert t.dof_fields["VOLT"].scalar and not t.dof_fields["A"].scalar
+    for spec, message in [({"fec": "global"}, "flag"), ({"scalar": True, "fec": "L2"}, "without fec"),
+                          ({"scalar": 1}, "without fec"), ({"fec": "X"}, "or \"scalar\": true")]:
+        with pytest.raises(LibraryError, match=message):
+            _type(dof_fields={"A": {"fec": "H1"}, "VOLT": spec}, dof_kernels=kernels)
+    with pytest.raises(LibraryError, match="scalar field of fields.json"):
+        _type(dof_fields={"A": {"fec": "H1"}, "S": {"scalar": True}})
 
 
 @pytest.mark.parametrize(("fields", "kernel", "message"), [

@@ -39,9 +39,9 @@
             },
             "dof_fields": {
                 "A": {"fec": "H1", "components": ["z"]},
-                "V": {"fec": "global", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                "VOLT": {"fec": "global", "domain": ["STRANDED_COIL"]},
-                "EMF": {"fec": "global", "domain": ["STRANDED_COIL"]}
+                "V": {"scalar": true, "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                "VOLT": {"scalar": true, "domain": ["STRANDED_COIL"]},
+                "EMF": {"scalar": true, "domain": ["STRANDED_COIL"]}
             },
             "dof_kernels": {
                 "K": [{"trial": "curl(A)", "coeff": "dl * nu", "test": "curl(A)"},
@@ -182,8 +182,8 @@
             "dof_fields": {
                 "A": {"fec": "H1"},
                 "V": {"fec": "H1", "domain": ["SOLID_CONDUCTOR"]},
-                "VOLT": {"fec": "global", "domain": ["STRANDED_COIL"]},
-                "EMF": {"fec": "global", "domain": ["STRANDED_COIL"]}
+                "VOLT": {"scalar": true, "domain": ["STRANDED_COIL"]},
+                "EMF": {"scalar": true, "domain": ["STRANDED_COIL"]}
             },
             "dof_kernels": {
                 "K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"},

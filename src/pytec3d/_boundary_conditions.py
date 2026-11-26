@@ -73,13 +73,14 @@ class BoundaryConditions:
 
         Raises:
             ModelError: If the model is not loaded, the field, component, set or attribute is unknown, or the field
-                is an L2 or global one (no boundary DOFs).
+                is an L2 field or scalar DOFs (no boundary DOFs).
         """
         attributes = self.attributes(boundary)
         for block in self.blocks(field, component):
-            if block.field.fec in ("L2", "global"):
-                raise ModelError(f"{block.name} is an {block.field.fec} field: no boundary DOFs (conditions in regions "
-                                 f"and on global unknowns: pending)")
+            if block.field.fec in ("L2", "scalar"):
+                what = "scalar DOFs" if block.field.scalar else "an L2 field"
+                raise ModelError(f"{block.name} is {what}: no boundary DOFs (conditions in regions and on scalar DOFs: "
+                                 f"pending)")
             kept = []
             for c in self.conditions:   # the attributes freed (or set again) leave the earlier conditions
                 if c.block == block.name:

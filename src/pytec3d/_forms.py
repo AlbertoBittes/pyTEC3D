@@ -228,7 +228,7 @@ class Forms:
         if form not in self._matrices:
             mats = dict(self._static_matrices[form])
             for key, bf in self.dynamic[form].items():
-                D = bf.ParallelAssemble()
+                D = self._reduced(key, bf.ParallelAssemble())
                 mats[key] = D if key not in mats else mfem.ParAdd(mats[key], D)
             self._matrices[form] = mats
         return self._matrices[form]
@@ -303,8 +303,32 @@ class Forms:
         data = b.GetDataArray()
         for i, lf in self.linear.items():
             blk = self.layout.blocks[i]
-            data[blk.offset:blk.offset + blk.size] = lf.ParallelAssemble().GetDataArray()
+            t = lf.ParallelAssemble()
+            if blk.prolongation is not None:   # scalar DOFs: P^T b
+                y = mfem.Vector(blk.size)
+                blk.prolongation.MultTranspose(t, y)
+                t = y
+            data[blk.offset:blk.offset + blk.size] = t.GetDataArray()
         return b
+
+    def _reduced(self, key: tuple[int, int], A: Any) -> Any:
+        """A block matrix on the layout's unknowns: P_t^T A P_u for the scalar DOF blocks (their prolongations),
+        else A. Collective.
+
+        Args:
+            key: (test block, trial block).
+            A: The assembled block (rows: the test space's true DOFs).
+
+        Returns:
+            The HypreParMatrix.
+        """
+        Pt, Pu = (self.layout.blocks[k].prolongation for k in key)
+        if Pt is not None:
+            Ptt = Pt.Transpose()
+            A = mfem.ParMult(Ptt, A, True)
+        if Pu is not None:
+            A = mfem.ParMult(A, Pu, True)
+        return A
 
     # ---- lowering ----------------------------------------------------------------------------------------------
 
@@ -425,7 +449,7 @@ class Forms:
                     lf.Assemble()
             else:
                 if form not in self._static_matrices:
-                    self._static_matrices[form] = {key: self._reassembled(bf).ParallelAssemble()
+                    self._static_matrices[form] = {key: self._reduced(key, self._reassembled(bf).ParallelAssemble())
                                                    for key, bf in self.bilinear[form].items()}
                 for bf in self.dynamic[form].values():
                     self._reassembled(bf)

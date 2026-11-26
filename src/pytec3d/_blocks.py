@@ -10,8 +10,12 @@
 * Domains: a field exists on the regions whose domain (their material's) has it in the formulation. The DOFs of its
   space that no element of these regions touches (on any rank) are inactive: fixed to zero like homogeneous Dirichlet
   DOFs (``Block.inactive_tdofs``).
-* Global fields (scalar unknowns per instance, e.g. coil voltages): an L2 field of order 0 on their regions (the
-  systems refuse them: their circuit equations are pending).
+* Scalar DOFs (the library flag ``"scalar": true``: VOLT, EMF of stranded coils, V of circuit-coupled conductors): one
+  unknown per instance, an instance being a material of the field's domain (each coil its own material). The forms
+  are assembled on the L2 space of order 0 (one value per element) and reduced by the prolongation P
+  (``FieldLayout.prolongation``: element -> its material's unknown, 0 / 1): the block matrices P_t^T A P_u, the
+  right-hand side P^T b, the field x = P y. The unknowns are owned by the first rank, in increasing material order
+  (``FieldLayout.instances``).
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ class FieldLayout:
 
     #: The name of the field (``A``, ``V``, ``T``).
     name: str
-    #: Its collection: "H1", "ND", "RT", "L2" or "global".
+    #: Its collection: "H1", "ND", "RT", "L2" or "scalar" (scalar DOFs).
     fec: str
     #: Its components (H1 / L2 vector or tensor fields: ``("x", "y", "z")``); empty for a scalar, ND or RT field.
     components: tuple[str, ...]
@@ -43,6 +47,16 @@ class FieldLayout:
     active: np.ndarray
     #: The local true DOFs that are not active (int32, increasing): fixed to zero.
     inactive_tdofs: np.ndarray
+    #: Scalar DOFs: the instances (the materials, increasing), one unknown each; empty otherwise.
+    instances: tuple[int, ...] = ()
+    #: Scalar DOFs: the prolongation P (HypreParMatrix: the space's true DOFs x the instances) - the space's
+    #: values of the unknowns; None otherwise.
+    prolongation: Any = None
+
+    @property
+    def scalar(self) -> bool:
+        """Scalar DOFs: one unknown per instance."""
+        return self.fec == "scalar"
 
 
 @dataclass(frozen=True)
@@ -72,14 +86,42 @@ class Block:
         """The inactive local true DOFs of the block, in its own numbering."""
         return self.field.inactive_tdofs
 
+    @property
+    def prolongation(self) -> Any:
+        """The prolongation of a scalar DOF block (its space's true DOFs x its unknowns), else None."""
+        return self.field.prolongation
+
+    def space_true_dofs(self, vector: Any) -> Any:
+        """The true DOFs of the block's space from a block vector (scalar DOFs: P y).
+
+        Args:
+            vector: A block vector of the layout.
+
+        Returns:
+            An mfem.Vector of the space's true size (a copy).
+        """
+        data = np.asarray(vector.GetDataArray())[self.offset:self.offset + self.size]
+        y = mfem.Vector(np.ascontiguousarray(data))
+        if self.prolongation is None:
+            return y
+        x = mfem.Vector(self.fes.GetTrueVSize())
+        self.prolongation.Mult(y, x)
+        return x
+
+    def gridfunction(self, vector: Any) -> Any:
+        """A grid function of the block from a block vector (its local DOFs from the true DOFs; a new one)."""
+        gf = mfem.ParGridFunction(self.fes)
+        gf.SetFromTrueDofs(self.space_true_dofs(vector))
+        return gf
+
 
 class BlockLayout:
     """The fields of a loaded model and their blocks, in the order of the formulation's fields."""
 
     #: The space family of each collection and the shift of its order from the model order (the exact sequence);
-    #: global fields: L2 of order 0 (None), one value per element (circuit equations pending).
+    #: scalar DOFs: L2 of order 0 (None), one value per element, reduced to one unknown per instance.
     SPACES: ClassVar[dict[str, tuple[str, int | None]]] = {"H1": ("h1", 0), "ND": ("nd", 0), "RT": ("rt", -1),
-                                                           "L2": ("l2", -1), "global": ("l2", None)}
+                                                           "L2": ("l2", -1), "scalar": ("l2", None)}
 
     def __init__(self, model: Any) -> None:
         """Lay out the fields of a loaded model. Collective.
@@ -105,7 +147,7 @@ class BlockLayout:
                 continue
             field = self._field(f, attrs)
             self.fields[name] = field
-            size = field.fes.GetTrueVSize()
+            size = field.fes.GetTrueVSize() if field.prolongation is None else field.prolongation.Width()
             for comp in f.components or ("",):
                 block_name = f"{name}_{comp}" if comp else name
                 self.blocks.append(Block(len(self.blocks), block_name, field, comp, offset, size))
@@ -197,6 +239,32 @@ class BlockLayout:
         spaces = self.model._spaces
         fes = spaces.space(family, order)
         active = spaces.element_dofs(fes, np.isin(self.model._attributes, attributes))
+        if f.scalar:   # one unknown per instance (material): no inactive unknown
+            P = self._prolongation(fes, attributes)
+            return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, np.zeros(0, dtype=np.int32),
+                               attributes, P)
         ltdof = spaces.ldof_to_ltdof(fes)
         inactive = np.unique(ltdof[(ltdof >= 0) & ~active]).astype(np.int32)
         return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, inactive)
+
+    def _prolongation(self, fes: Any, instances: tuple[int, ...]) -> Any:
+        """The prolongation of scalar DOFs: each element of an instance (a material) takes its unknown. Collective.
+
+        Args:
+            fes: The L2 space of order 0 (one true DOF per local element, in element order).
+            instances: The materials, increasing: the unknowns, owned by the first rank.
+
+        Returns:
+            P, a HypreParMatrix of the space's true DOFs (rows) x the instances (columns).
+        """
+        model = self.model
+        ne = model.mesh.GetNE()
+        if fes.GetTrueVSize() != ne:
+            raise LayoutError(f"scalar DOF space: {fes.GetTrueVSize()} true DOFs for {ne} elements")
+        column = {m: k for k, m in enumerate(instances)}
+        index = np.array([column.get(int(m), -1) for m in range(model._n_attributes + 1)], dtype=np.int64)
+        cols = index[model._attributes] if ne else np.zeros(0, dtype=np.int64)
+        rows = cols >= 0
+        row_ptr = np.concatenate([[0], np.cumsum(rows)]).astype(np.int32)
+        owned = len(instances) if model.comm.Get_rank() == 0 else 0
+        return MfemHelpers.hypre_csr(model.comm, row_ptr, cols[rows], np.ones(int(rows.sum())), owned)

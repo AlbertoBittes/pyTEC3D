@@ -136,7 +136,7 @@ class FieldSplit(mfem.Solver):
             A dense solve (global), AMS (ND; RT in 2D), ADS (RT in 3D) or BoomerAMG (H1, L2).
         """
         fec = field.fec
-        if fec == "global":
+        if fec == "scalar":
             return _DenseSolve(A, self.comm)
         if fec == "ND":
             return self._ams(field, A, singular, kept)
@@ -190,7 +190,7 @@ class FieldSplit(mfem.Solver):
 
 
 class _DenseSolve(mfem.Solver):
-    """The exact inverse of a small distributed matrix (a global field's block: a few instances), gathered on every
+    """The exact inverse of a small distributed matrix (a scalar DOF block: a few instances), gathered on every
     rank: its columns by products with unit vectors."""
 
     def __init__(self, A: Any, comm: Any) -> None:

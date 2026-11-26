@@ -105,7 +105,7 @@ def test_errors():
         sel.set_boundary_condition(model, "A", 0.0, boundary=9)
     with pytest.raises(ModelError, match="no component"):
         sel.set_boundary_condition(model, "A", 0.0, boundary=1, component="x")
-    with pytest.raises(ModelError, match="global field"):
+    with pytest.raises(ModelError, match="scalar DOFs"):
         sel.set_boundary_condition(model, "V", 0.0, boundary=1)
     unloaded = cartesian_model(2, domains=AIR_DOMAINS, data=AIR)
     with pytest.raises(ModelError, match="not loaded"):

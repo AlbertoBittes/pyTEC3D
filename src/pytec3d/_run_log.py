@@ -213,7 +213,7 @@ class RunLog:
             n = int(sum(sizes[b.index, 0] for b in blocks))
             inactive = int(sum(sizes[b.index, 1] for b in blocks))
             total += n
-            order = "-" if f.fec == "global" else blocks[0].fes.GetMaxElementOrder()
+            order = "-" if f.fec == "scalar" else blocks[0].fes.GetMaxElementOrder()
             fields.row([name, f.fec, order, ", ".join(b.name for b in blocks), f"{n:,}", f"{inactive:,}"])
         fields.section(f"All fields: {total:,} true DOFs")
         Report.print(Report.provenance(inputs, comm.Get_size()), analysis, mesh_table, materials, fields)

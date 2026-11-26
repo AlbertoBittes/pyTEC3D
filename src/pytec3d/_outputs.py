@@ -74,9 +74,7 @@ class Outputs:
         """
         if quantity not in self.QUANTITIES:
             raise ValueError(f"unknown quantity {quantity!r}")
-        data = np.asarray(vector.GetDataArray())
-        gf = mfem.ParGridFunction(block.fes)
-        gf.SetFromTrueDofs(mfem.Vector(np.ascontiguousarray(data[block.offset:block.offset + block.size])))
+        gf = block.gridfunction(vector)
         coeff = getattr(mfem, self.QUANTITIES[quantity])(gf)
         size = 1 if quantity in ("s", "d") else (3 if self.dim == 3 else 1) if quantity == "c" else self.dim
         kept = []

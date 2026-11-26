@@ -196,6 +196,26 @@ Roadmap:
    **Next:** the circuit block (above); the benchmark drivers (``wt-bench-pymfem``) on the new API (frames by
    ``set_coordinate_system``, no ``Model.coupling``).
 
+   **Done (2026-11-26, user): global unknowns per material.** Each instance of a global field is a material of its
+   domain (each coil its own material: one VOLT and one EMF per coil; one V per circuit-coupled conductor), added
+   automatically by the layout. The forms are assembled on L2 of order 0 as before and reduced by the prolongation
+   P (element -> its material's unknown, a HypreParMatrix; unknowns owned by the first rank, materials increasing):
+   blocks P_t^T A P_u, right-hand side P^T b, fields x = P y (``Block.gridfunction``). Tests: two coils (2 VOLT + 2
+   EMF, the reduced blocks equal the coil integrals), a floating conductor's V; 1-4 ranks. **Next:** the drives of
+   the instances (a coil's current or voltage, a conductor's current) - the rows of the circuit block (R_c), with
+   the network connections later.
+
+   **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
+   _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on
+   2 ranks. (3) ``Model`` as a hub of private state: 45 uses of ``model._regions / _layout / _spaces /
+   _attributes / ...`` outside model.py - a small explicit loaded-model API (with the circuit block). (4) Large
+   modules: _system.py (systems + GradientKernel: the kernel cleaning on its own), selection.py (selections +
+   BoundaryGenerator + readings: a readings module), _library.py (large but cohesive). (5) PyMFEM is untyped:
+   ``Any`` everywhere at the boundary - type aliases (``ParMesh = Any``, ...) to document intent. (6) Keep-alive of
+   PyMFEM objects spread (``_kept`` lists, ``_keep``, attributes on proxies): one helper. (7) Leftovers: version
+   0.4.1 in pyproject.toml (main 0.5.1); a 3D tet / hex / wedge material solve with a law; the ResourceWarning of
+   the /dev/null handle of the silenced ranks (close it at exit).
+
    Original plan: markers from sets; essential DOFs of boundary sets (``GetEssentialTrueDofs``, values by
    ``ProjectBdrCoefficient`` / ``Tangent`` / ``Normal``); the DOFs of an element set (fixed in a region: the one
    helper MFEM lacks, ``GetElementDofs`` over the marked elements); coefficients and loads on sets (domain markers;

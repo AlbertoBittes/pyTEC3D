@@ -22,7 +22,7 @@
     (singular curl-curl when there is no mass term), ADS for one RT block in 3D (with a mass term), AMS for one RT
     block in 2D (MFEM's practice: 2D H(div) is a rotated H(curl)); several fields - FGMRES (right preconditioned:
     the tolerance on the true residual) with the block diagonal preconditioner by field (_fieldsplit.py: the same
-    preconditioners per field, an exact solve for global fields).
+    preconditioners per field, an exact solve for scalar DOFs).
 
 * Time: the state is the solution ``x`` (u), its rates ``v``, ``a`` and the time ``t``; ``solve()`` is a static
   step (v = a = 0), ``solve(dt)`` a transient step of the time scheme (_time_scheme.py: theta method for first order
@@ -32,8 +32,8 @@
   a follow from u. Initial conditions: set ``x``, ``v``, ``a`` before the first step; loads and essential values are
   those set on the model when the step is solved (the end of the step).
 
-* Global fields (library fec "global": the circuit unknowns VOLT, EMF, the 2D V) are refused by the solves: their
-  circuit equations are pending (the DOF couplings that made one unknown per instance are retired).
+* Scalar DOFs (library flag ``"scalar": true``: VOLT, EMF of stranded coils, the 2D V of circuit-coupled conductors):
+  one unknown per material of their domain (_blocks.py: the forms reduced by the prolongation P).
 
 * ``LinearSystem``: ``solve(dt)`` solves the step's linear system (the matrices assembled once; the right-hand side
   reassembled at every step: element loads). The step matrix - the forms combined by the time scheme, eliminated -
@@ -242,10 +242,6 @@ class System:
             forms = self._forms(model, Coefficients(model, Quadrature(model, self.quadrature_order)))
         elif forms.model is not model:
             raise SolveError("the forms are not built on this model")
-        globals_ = sorted(name for name, f in model._layout.fields.items() if f.fec == "global")
-        if globals_:
-            raise SolveError(f"the global fields {globals_} (circuit unknowns) need the circuit equations, pending "
-                             f"(the DOF couplings that made one unknown per instance are retired)")
         self.model = model
         #: The block layout of the model.
         self.layout = model._layout
@@ -450,7 +446,7 @@ class System:
             ads = mfem.HypreADS(field.fes) if A is None else mfem.HypreADS(A, field.fes)
             ads.SetPrintLevel(0)
             return ads
-        if field.fec in ("H1", "L2", "global"):
+        if field.fec in ("H1", "L2", "scalar"):
             amg = mfem.HypreBoomerAMG() if A is None else mfem.HypreBoomerAMG(A)
             amg.SetPrintLevel(0)
             if len(blocks) > 1:   # the components as a system: equal blocks by nodes
@@ -561,11 +557,7 @@ class System:
         Returns:
             The ParGridFunction (a new one).
         """
-        b = self.layout.block(block)
-        data = np.asarray((self.x if x is None else x).GetDataArray())
-        gf = mfem.ParGridFunction(b.fes)
-        gf.SetFromTrueDofs(mfem.Vector(np.ascontiguousarray(data[b.offset:b.offset + b.size])))
-        return gf
+        return self.layout.block(block).gridfunction(self.x if x is None else x)
 
 
 class LinearSystem(System):

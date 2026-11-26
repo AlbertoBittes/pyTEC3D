@@ -31,14 +31,15 @@ def test_nd_and_planar_fields():
     assert _global(layout) == [("PHI", 9, 0), ("T", 12, 5)]
 
 
-def test_model_errors_and_global_fields():
+def test_model_errors_and_scalar_dofs():
     with pytest.raises(ModelError, match="2D formulation"):
         _model(3, 0)
     with pytest.raises(ModelError, match="has no domain"):
         _model(3, 13, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"))
-    # a global field: L2 of order 0 on its regions (one value per element of the coil, inactive elsewhere)
+    # scalar DOFs: one unknown per instance (the coil: material 2), its prolongation from the 4 coil elements
     layout = _model(3, 6, domains=("NON_CONDUCTING", "STRANDED_COIL"))._layout
     volt = layout.block("VOLT")
-    assert volt.field.fec == "global" and _global(layout)[-2:] == [("VOLT", 8, 4), ("EMF", 8, 4)]
+    assert volt.field.scalar and _global(layout)[-2:] == [("VOLT", 1, 0), ("EMF", 1, 0)]
+    assert volt.field.instances == (2,) and volt.prolongation.NNZ() == 4   # (global count)
     with pytest.raises(LayoutError, match="no block"):
         layout.block("NOPE")

@@ -17,8 +17,9 @@ after ``inherits`` is resolved section by section) - declares:
   kernels write it explicitly), ``e_r``, ``e_phi``, ``e_a`` (3D axisymmetric: at the points);
 * ``dof_fields``: physical fields of ``fields.json`` (scalar, vector, tensor) discretized by a finite element collection
   ``fec``: ``H1`` / ``L2`` (scalar families: one scalar block per active component, ``components`` - all the
-  components of the mesh dimension by default), ``ND`` / ``RT`` (vector fields), ``global`` (scalar unknowns not
-  attached to the mesh: one per instance, e.g. per coil);
+  components of the mesh dimension by default), ``ND`` / ``RT`` (vector fields); or the flag ``"scalar": true`` (no
+  ``fec``): one scalar unknown per instance - a material of its domains - not a field on the mesh (a coil's voltage,
+  a conductor's potential, later a cut layer's current);
 * ``parameters`` (the properties of the materials, per region) and ``element_loads`` (element arrays);
 * ``constants`` and ``expressions``: NumPy expressions of constants, parameters, loads, other expressions, ``np``,
   ``pi``, ``I`` (3x3 identity) and the coordinates ``x``, ``y``, ``z`` (plus ``lz`` / ``r`` by geometry). Their rank
@@ -67,12 +68,13 @@ class Library:
     """The element library: its vocabulary and its parsed contents. Never instantiated: class attributes and methods.
     """
 
-    #: The finite element collections of the DOF fields; "global": scalar unknowns not attached to the mesh.
-    FECS: ClassVar[tuple[str, ...]] = ("H1", "ND", "RT", "L2", "global")
+    #: The finite element collections of the DOF fields (a field with ``"scalar": true`` has none: its internal
+    #: collection is "scalar", one unknown per instance).
+    FECS: ClassVar[tuple[str, ...]] = ("H1", "ND", "RT", "L2")
     #: The operators an operand of each collection supports.
     OPERATORS: ClassVar[dict[str, tuple[str, ...]]] = {
         "H1": ("value", "grad", "curl", "div"), "L2": ("value",), "ND": ("value", "curl"), "RT": ("value", "div"),
-        "global": ("value",)}
+        "scalar": ("value",)}
     #: The kernel forms: stiffness, damping (first time derivative), mass (second), right-hand side, tangents.
     FORMS: ClassVar[tuple[str, ...]] = ("K", "C", "M", "F", "K_t", "C_t", "M_t")
     #: The geometries and their dimensions.
@@ -276,12 +278,17 @@ class DofField:
     name: str
     #: Its rank.
     rank: int
-    #: Its collection: H1, ND, RT, L2 or global.
+    #: Its collection: H1, ND, RT, L2, or "scalar" (the flag: one unknown per instance).
     fec: str
     #: H1 / L2 vector or tensor: the active components ("z", "xy", ...); else ().
     components: tuple[str, ...]
     #: The domains where it exists.
     domains: frozenset[str]
+
+    @property
+    def scalar(self) -> bool:
+        """A scalar DOF (the library flag ``"scalar": true``): one unknown per instance, a material of its domains."""
+        return self.fec == "scalar"
 
     @property
     def scalar_family(self) -> bool:
@@ -570,7 +577,7 @@ class ElementType:
             return Quantity(f.name, component, quantity, op.dt)
 
         out: list[Part] = []
-        if f.fec == "global":
+        if f.scalar:
             out = [Part(q("", "s"), None)]
         elif f.fec in ("ND", "RT"):
             out = [Part(q("", {"value": "v", "curl": "c", "div": "d"}[op.operator]), None)]
@@ -848,16 +855,22 @@ class Parser:
                 raise LibraryError(f"{where}: not a field of fields.json")
             if fname in self.values or fname in self.t.parameters or fname in self.t.expressions:
                 raise LibraryError(f"{where}: the name is also a parameter / expression of the type")
-            unknown = set(spec) - {"fec", "components", "domain"}
+            unknown = set(spec) - {"fec", "components", "domain", "scalar"}
             if unknown:
                 raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
             fec, rank = spec.get("fec"), ranks[fname]
-            if fec not in Library.FECS:
-                raise LibraryError(f"{where}: fec '{fec}' ({', '.join(Library.FECS)})")
+            if fec == "global":
+                raise LibraryError(f"{where}: fec 'global' is the flag \"scalar\": true now")
+            if "scalar" in spec:
+                if spec["scalar"] is not True or "fec" in spec or "components" in spec:
+                    raise LibraryError(f"{where}: \"scalar\": true, without fec or components")
+                if rank != 0:
+                    raise LibraryError(f"{where}: a scalar DOF is a scalar field of fields.json")
+                fec = "scalar"
+            elif fec not in Library.FECS:
+                raise LibraryError(f"{where}: fec '{fec}' ({', '.join(Library.FECS)}), or \"scalar\": true")
             if fec in ("ND", "RT") and rank != 1:
                 raise LibraryError(f"{where}: {fec} discretizes vector fields only")
-            if fec == "global" and rank != 0:
-                raise LibraryError(f"{where}: global DOFs discretize scalar fields only")
             if fec in ("H1", "L2"):
                 components = self._components(rank, spec.get("components"), where)
             elif "components" in spec:
