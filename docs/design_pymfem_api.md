@@ -228,6 +228,20 @@ Roadmap:
    select its vertices, generate its boundary elements, then conditions and fluxes on it - the way to a mature,
    commercially competitive workflow. 0.23 s for 900 faces on 27k hexahedra (face -> vertex tables, vectorized).
 
+   **Done (2026-11-26, user): loads and values on DOFs.** The element library's ``point_loads`` (the old names, user:
+   ``AMPS`` on V, ``CURR`` on a coil's VOLT; sign +1 as before): ``set_point_load(model, name, value, material=None)``
+   adds ``sign * value`` to the right-hand side - on an H1 field at the selected vertices (the vertex DOF: MFEM's H1
+   bases are nodal; a vector field per component; a shared vertex on its owner only; one value or one per vertex), on
+   scalar DOFs at an instance (``material=`` explicit, user). ``set_dof_value(model, field, value, material)`` fixes a
+   scalar DOF (a voltage-driven coil, a grounded conductor): an essential DOF of the first rank (_dof_loads.py). The
+   2D ``AMPS`` keeps MAPDL's F,AMPS convention (the conductor's net current along -z: the simple suite agrees with
+   MAPDL so). Tests: V = j rho (1 - x) from the consistent nodal loads of a face, VOLT = CURR R / symmetry, a voltage
+   drive's Jt, a 2D conductor's net current. Found on the way: the reuse of the step matrix and of the gradient
+   kernels compared local essential DOFs - a scalar DOF fixed or freed changes them on the first rank only (a hang):
+   the reuse is decided on every rank now. **Open:** ``CSG`` (a current along mesh edges, on edge A) and ``VLTG`` (on
+   edge T) of the old library are loads on edge DOFs - neither a vertex nor an instance; with the circuit block or
+   when needed. **Next:** the circuit block (R_c: coils in series / parallel), the cut layers on scalar DOFs.
+
    **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
    _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on
    2 ranks. (3) ``Model`` as a hub of private state: 45 uses of ``model._regions / _layout / _spaces /

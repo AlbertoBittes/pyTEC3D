@@ -309,8 +309,8 @@ class Forms:
                 blk.prolongation.MultTranspose(t, y)
                 t = y
             data[blk.offset:blk.offset + blk.size] = t.GetDataArray()
-        for i, t in self.model._boundary_loads.vectors():   # the boundary fluxes (natural conditions)
-            blk = self.layout.blocks[i]
+        for i, t in [*self.model._boundary_loads.vectors(), *self.model._point_loads.vectors()]:
+            blk = self.layout.blocks[i]   # (the boundary fluxes, the point loads)
             data[blk.offset:blk.offset + blk.size] += t.GetDataArray()
         return b
 

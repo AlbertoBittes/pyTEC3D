@@ -45,14 +45,19 @@ work on loaded (distributed) models too: each rank selects among its own entitie
 On the loaded model (level 2): ``set_boundary_condition`` fixes a field on **boundary attributes** - a boundary
 attribute set by name, or attribute numbers - by MFEM's essential DOFs and boundary projections (not on the
 selection: a condition holds on whole attributes); ``set_boundary_flux`` imposes a natural flux of the formulation
-there (``J_in``: a current density entering a conductor, or a total current; ``B_in``); ``set_load`` sets an element
-load (Js) on the selected elements. Boundary elements can be generated on selected vertices too (``generate_boundary(
-..., location="vertex", outward_from=...)``: the faces of a surface whose vertices were picked)::
+there (``J_in``: a current density entering a conductor, or a total current; ``B_in``; ``K_s``); ``set_point_load``
+puts a load on DOFs - at the selected vertices of an H1 field (``AMPS`` into V), at an instance of scalar DOFs
+(``CURR`` of a coil, ``material=``) - and ``set_dof_value`` fixes a scalar DOF at an instance (a coil's ``VOLT``);
+``set_load`` sets an element load (Js) on the selected elements. Boundary elements can be generated on selected
+vertices too (``generate_boundary(..., location="vertex", outward_from=...)``: the faces of a surface whose vertices
+were picked)::
 
     solver.load_model(model)
     sel.set_boundary_condition(model, "A", 0.0, boundary="box")
     sel.set_boundary_condition(model, "PHI", lambda x: -h0 * x[:, 2], boundary=[1, 2])
     sel.set_boundary_flux(model, "J_in", 1e3, boundary="electrode", total=True)    # 1 kA entering
+    sel.set_point_load(model, "CURR", 2e3, material=5)                              # coil 5: 2 kA
+    sel.set_dof_value(model, "VOLT", 10.0, material=6)                              # coil 6: 10 V
     sel.select_attribute_set(model, "coil")
     sel.set_load(model, "Js", [0.0, 0.0, 1e6])
 """
@@ -903,6 +908,54 @@ def set_boundary_flux(model: Any, flux: str, value: Any, boundary: Any, total: b
     target = Selection.of(model).model
     target._require_loaded()
     target._boundary_loads.set(flux, value, boundary, total)
+
+
+def set_point_load(model: Any, name: str, value: Any, material: Any = None) -> None:
+    """Set a load concentrated on DOFs: on an H1 field at the selected vertices, on scalar DOFs at an instance.
+
+    The formulation declares its point loads (the element library's ``point_loads``: ``AMPS`` the current entering
+    at vertices - 3D V - or the net current of a circuit-coupled conductor - 2D V -, ``CURR`` the current of a
+    stranded coil): ``sign * value`` added to the right-hand side of the DOF (a vertex's: MFEM's H1 bases are nodal;
+    an instance's unknown). Set again there: the later value; None removes it. Analysis data: may change between the
+    steps; not saved.
+
+    Args:
+        model: The loaded model (or its solver).
+        name: The load.
+        value: H1 field: one value (a 3D vector for a vector field) or one per selected vertex (increasing order);
+            scalar DOFs: a number; None removes the load.
+        material: Scalar DOFs: the instance (the material); H1 fields: None (the selected vertices).
+
+    Raises:
+        ModelError: If the model is not loaded, the formulation has no such load, or the target or the value does not
+            fit its field.
+    """
+    selection = Selection.of(model)
+    target = selection.model
+    target._require_loaded()
+    spec = target.element_type.point_loads.get(name)
+    field = target._layout.fields.get(spec.field) if spec is not None else None
+    vertices = selection.masks["vertex"] if field is not None and not field.scalar else None   # (H1: the vertices)
+    target._point_loads.set(name, value, vertices, material)
+
+
+def set_dof_value(model: Any, field: str, value: Any, material: Any) -> None:
+    """Fix a scalar DOF at an instance (an essential DOF): ``VOLT`` of a voltage-driven coil, ``V`` of a grounded
+    conductor. None frees it. Analysis data: may change between the steps; not saved.
+
+    Args:
+        model: The loaded model (or its solver).
+        field: The scalar DOF field.
+        value: The value; None frees it.
+        material: The instance (the material).
+
+    Raises:
+        ModelError: If the model is not loaded, the field is not scalar DOFs of the model, or the material is not one
+            of its instances.
+    """
+    target = Selection.of(model).model
+    target._require_loaded()
+    target._dof_values.set(field, value, material)
 
 
 def set_load(model: Any, name: str, value: Any, component: int | None = None) -> None:

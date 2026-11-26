@@ -40,6 +40,10 @@
             "boundary_fluxes": {
                 "K_s": {"field": "A", "sign": 1, "description": "surface current density on the boundary or an interface (A/m, a vector: its out-of-plane component z): H x n on an outer boundary, n x (H2 - H1) on an interface"}
             },
+            "point_loads": {
+                "AMPS": {"field": "V", "sign": 1, "description": "current into the terminal of a circuit-coupled conductor (A, an instance: material=), as MAPDL's F,AMPS: its net current flows along -z (+phi of MAPDL's axisymmetric hoop: pyTEC3D's z is -phi)"},
+                "CURR": {"field": "VOLT", "sign": 1, "description": "current of a stranded coil (A, an instance: material=), along its direction T"}
+            },
             "dof_fields": {
                 "A": {"fec": "H1", "components": ["z"]},
                 "V": {"scalar": true, "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
@@ -185,6 +189,10 @@
             "boundary_fluxes": {
                 "J_in": {"field": "V", "sign": 1, "description": "current density entering the conductor through the boundary (A/m^2): sigma (grad V + dA/dt) . n = -J . n"},
                 "K_s": {"field": "A", "sign": 1, "description": "surface current density on the boundary or an interface (A/m, a vector: its tangential part): H x n on an outer boundary, n x (H2 - H1) on an interface"}
+            },
+            "point_loads": {
+                "AMPS": {"field": "V", "sign": 1, "description": "current entering a conductor at the selected vertices (A, each)"},
+                "CURR": {"field": "VOLT", "sign": 1, "description": "current of a stranded coil (A, an instance: material=), along its direction T"}
             },
             "dof_fields": {
                 "A": {"fec": "H1"},

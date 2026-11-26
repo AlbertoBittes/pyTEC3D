@@ -389,9 +389,9 @@ class System:
         """The essential true DOFs of the block vector and their values. Collective.
 
         Returns:
-            The DOFs (increasing, int32) and their values: the inactive DOFs (zero) and the boundary conditions of
+            The DOFs (increasing, int32) and their values: the inactive DOFs (zero), the boundary conditions of
             the model (MFEM's essential DOFs of their boundary attributes, in the order they were set: their values
-            win, the later ones over the earlier ones).
+            win, the later ones over the earlier ones) and the scalar DOFs fixed at instances (set_dof_value).
         """
         layout = self.layout
         idx = [b.offset + b.inactive_tdofs.astype(np.int64) for b in layout.blocks]
@@ -399,6 +399,9 @@ class System:
         dofs, values = self.model._boundary_conditions.essential()   # (collective: on every rank)
         idx += dofs
         val += values
+        fixed, fixed_values = self.model._dof_values.essential()      # the scalar DOFs fixed at instances
+        idx.append(fixed)
+        val.append(fixed_values)
         idx_all = np.concatenate(idx) if idx else np.zeros(0, dtype=np.int64)
         val_all = np.concatenate(val) if val else np.zeros(0)
         # the last occurrence of each DOF (np.unique keeps the first: on the reversed arrays)
@@ -468,12 +471,14 @@ class System:
             weights: The forms of the matrix and their weights (K alone, K + C, ...).
 
         Returns:
-            The kernel (the oldest of more than four dropped).
+            The kernel (the oldest of more than four dropped). Collective: made again when it is not kept on
+            every rank (the essential DOFs are local).
         """
         forms = tuple(sorted({f[0] for f, w in weights.items() if w}))
         key = (np.asarray(ess, dtype=np.int64).tobytes(), forms)
         kernel = self._kernels.get(key)
-        if kernel is None:
+        if not self.comm.allreduce(int(kernel is not None), op=MPI.MIN):   # (the key is local: a miss anywhere)
+            kernel = None
             if len(self._kernels) >= 4:     # (boundary conditions changing from step to step: the oldest dropped)
                 self._kernels.pop(next(iter(self._kernels)))
             start = time.perf_counter()
@@ -646,10 +651,12 @@ class LinearSystem(System):
         """The step's eliminated matrix with its solver and preconditioner: made again only when what defines it
         changes - the weights of the forms (dt, theta: rounded to 12 digits, the same step to the rounding of the step
         times) or the essential DOFs (not their values); else the previous step's, set up once (``setups`` counts
-        them). Collective."""
+        them). Collective: reused only if it is unchanged on every rank (the essential DOFs are local - a scalar DOF
+        fixed or freed changes those of the first rank only)."""
         weights = self.weights(scheme)
         key = (tuple((f, float(f"{w:.12g}")) for f, w in weights.items()), ess.tobytes())
-        if self._step_cache is not None and self._step_cache.key == key:
+        same = self._step_cache is not None and self._step_cache.key == key
+        if self.comm.allreduce(int(same), op=MPI.MIN):
             return self._step_cache
         self._step_cache = None   # (the previous matrix and its preconditioner released first)
         A = self.forms.combined(weights)

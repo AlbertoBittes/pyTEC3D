@@ -35,6 +35,10 @@ after ``inherits`` is resolved section by section) - declares:
   physical quantity of the name (a current density entering a conductor). By the field's space: H1 scalar (g scalar,
   ``w``), H1 vector (g a vector, its component per block), ND (g a vector, the tangential trace: a surface current),
   RT (g scalar, the normal trace ``w . n``: oriented by the boundary elements);
+* ``point_loads``: the loads concentrated on a DOF that the analysis may impose (``set_point_load``), by name:
+  ``{"AMPS": {"field": "V", "sign": 1, "description": ...}}`` - ``sign * value`` added to the right-hand side: on an
+  H1 field at the selected vertices (the vertex DOF: the H1 bases are nodal; a vector field takes a vector, its
+  component per block), on scalar DOFs at an instance (a material: ``CURR`` the current of a coil);
 * ``law_inputs``: an output field as the nonlinear laws read it, redefined on some domains (the same syntax, by domain
   only; the output field elsewhere): the reversible flux density B - mu0 M of a magnet (B = B_rev(H) + mu0 M, M the
   remanent magnetization), the argument of its reluctivity law, not B itself.
@@ -478,6 +482,22 @@ class BoundaryFlux:
     rank: int = 0
 
 
+@dataclass(frozen=True)
+class PointLoad:
+    """A load concentrated on a DOF (``point_loads``): ``sign * value`` in the right-hand side of a field."""
+
+    #: Its name (``AMPS``, ``CURR``).
+    name: str
+    #: The DOF field it loads: H1 (at vertices) or scalar DOFs (at instances).
+    field: str
+    #: +1 or -1.
+    sign: int
+    #: What it is (units, direction).
+    description: str
+    #: The rank of the value: 0, or 1 for a vector H1 field (a component per block).
+    rank: int = 0
+
+
 @dataclass
 class ElementType:
     """A formulation of the library (see the module documentation)."""
@@ -514,6 +534,8 @@ class ElementType:
     law_inputs: dict[str, OutputField] = field(default_factory=dict)
     #: The natural boundary fluxes, by name (``boundary_fluxes``).
     boundary_fluxes: dict[str, BoundaryFlux] = field(default_factory=dict)
+    #: The loads concentrated on a DOF, by name (``point_loads``).
+    point_loads: dict[str, PointLoad] = field(default_factory=dict)
     #: Dummy values of the symbols (constants, parameters, expressions, geometry): the ranks of new expressions.
     samples: dict[str, Any] = field(default_factory=dict, repr=False)
     #: The expanded operands, by operand (see :meth:`parts`).
@@ -699,6 +721,7 @@ class Parser:
         self._expressions()
         self._dof_fields()
         self._boundary_fluxes()
+        self._point_loads()
         self._kernels()
         self._terms()
         self._outputs()
@@ -929,6 +952,26 @@ class Parser:
             rank = 1 if f.fec == "ND" or (f.fec == "H1" and f.rank == 1) else 0
             self.t.boundary_fluxes[name] = BoundaryFlux(name, f.name, int(sign), str(spec.get("description", "")),
                                                         rank)
+
+    def _point_loads(self) -> None:
+        """The loads concentrated on a DOF: on H1 (scalar or vector) fields or scalar DOFs."""
+        for name, spec in self.d.get("point_loads", {}).items():
+            spec = spec or {}
+            where = f"{self.where}: point load '{name}'"
+            unknown = set(spec) - {"field", "sign", "description"}
+            if unknown:
+                raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
+            f = self.t.dof_fields.get(spec.get("field"))
+            if f is None:
+                raise LibraryError(f"{where}: field {spec.get('field')!r} is not a DOF field of the type")
+            if not (f.scalar or (f.fec == "H1" and f.rank <= 1)):
+                raise LibraryError(f"{where}: on H1 (scalar or vector) fields or scalar DOFs (an {f.fec} field has no "
+                                   f"vertex DOFs)")
+            sign = spec.get("sign", 1)
+            if sign not in (1, -1):
+                raise LibraryError(f"{where}: sign 1 or -1")
+            self.t.point_loads[name] = PointLoad(name, f.name, int(sign), str(spec.get("description", "")),
+                                                 1 if f.fec == "H1" and f.rank == 1 else 0)
 
     def _components(self, rank: int, given: list[str] | None, where: str) -> tuple[str, ...]:
         """The active components of an H1 / L2 field: those given (checked), or all of them by default."""
