@@ -1,0 +1,26 @@
+# Build variants of conda/recipe.yaml (read by rattler-build next to the recipe).
+# Python 3.12 only: the Python of ParaView 6 (pytec3d.gui runs the API in its Python shell).
+python:
+  - "3.12"
+
+# glibc 2.28 sysroot (as the conda-forge hypre / MUMPS).
+c_stdlib:
+  - sysroot
+c_stdlib_version:
+  - "2.28"
+
+# The libraries of the host environments (as conda-forge's global pinning would: without them the solver may pick
+# releases years old - hypre 2.15, MUMPS 5.1, Open MPI 3.1 - that still satisfy the unversioned requirements). The
+# versions of the development environment, on which the tests pass.
+openmpi:
+  - "5"
+hypre:
+  - "3.2"
+metis:
+  - "5.1.0"     # (MUMPS 5.8 of conda-forge is built on it)
+mumps_mpi:
+  - "5.8"
+scalapack:
+  - "2.2"
+numpy:
+  - "2"

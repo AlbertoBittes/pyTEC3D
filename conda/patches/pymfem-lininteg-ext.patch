@@ -1,0 +1,13 @@
+diff --git a/mfem/common/lininteg_ext.i b/mfem/common/lininteg_ext.i
+index ef244f2..34e0779 100644
+--- a/mfem/common/lininteg_ext.i
++++ b/mfem/common/lininteg_ext.i
+@@ -64,7 +64,7 @@ namespace mfem {
+     self._coeff = uD_
+ %}
+ %pythonappend WhiteGaussianNoiseDomainLFIntegrator::WhiteGaussianNoiseDomainLFIntegrator %{
+-    self._coeff = QG
++    self._coeff = args
+ %}
+ %pythonappend VectorQuadratureLFIntegrator::VectorQuadratureLFIntegrator %{
+     self._ir=ir

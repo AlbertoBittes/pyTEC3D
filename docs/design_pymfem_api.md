@@ -316,6 +316,29 @@ normal, outward from the selection it was generated around); markers are kept al
 markers have size ``attributes.Max()`` on every rank. Non-conforming refinement with interior boundary elements: to
 be tested.
 
+## GUI and packaging (2026-11-26)
+
+- **GUI** (user: the old plugin's workflow, not Catalyst): ``pytec3d.gui`` (not ``paraview.py``: the name clashes with
+  ParaView's module) runs in ParaView's Python shell - ``show(model)``, ``update()``, ``pick(mode)``. The MFEM mesh stays
+  the only mesh: the sources "Mesh" / "Boundary" are VTK grids rebuilt from it at each update (material / attribute,
+  selections, sets, element arrays); ParaView's ids are the model's. Corners in one native call
+  (``Native.element_vertices``); VTK = MFEM corner order except the wedge (0 2 1 3 5 4), checked against MFEM's
+  PrintVTU. ParaView 6 selections: an AppendSelections of sources whose ``FieldType`` says points / cells.
+  Tested headless (pvpython, conda-forge ParaView 6.2.1 in env ``pytec3d-pv``); tests/test_gui.py (VTK only).
+- **ParaView binaries:** Kitware's 6.2.1 Linux binary cannot host the stack (its libstdc++ / libgfortran are older,
+  mpi4py 3 on MPICH, NumPy 1.26: PyMFEM, built on mpi4py 4, fails to import) - dropped (user). Linux GUI optional
+  (conda-forge ``paraview``); Windows through WSL2 (WSLg) or a forwarded Linux session.
+- **Packages** (conda/recipe.yaml, rattler-build, **Linux only**: PyMFEM's build asserts "Windows is not supported";
+  user: keep pure Python, Windows via WSL2): ``pytec3d-mfem`` (MFEM 4.10, MPI / hypre / METIS / MUMPS / GSLIB / OpenMP /
+  zlib; GSLIB in lib/mfem-gslib), ``pytec3d-pymfem`` (4.10.0.1, parallel, patches/pymfem-lininteg-ext.patch),
+  ``pytec3d`` (the native helpers prebuilt: native/CMakeLists.txt -> ``pytec3d._pytec3d_native``; the JIT stays for
+  development). Runtime deps: numpy, mpi4py 4, numba, scipy (numba's np.linalg), Open MPI; swig dev-only, vtk / pyvista
+  optional. Pins in conda/variants.yaml (unpinned the solver took hypre 2.15 / MUMPS 5.1 / Open MPI 3.1; metis 5.1.0
+  for MUMPS 5.8); BLAS through the netlib interface (libblas.so.3, not libopenblas.so.0). Verified: a fresh env from
+  the local channel passes tests/ serial and on 2 ranks (181 + 2 GUI skips) and conda/tests/test_install.py.
+  CI: .github/workflows/conda.yml (build, integration, publish on v* as main) - not run yet (no push).
+- **Next:** examples and docs (installation, user manual, GUI) on the packages.
+
 ## Materials, formulation and order (2026-11-23)
 
 Supersedes the TYPE / MATERIAL / CONSTANT ids and the model data ``element_types`` / ``constants`` described further

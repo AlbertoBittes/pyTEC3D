@@ -1,5 +1,6 @@
-# pytec3d: the Python solver of pyTEC3D on MFEM (PyMFEM), Python (a few native helpers, _native.cpp, compiled on
-# first use against MFEM). MFEM 4.10 and PyMFEM 4.10 (parallel) are built from source: they are not dependencies here.
+# pytec3d: the Python solver of pyTEC3D on MFEM (PyMFEM). MFEM 4.10 and PyMFEM 4.10 (parallel) are not pip
+# dependencies: the conda packages (conda/recipe.yaml) bring them, with the native helpers (_native.cpp) prebuilt
+# (native/CMakeLists.txt); from the sources (tools/build_mfem.sh) the helpers compile on first use (the extra "dev": SWIG).
 [build-system]
 requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
@@ -17,15 +18,22 @@ dependencies = [
   "mpi4py>=4",
   # The point coefficients and the nonlinear laws (compiled expressions).
   "numba",
-  # The native helpers' SWIG runtime (_native.py): the SWIG version PyMFEM was built with.
-  "swig==4.5.1",
+  # numba's np.linalg in compiled code calls SciPy's LAPACK bindings
+  "scipy",
 ]
+
+[project.scripts]
+pytec3d-convert = "pytec3d.convert:main"
 
 [project.urls]
 Repository = "https://github.com/AlbertoBittes/pyTEC3D"
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "mypy"]
+# development: tests, lint, and SWIG for the native helpers compiled on first use (the version PyMFEM was built with)
+dev = ["pytest", "ruff", "mypy", "swig==4.5.1"]
+# the model in the ParaView GUI (pytec3d.gui: run inside ParaView 6, whose VTK it uses) and mesh conversion
+gui = ["vtk>=9.5"]
+convert = ["vtk>=9.5", "pyvista"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }

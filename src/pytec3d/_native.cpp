@@ -277,6 +277,43 @@ PyObject *backtracking_newton(PyObject *, PyObject *args)
                "mfem::NewtonSolver *");
 }
 
+PyObject *element_vertices(PyObject *, PyObject *args)
+{
+   PyObject *mesh_obj, *geometry_obj, *offset_obj, *vertex_obj;
+   int boundary;
+   if (!PyArg_ParseTuple(args, "OiOOO", &mesh_obj, &boundary, &geometry_obj, &offset_obj, &vertex_obj))
+   {
+      return nullptr;
+   }
+   auto *mesh = static_cast<mfem::Mesh *>(borrow(mesh_obj, "mfem::Mesh *"));
+   mfem::Array<int> *out[3] = {nullptr, nullptr, nullptr};
+   PyObject *objs[3] = {geometry_obj, offset_obj, vertex_obj};
+   for (int k = 0; k < 3 && mesh; k++)
+   {
+      out[k] = static_cast<mfem::Array<int> *>(borrow(objs[k], "mfem::Array< int > *"));
+      if (!out[k]) { return nullptr; }
+   }
+   if (!mesh) { return nullptr; }
+   mfem::Array<int> &geometry = *out[0], &offset = *out[1], &vertex = *out[2];
+   const int n = boundary ? mesh->GetNBE() : mesh->GetNE();
+   geometry.SetSize(n);
+   offset.SetSize(n + 1);
+   offset[0] = 0;
+   for (int e = 0; e < n; e++)
+   {
+      geometry[e] = boundary ? mesh->GetBdrElementGeometry(e) : mesh->GetElementGeometry(e);
+      offset[e + 1] = offset[e] + mfem::Geometry::NumVerts[geometry[e]];
+   }
+   vertex.SetSize(offset[n]);
+   mfem::Array<int> v;
+   for (int e = 0; e < n; e++)
+   {
+      if (boundary) { mesh->GetBdrElementVertices(e, v); } else { mesh->GetElementVertices(e, v); }
+      for (int k = 0; k < v.Size(); k++) { vertex[offset[e] + k] = v[k]; }
+   }
+   Py_RETURN_NONE;
+}
+
 PyObject *pop_last_error(PyObject *, PyObject *)
 {
    PyObject *out = PyUnicode_FromString(last_error.c_str());
@@ -298,6 +335,9 @@ PyMethodDef methods[] = {
    {"backtracking_newton", backtracking_newton, METH_VARARGS,
     "backtracking_newton(pmesh, trial, halvings): a NewtonSolver (on the mesh's communicator) with a backtracking "
     "line search, its trial residuals by the operator trial."},
+   {"element_vertices", element_vertices, METH_VARARGS,
+    "element_vertices(mesh, boundary, geometries, offsets, vertices): the geometry and the vertices (in order) of "
+    "every element or boundary element, into three Array<int> (CSR)."},
    {"pop_last_error", pop_last_error, METH_NOARGS, "The text of the last error inside an assembly (cleared)."},
    {nullptr, nullptr, 0, nullptr}};
 

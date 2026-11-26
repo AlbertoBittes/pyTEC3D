@@ -109,3 +109,5 @@ docs/figure_scripts/
 
 # MFEM example work files
 examples_mfem/output/
+# the prebuilt native helpers (native/CMakeLists.txt)
+src/pytec3d/_pytec3d_native*

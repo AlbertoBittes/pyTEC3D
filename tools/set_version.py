@@ -6,7 +6,8 @@ need it as a literal.
     python tools/set_version.py --check   exit 1 if a copy differs from VERSION (tests/test_version.py, the CI);
                                           with GITHUB_REF=refs/tags/v<X> (a tag build) also when X differs
 
-The copy: the version of the distribution (pyproject.toml: setuptools cannot read a file outside it).
+The copies: the version of the distribution (pyproject.toml: setuptools cannot read a file outside it) and of the
+conda packages (conda/recipe.yaml: rattler-build reads files only as an experimental feature).
 """
 import os
 import re
@@ -18,6 +19,7 @@ NUMBER = r"[0-9]+\.[0-9]+\.[0-9]+"
 # file: (pattern whose group 2 is the version, how many matches)
 COPIES = {
     "pyproject.toml": [(r'^(version = ")(' + NUMBER + ')(")', 1)],
+    "conda/recipe.yaml": [(r'^(  version: ")(' + NUMBER + ')(")', 1)],
 }
 
 
