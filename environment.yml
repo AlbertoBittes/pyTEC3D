@@ -1,0 +1,38 @@
+# Conda environment to develop pyTEC3D (conda-forge, Python 3.12): MFEM / PyMFEM (the packages of the project), the
+# dependencies of the package, the compilers and SWIG of the native helpers compiled on first use, the tools of the
+# repository (tests, lint, documentation) and rattler-build, which builds the packages.
+#
+#   conda env create -f environment.yml && conda activate pytec3d-dev
+#   pip install --no-deps -e .                                         # the package from the sources
+#
+# <channel>: the channel of the project; a local build of the packages instead: -c ./output (rattler-build, see
+# docs/installation.rst).
+name: pytec3d-dev
+channels:
+  - <channel>
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  # MFEM 4.10 and PyMFEM 4.10 (parallel), with Open MPI, hypre, MUMPS
+  - pytec3d-mfem
+  - pytec3d-pymfem
+  # the package
+  - numpy>=2
+  - scipy
+  - numba
+  - mpi4py>=4
+  # the native helpers compiled on first use (the SWIG of PyMFEM)
+  - compilers
+  - swig==4.5.1
+  # optional: the ParaView GUI, mesh conversion
+  - paraview>=6.2
+  - pyvista
+  # tests, lint, documentation, packages
+  - pytest
+  - ruff
+  - mypy
+  - sphinx>=7.0
+  - sphinx_rtd_theme>=1.3
+  - rattler-build
+  - rattler-index

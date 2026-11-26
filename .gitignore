@@ -111,3 +111,5 @@ docs/figure_scripts/
 examples_mfem/output/
 # the prebuilt native helpers (native/CMakeLists.txt)
 src/pytec3d/_pytec3d_native*
+# the generated API pages of the documentation (sphinx autosummary)
+docs/_autosummary/

@@ -1,0 +1,18 @@
+Python API
+==========
+
+The public modules of the package ``pytec3d``. The modules whose names start with an underscore are internal.
+
+.. autosummary::
+   :toctree: _autosummary
+
+   pytec3d.model
+   pytec3d.solver
+   pytec3d.selection
+   pytec3d.circuit
+   pytec3d.periodic
+   pytec3d.coordinate_system
+   pytec3d.locate
+   pytec3d.convert
+   pytec3d.gui
+   pytec3d.errors
