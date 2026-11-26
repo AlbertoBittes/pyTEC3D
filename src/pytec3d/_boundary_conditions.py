@@ -9,8 +9,8 @@ the attribute marker), its values MFEM's boundary projections (``ProjectBdrCoeff
 ``...Normal`` for RT) restricted to the true DOFs - evaluated once per layout (again after a refinement).
 
 The values are numbers, 3D vectors (a component block of a vector H1 field takes its component; ND / RT fields the
-tangential / normal trace) or functions of the coordinates (one vectorized call: :class:`Recorder`). Conditions inside
-regions (a field known on elements) and DOF loads are not here (docs: open points).
+tangential / normal trace) or functions of the coordinates (one vectorized call: :class:`Recorder`). The natural
+conditions are _boundary_loads.py's, the loads and values on DOFs (vertices, instances, elements) _dof_loads.py's.
 """
 
 from __future__ import annotations

@@ -11,9 +11,10 @@ documentation) lives on `main` and in the history of this branch.
 
 - `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The public API: the solver (`solver.py`: the
   orchestrator of an analysis - formulation, order, `load_model`, `time_step`, solves, output), the model
-  (`model.py`: the mesh, the material of each element as its attribute, the arrays, the model data, the couplings;
-  serial until loaded), the selections (`selection.py`: selections, boundary conditions, loads, values, probes,
-  integrals), periodic boundaries (`periodic.py`), coordinate systems (`coordinate_system.py`), probes
+  (`model.py`: the mesh, the material of each element as its attribute, the element arrays, the model data; serial
+  until loaded), the selections (`selection.py`: selections, attributes and sets, generated boundaries, boundary
+  conditions and fluxes, point loads, DOF values, loads, frames, probes, integrals), circuits (`circuit.py`),
+  periodic boundaries (`periodic.py`), coordinate systems (`coordinate_system.py`), probes
   (`locate.py`), mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals are private modules
   (`_system.py`, `_forms.py`, `_library.py`, ...: see `docs/design_pymfem_api.md`, "Python package structure").
 - `src/pytec3d/element_library/`: the JSON element library: domains, fields, element types (the formulations),

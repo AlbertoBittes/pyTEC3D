@@ -10,10 +10,10 @@
   Loads and boundary conditions are set on the model after it (selection.py), and may change between the
   steps:
 
-  - essential true DOFs (``essential``): the inactive DOFs of every block (zero: outside the field's regions) and the
-    fixed DOFs of the block constraints of the model (``Model.constraint(block).fix_boundary(...)``). Periodicity is
-    in the mesh (``Mesh::MakePeriodic``, periodic.py): the spaces, the blocks and the preconditioners see it with no
-    constraint;
+  - essential true DOFs (``essential``): the inactive DOFs of every block (zero: outside the field's regions), the
+    boundary conditions (MFEM's essential DOFs of boundary attributes, _boundary_conditions.py) and the DOFs fixed by
+    value (_dof_loads.py: at instances, vertices, elements). Periodicity is in the mesh (``Mesh::MakePeriodic``,
+    periodic.py): the spaces, the blocks and the preconditioners see it with no constraint;
   - elimination (``eliminate``): MFEM's ``EliminateRowsCols`` (essential rows and columns replaced by the identity)
     and ``EliminateBC`` (the right-hand side corrected by the eliminated columns, set to the essential values on the
     essential rows): the system keeps its size, the solution its essential values;

@@ -208,3 +208,19 @@ def test_dof_value_errors():
     model.refine(nonconforming=False)
     with pytest.raises(ModelError, match="set it again"):
         model._dof_values.essential()
+
+
+def test_dof_values_from_a_grid_function():
+    """location="elem" with a grid function of the field's space: its DOFs on the elements' closure."""
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
+    model = cartesian_model(3, 8, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2)
+    block = model._layout.block("A")
+    gf = mfem.ParGridFunction(block.fes)
+    gf.GetDataArray()[:] = np.arange(gf.Size(), dtype=float) + 1.0
+    t = mfem.Vector(block.fes.GetTrueVSize())
+    gf.GetTrueDofs(t)
+    sel.select_attribute(model, 2)
+    sel.set_dof_value(model, "A", gf, location="elem")
+    dofs, values = model._dof_values.essential()
+    assert MPI.COMM_WORLD.allreduce(len(dofs)) > 0   # (a rank may own none of them)
+    assert np.allclose(values, np.asarray(t.GetDataArray())[dofs - block.offset])

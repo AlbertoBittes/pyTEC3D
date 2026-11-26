@@ -300,11 +300,6 @@ class DofField:
         """A scalar DOF (the library flag ``"scalar": true``): one unknown per instance, a material of its domains."""
         return self.fec == "scalar"
 
-    @property
-    def scalar_family(self) -> bool:
-        """H1 / L2: one scalar block per component (the collection holds scalar functions)."""
-        return self.fec in ("H1", "L2")
-
 
 @dataclass(frozen=True)
 class Operand:
@@ -549,10 +544,6 @@ class ElementType:
     def law_input(self, name: str) -> OutputField:
         """The field a nonlinear law reads as its input: the output field, or its ``law_inputs`` redefinition."""
         return self.law_inputs.get(name) or self.output_fields[name]
-
-    def fields_in(self, domain: str) -> list[DofField]:
-        """The DOF fields that exist in a domain."""
-        return [f for f in self.dof_fields.values() if domain in f.domains]
 
     def forms(self) -> tuple[str, ...]:
         """The forms it has kernels of."""

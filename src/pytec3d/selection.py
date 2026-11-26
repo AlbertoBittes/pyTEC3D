@@ -956,7 +956,8 @@ def set_dof_value(model: Any, field: str, value: Any, material: Any = None, loca
         model: The loaded model (or its solver).
         field: The field (or a component block, ``A_z``).
         value: A number (a vector for ND / RT fields, or a vector field's components), one per selected vertex
-            (``vertex``), a function of the coordinates (``elem``); None frees the DOFs.
+            (``vertex``), a function of the coordinates or a grid function of the field's space - the field by its
+            DOFs (``elem``); None frees the DOFs.
         material: The instance of scalar DOFs (``location=None``).
         location: None, "vertex" or "elem".
         component: One component of a vector H1 field; None: all.

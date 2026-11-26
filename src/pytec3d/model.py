@@ -210,7 +210,7 @@ class Model:
                 hint = (" (the formulation and the order are given to the solver - Solver(formulation, order) -, the "
                         "real constants are material properties, the domain is the material's 'domain')")
             elif "dof_couplings" in unknown:
-                hint = " (the DOF couplings are retired: circuit equations pending)"
+                hint = " (the DOF couplings are retired: scalar DOFs per material, pytec3d.circuit)"
             elif "coordinate_systems" in unknown:
                 hint = (" (the coordinate systems are set by the analysis on element selections, before loading: "
                         "selection.set_coordinate_system)")

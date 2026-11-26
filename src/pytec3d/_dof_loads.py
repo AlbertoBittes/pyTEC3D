@@ -180,7 +180,8 @@ class DofValues:
         Args:
             field: The field (scalar DOFs; an H1 field at vertices; any field on elements).
             value: The value: a number (a vector for an ND / RT field, or a vector field's components), one per
-                vertex (``vertex``), or a function of the coordinates (``elem``); None frees the DOFs.
+                vertex (``vertex``), a function of the coordinates or a grid function of the field's space (its
+                DOFs; ``elem``); None frees the DOFs.
             material: An instance of scalar DOFs (``location=None``).
             location: None (an instance), "vertex" or "elem".
             vertices: The selected local vertices (a mask), for ``vertex``.
@@ -257,6 +258,12 @@ class DofValues:
         tdofs = np.unique(ltdof[marker & (ltdof >= 0)])
         if value is None:
             return tdofs, None
+        if isinstance(value, mfem.GridFunction):   # the field by its DOFs (a grid function of the block's space)
+            if value.FESpace().GetVSize() != block.fes.GetVSize():
+                raise ModelError(f"set_dof_value({block.name}): a grid function of another space")
+            t = mfem.Vector(block.fes.GetTrueVSize())
+            value.GetTrueDofs(t)
+            return tdofs, np.asarray(t.GetDataArray())[tdofs].copy()
         value = self._component(block, value)
         fixed = None if callable(value) else np.asarray(value, dtype=float)
         if fixed is not None and fixed.ndim == 0 and float(fixed) == 0.0:
