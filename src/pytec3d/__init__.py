@@ -6,6 +6,8 @@
 * :mod:`pytec3d.selection` - selections (elements, boundary elements, vertices), attributes, attribute sets,
   generated boundaries, boundary conditions, loads, values, probes, integrals;
 * :mod:`pytec3d.periodic` - :class:`~pytec3d.periodic.PeriodicBoundary`;
+* :mod:`pytec3d.circuit` - :class:`~pytec3d.circuit.Circuit`, the circuits of the coils and conductors (modified
+  nodal analysis: sources, resistors, inductors, capacitors, coils in series and in parallel);
 * :mod:`pytec3d.locate` - :class:`~pytec3d.locate.PointLocator`, field values at physical points (probes);
 * :mod:`pytec3d.convert` - the mesh format converter (ANSYS .cdb, VTU, Gmsh -> the model files);
 * :mod:`pytec3d.coordinate_system` - Cartesian, cylindrical and spherical coordinate systems;

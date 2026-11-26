@@ -57,7 +57,7 @@ from ._blocks import Block, BlockLayout
 from ._coefficients import Coefficients, Value
 from ._mfem import MfemHelpers, mfem
 from ._native import Native
-from .errors import LoweringError
+from .errors import LoweringError, ModelError
 from .model import Model, Region
 
 
@@ -142,6 +142,8 @@ class Forms:
         self._assembled: dict[str, bool] = {}
         #: The matrices of each bilinear form (static plus dynamic part) since its last update.
         self._matrices: dict[str, dict[tuple[int, int], Any]] = {}
+        #: The circuit's stamps as block matrices, by form (made on first use; None: not yet).
+        self._circuit_cache: dict[str, dict[tuple[int, int], Any]] | None = None
         #: The diagonal of structural zeros of each block (see :meth:`combined`).
         self._zeros: dict[int, Any] = {}
         for key, group in self._groups().items():
@@ -207,11 +209,11 @@ class Forms:
                    for q in self.quantities.get(self.resolve(form), {}).get((block, block), ()))
 
     def has(self, form: str) -> bool:
-        """Whether a form has any kernel on the model."""
+        """Whether a form has any kernel (or circuit stamp) on the model."""
         if form == "F":
-            return bool(self.linear)
+            return bool(self.linear) or self.layout.circuit is not None
         form = self.resolve(form)
-        return bool(self.bilinear[form]) or bool(self.dynamic[form])
+        return bool(self.bilinear[form]) or bool(self.dynamic[form]) or bool(self._circuit_matrices(form))
 
     def matrices(self, form: str) -> dict[tuple[int, int], Any]:
         """The matrices of a bilinear form, block pair by block pair. Collective.
@@ -229,6 +231,8 @@ class Forms:
             mats = dict(self._static_matrices[form])
             for key, bf in self.dynamic[form].items():
                 D = self._reduced(key, bf.ParallelAssemble())
+                mats[key] = D if key not in mats else mfem.ParAdd(mats[key], D)
+            for key, D in self._circuit_matrices(form).items():   # the circuit's stamps (constant)
                 mats[key] = D if key not in mats else mfem.ParAdd(mats[key], D)
             self._matrices[form] = mats
         return self._matrices[form]
@@ -312,7 +316,61 @@ class Forms:
         for i, t in [*self.model._boundary_loads.vectors(), *self.model._point_loads.vectors()]:
             blk = self.layout.blocks[i]   # (the boundary fluxes, the point loads)
             data[blk.offset:blk.offset + blk.size] += t.GetDataArray()
+        circuit = self.layout.circuit
+        if circuit is not None:   # the circuit's sources (their values now)
+            blk = self.layout.block(circuit.NAME)
+            if blk.size:
+                data[blk.offset:blk.offset + blk.size] += circuit.rhs()
         return b
+
+    def _circuit_matrices(self, form: str) -> dict[tuple[int, int], Any]:
+        """The circuit's stamps of a form, by block pair (HypreParMatrix: the rows of the first rank), made once.
+        Collective.
+
+        Raises:
+            ModelError: If a coil's material is not an instance of a scalar DOF field with a point load (its
+                current), or of several.
+        """
+        circuit = self.layout.circuit
+        if circuit is None:
+            return {}
+        if self._circuit_cache is None:
+            self._circuit_cache = self._circuit_stamps(circuit)
+        return self._circuit_cache.get(form, {})
+
+    def _circuit_stamps(self, circuit: Any) -> dict[str, dict[tuple[int, int], Any]]:
+        """The circuit's stamps as block matrices, by form. Collective."""
+        layout, etype, comm = self.layout, self.model.element_type, self.model.comm
+        currents = {spec.field: spec.sign for spec in etype.point_loads.values()
+                    if spec.field in layout.fields and layout.fields[spec.field].scalar}
+
+        def instance(material: int) -> tuple[str, int, int, str]:
+            found = [f for f in currents if material in layout.fields[f].instances]
+            if len(found) != 1:
+                raise ModelError(f"circuit: material {material} is an instance of {len(found)} scalar DOF fields "
+                                 f"with a current (the point loads {sorted(currents)}): one is needed")
+            name = found[0]
+            diagonal = {k.form for k in etype.kernels
+                        if k.trial is not None and k.test.field == name and k.trial.field == name}
+            form = "C" if "C" in diagonal and "K" not in diagonal else "K"   # (time-integrated: the integral)
+            return name, layout.fields[name].instances.index(material), currents[name], form
+
+        out: dict[str, dict[tuple[int, int], Any]] = {}
+        for (form, test, trial), entries in circuit.stamps(instance).items():
+            bt, bu = layout.block(test), layout.block(trial)
+            rows = np.array([e[0] for e in entries], dtype=np.int64)
+            cols = np.array([e[1] for e in entries], dtype=np.int64)
+            vals = np.array([e[2] for e in entries], dtype=float)
+            if bt.size == 0:   # (the other ranks: no rows)
+                rows, cols, vals = rows[:0], cols[:0], vals[:0]
+            keys, inverse = np.unique(rows * max(bu.size, 1) + cols, return_inverse=True)   # (duplicates summed)
+            vals = np.bincount(np.asarray(inverse).reshape(-1), weights=vals, minlength=len(keys))
+            rows, cols = keys // max(bu.size, 1), keys % max(bu.size, 1)
+            row_ptr = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=bt.size))]).astype(np.int32)
+            A = MfemHelpers.hypre_csr(comm, row_ptr, cols, vals, bu.size)
+            out.setdefault(form, {})[(bt.index, bu.index)] = A
+        # (every rank makes the same matrices: the stamps are known everywhere, the rows on the first rank)
+        return out
 
     def _reduced(self, key: tuple[int, int], A: Any) -> Any:
         """A block matrix on the layout's unknowns: P_t^T A P_u for the scalar DOF blocks (their prolongations),

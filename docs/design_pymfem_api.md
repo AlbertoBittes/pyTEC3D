@@ -28,6 +28,7 @@ does not need are private.
 | ``pytec3d.model`` | ``Model``: ``read``, ``write``, ``check_data``, ``data``, ``mesh``, ``comm``, ``materials`` / ``set_materials``, ``add_array`` / ``array`` / ``has_array``, ``coupling``, ``refine``; read-only ``loaded``, ``element_type``, ``order``, ``lz``, ``distributed`` |
 | ``pytec3d.selection`` | the selection commands (``select``, ``select_pos``, ``select_ext``, ``nsle``, ``cm`` / ``cmsel``, ...), the values (``set_material``, ``set_boundary_condition``, ``set_load``) and the readings (``get_values``, ``get_selection_values``, ``get_values_at``, ``integrate``): module functions, as in the analyses |
 | ``pytec3d.periodic`` | ``PeriodicBoundary(model, dx, dy, dz, coordinate_system)`` |
+| ``pytec3d.circuit`` | ``Circuit``: ``coil(material, nodes)``, ``resistor`` / ``inductor`` / ``capacitor`` / ``voltage_source`` / ``current_source``, ``set_source``, ``attach(model)`` (before loading), ``values(solver)`` |
 | ``pytec3d.coordinate_system`` | the coordinate systems; ``CoordinateSystem.from_dict`` / ``to_dict`` (model data) |
 | ``pytec3d.convert`` | ``MeshConverter.cdb_to_vtu`` / ``to_mfem``; ``python -m pytec3d.convert FILE`` |
 | ``pytec3d.locate`` | ``PointLocator.probe(gf, points)``: any grid function at physical points (GSLIB, parallel) |
@@ -240,7 +241,23 @@ Roadmap:
    kernels compared local essential DOFs - a scalar DOF fixed or freed changes them on the first rank only (a hang):
    the reuse is decided on every rank now. **Open:** ``CSG`` (a current along mesh edges, on edge A) and ``VLTG`` (on
    edge T) of the old library are loads on edge DOFs - neither a vertex nor an instance; with the circuit block or
-   when needed. **Next:** the circuit block (R_c: coils in series / parallel), the cut layers on scalar DOFs.
+   when needed.
+
+   **Done (2026-11-26): the circuit block and fixed DOFs on the selection.** ``pytec3d.circuit.Circuit`` (modified
+   nodal analysis): nodes (0 the ground), branches - ``coil(material, nodes)`` (a model instance: the scalar DOF
+   field with a point load, VOLT of a coil / V of a 2D conductor), resistors, inductors, capacitors, voltage and
+   current sources (``set_source`` between steps). Given before loading (``attach``): one more layout block
+   ``CIRCUIT`` on the first rank (node potentials, then the currents of the coils, voltage sources, inductors). The
+   instance's row gets ``- sign I_k`` (its current: the branch's); KCL at the nodes; KVL ``phi_a - phi_b - VOLT_k``
+   (in the form of the field's diagonal kernel: C for the time-integrated types), ``= U``, ``- L dI/dt``. Stamps as
+   block HypreParMatrix on the first rank, added to the forms (constant), sources to F. The field split merges the
+   consecutive dense fields (scalar DOFs + circuit) into one exact block (the MNA rows alone are singular). Tests:
+   a current source, U + R + coil, coils in series / parallel, an R-L transient (backward Euler exact), Elem2 vs
+   Elem0. ``set_dof_value(..., location="vertex" | "elem", component=)``: the vertex DOFs of the selected vertices
+   (H1: a gauge), every DOF of the selected elements' closure (any field, the value projected: ``T = 0`` in the
+   conductors of a static step; freed for the transient); the mesh's DOFs when set (after a refinement: set again,
+   else an error). **Next:** migrate the benchmark drivers (wt-bench-pymfem) and validate; then the cut layers on
+   scalar DOFs.
 
    **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
    _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on

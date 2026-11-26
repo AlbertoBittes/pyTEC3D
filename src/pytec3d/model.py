@@ -107,6 +107,8 @@ class Model:
         self._source: Any = None
         #: The root file of the model files the model was read from (None: made in the script).
         self._files: Path | None = None
+        #: The circuit (pytec3d.circuit.Circuit.attach), given before loading; None: none.
+        self._circuit: Any = None
         #: The coordinate systems of the element frames (selection.set_coordinate_system), by frame index: 0 is the
         #: global system (None). Analysis data: not in the model files.
         self._coordinate_systems: list[Any] = [None]

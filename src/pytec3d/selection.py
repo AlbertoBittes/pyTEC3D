@@ -939,23 +939,36 @@ def set_point_load(model: Any, name: str, value: Any, material: Any = None) -> N
     target._point_loads.set(name, value, vertices, material)
 
 
-def set_dof_value(model: Any, field: str, value: Any, material: Any) -> None:
-    """Fix a scalar DOF at an instance (an essential DOF): ``VOLT`` of a voltage-driven coil, ``V`` of a grounded
-    conductor. None frees it. Analysis data: may change between the steps; not saved.
+def set_dof_value(model: Any, field: str, value: Any, material: Any = None, location: str | None = None,
+                  component: Any = None) -> None:
+    """Fix DOFs by value (essential DOFs, after the boundary conditions: they win). None frees them. Analysis data:
+    may change between the steps (``T = 0`` in the conductors of a static step, freed for the transient); not saved.
+
+    * ``location=None``: a scalar DOF at an instance (``material=``): ``VOLT`` of a voltage-driven coil, ``V`` of a
+      grounded conductor;
+    * ``location="vertex"``: the vertex DOFs of the selected vertices of an H1 field (a gauge: V = 0 at one vertex);
+    * ``location="elem"``: every DOF of the selected elements of any field (their closure - the edges and faces of
+      the elements too; synchronized over the ranks), the value projected on the field's space.
+
+    The vertices and elements are those of the mesh when the DOFs are fixed: fix them again after a refinement.
 
     Args:
         model: The loaded model (or its solver).
-        field: The scalar DOF field.
-        value: The value; None frees it.
-        material: The instance (the material).
+        field: The field (or a component block, ``A_z``).
+        value: A number (a vector for ND / RT fields, or a vector field's components), one per selected vertex
+            (``vertex``), a function of the coordinates (``elem``); None frees the DOFs.
+        material: The instance of scalar DOFs (``location=None``).
+        location: None, "vertex" or "elem".
+        component: One component of a vector H1 field; None: all.
 
     Raises:
-        ModelError: If the model is not loaded, the field is not scalar DOFs of the model, or the material is not one
-            of its instances.
+        ModelError: If the model is not loaded, or the field, location, instance or value does not fit.
     """
-    target = Selection.of(model).model
+    selection = Selection.of(model)
+    target = selection.model
     target._require_loaded()
-    target._dof_values.set(field, value, material)
+    target._dof_values.set(field, value, material, location, selection.masks["vertex"], selection.masks["elem"],
+                           component)
 
 
 def set_load(model: Any, name: str, value: Any, component: int | None = None) -> None:

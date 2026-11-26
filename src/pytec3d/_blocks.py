@@ -16,6 +16,8 @@
   (``FieldLayout.prolongation``: element -> its material's unknown, 0 / 1): the block matrices P_t^T A P_u, the
   right-hand side P^T b, the field x = P y. The unknowns are owned by the first rank, in increasing material order
   (``FieldLayout.instances``).
+* The circuit (pytec3d.circuit, given to the model before loading): one more block ``CIRCUIT``, after the fields - its
+  unknowns (node potentials, branch currents) on the first rank; no space (fec "circuit").
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ class FieldLayout:
 
     #: The name of the field (``A``, ``V``, ``T``).
     name: str
-    #: Its collection: "H1", "ND", "RT", "L2" or "scalar" (scalar DOFs).
+    #: Its collection: "H1", "ND", "RT", "L2", "scalar" (scalar DOFs) or "circuit" (the circuit's unknowns).
     fec: str
     #: Its components (H1 / L2 vector or tensor fields: ``("x", "y", "z")``); empty for a scalar, ND or RT field.
     components: tuple[str, ...]
@@ -152,6 +154,18 @@ class BlockLayout:
                 block_name = f"{name}_{comp}" if comp else name
                 self.blocks.append(Block(len(self.blocks), block_name, field, comp, offset, size))
                 offset += size
+        if getattr(model, "_circuit", None) is not None:   # the circuit's unknowns, on the first rank
+            from .circuit import CircuitBlock
+            #: The circuit's unknowns (None without a circuit).
+            self.circuit = CircuitBlock(model._circuit)
+            size = self.circuit.size if model.comm.Get_rank() == 0 else 0
+            field = FieldLayout(CircuitBlock.NAME, "circuit", (), (), None, np.zeros(0, dtype=bool),
+                                np.zeros(0, dtype=np.int32))
+            self.fields[CircuitBlock.NAME] = field
+            self.blocks.append(Block(len(self.blocks), CircuitBlock.NAME, field, "", offset, size))
+            offset += size
+        else:
+            self.circuit = None
         #: Shape (blocks + 1,): the first local true DOF of each block, then the size of the block vector.
         self.offsets = np.array([b.offset for b in self.blocks] + [offset], dtype=np.int64)
         #: The blocks by name.

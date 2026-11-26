@@ -137,3 +137,74 @@ def test_errors():
     n = len(sel.selected(model, "vertex"))   # (the local vertices: 9 serial, a share of them per rank)
     with pytest.raises(ModelError, match=f"for {n} vertices"):
         sel.set_point_load(model, "AMPS", np.ones(n + 2))
+
+
+def test_t_fixed_on_the_conductor_in_a_static_step():
+    """T-phi with a conductor (x < 0.5) in the uniform field H0 e_z (PHI = -H0 z on the box): a static step with T = 0
+    on the conductor's elements (location="elem": every edge DOF of their closure) gives PHI = -H0 z exactly; freed,
+    a transient step converges."""
+    H0 = 1.0e3
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
+    solver = Solver("Elem12", order=1)
+    solver.load_model(cartesian_model(3, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2))
+    sel.set_boundary_condition(solver, "PHI", lambda x: -H0 * x[:, 2], boundary=[1, 2, 3, 4, 5, 6])
+    sel.select_attribute(solver, 2)
+    sel.set_dof_value(solver, "T", 0.0, location="elem")
+    _static(solver)
+    system = solver.system
+    assert _max_error(system.gridfunction("PHI"), lambda p: -H0 * p[2]) < 1e-9 * H0
+    t = system.gridfunction("T")
+    assert MPI.COMM_WORLD.allreduce(float(np.abs(t.GetDataArray()).max(initial=0.0)), op=MPI.MAX) < 1e-12
+    sel.set_dof_value(solver, "T", None, location="elem")
+    sel.set_boundary_condition(solver, "PHI", lambda x: -2 * H0 * x[:, 2], boundary=[1, 2, 3, 4, 5, 6])
+    solver.time_step.update(time=solver.time + 1e-3, theta=1.0, transient_effects=True)
+    solver.solve()
+    assert system.info.converged
+    solver.close()
+
+
+def test_a_vertex_gauge_and_element_values():
+    """Edge A-V, a conductor (x < 0.5): V = 0 at one vertex of the conductor (location="vertex", the old point gauge)
+    in a transient step; then V fixed to a function on the conductor's elements: its interpolation at their nodes."""
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
+    solver = Solver("Elem8", order=1)
+    solver.load_model(cartesian_model(3, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2))
+    sel.set_boundary_condition(solver, "A", lambda x: np.stack([-x[:, 1], x[:, 0], 0 * x[:, 0]], axis=1),
+                               boundary=[1, 2, 3, 4, 5, 6])
+    sel.select_position(solver, 0, (-1e-9, 1e-9), location="vertex")
+    sel.select_position(solver, 1, (-1e-9, 1e-9), mode="r", location="vertex")
+    sel.select_position(solver, 2, (-1e-9, 1e-9), mode="r", location="vertex")   # the vertex (0, 0, 0)
+    sel.set_dof_value(solver, "V", 0.0, location="vertex")
+    solver.time_step.update(time=1e-3, theta=1.0, transient_effects=True)
+    solver.solve()
+    assert solver.system.info.converged
+    v0 = sel.get_values_at(solver, "V", np.array([[0.0, 0.0, 0.0]]))
+    assert abs(float(np.ravel(v0)[0])) < 1e-12
+    sel.select_attribute(solver, 2)
+    sel.set_dof_value(solver, "V", lambda x: 1.0 + x[:, 0] + 2 * x[:, 1], location="elem")
+    dofs, values = solver.model._dof_values.essential()
+    n = MPI.COMM_WORLD.allreduce(len(dofs))
+    assert n == 18   # the 2 x 3 x 3 vertices of the conductor's closure (order 1: V's DOFs; the gauge among them)
+    assert np.all(values >= 1.0 - 1e-12) and np.all(values <= 1.0 + 0.5 + 2.0 + 1e-12)
+    solver.close()
+
+
+def test_dof_value_errors():
+    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
+    model = cartesian_model(3, 8, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2)
+    sel.select_all(model)
+    with pytest.raises(ModelError, match="H1 fields"):
+        sel.set_dof_value(model, "A", [0.0, 0.0, 0.0], location="vertex")
+    with pytest.raises(ModelError, match="location None"):
+        sel.set_dof_value(model, "V", 0.0, location="edge")
+    with pytest.raises(ModelError, match="not material="):
+        sel.set_dof_value(model, "V", 0.0, material=2, location="elem")
+    solver = _coil_solver()
+    with pytest.raises(ModelError, match="fixed at an instance"):
+        sel.set_dof_value(solver, "VOLT", 1.0, location="elem")
+    solver.close()
+    sel.select_attribute(model, 2)
+    sel.set_dof_value(model, "A", 0.0, location="elem")
+    model.refine(nonconforming=False)
+    with pytest.raises(ModelError, match="set it again"):
+        model._dof_values.essential()

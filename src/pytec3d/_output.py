@@ -83,6 +83,8 @@ class Writer:
         #: The grid functions of the collection, by name: DOF fields and output fields.
         self.gridfunctions: dict[str, Any] = {}
         for field_name, field in system.layout.fields.items():
+            if field.fec == "circuit":   # (no space: the circuit's values are Circuit.values)
+                continue
             blocks = system.layout.field_blocks(field_name)
             if field.fec in ("H1", "L2") and len(blocks) > 1:   # the components as one vector grid function
                 self._register(field_name, mfem.ParGridFunction(self._space(field.fes, len(blocks))))
@@ -100,6 +102,8 @@ class Writer:
         """Set the grid functions to the current state of the system. Collective."""
         s = self.system
         for name, field in s.layout.fields.items():
+            if field.fec == "circuit":
+                continue
             blocks = s.layout.field_blocks(name)
             if field.fec in ("H1", "L2") and len(blocks) > 1:
                 data = self.gridfunctions[name].GetDataArray()

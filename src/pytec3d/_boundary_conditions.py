@@ -77,8 +77,8 @@ class BoundaryConditions:
         """
         attributes = self.attributes(boundary)
         for block in self.blocks(field, component):
-            if block.field.fec in ("L2", "scalar"):
-                what = "scalar DOFs" if block.field.scalar else "an L2 field"
+            if block.field.fec in ("L2", "scalar", "circuit"):
+                what = {"scalar": "scalar DOFs", "circuit": "the circuit"}.get(block.field.fec, "an L2 field")
                 raise ModelError(f"{block.name} is {what}: no boundary DOFs (conditions in regions and on scalar DOFs: "
                                  f"pending)")
             kept = []

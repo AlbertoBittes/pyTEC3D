@@ -9,8 +9,10 @@ preconditioned: the tolerance on the true residual) with a block diagonal precon
 * its preconditioner is that of a single field: AMS (ND; singular when the field has no mass-type term on its
   diagonal; with one - usually on the conductors only, a curl-curl block singular in the air -, AMS works on the block
   with its diagonal scaled by 1 + ``FieldSplit.AMS_REGULARIZATION``: an SPD preconditioner of the exact block), ADS
-  (RT in 3D; AMS in 2D), BoomerAMG (H1 - its components as a system -, L2), and an exact dense solve for a global
-  field (one unknown per instance: a few, gathered on every rank);
+  (RT in 3D; AMS in 2D), BoomerAMG (H1 - its components as a system -, L2); the consecutive dense fields - the
+  scalar DOFs (one unknown per instance) and the circuit's unknowns - together one block, solved exactly (a few
+  unknowns, gathered on every rank: the circuit's rows alone are singular, its voltage sources' and coils' KVL rows
+  have no diagonal of their own);
 * MFEM's BlockDiagonalPreconditioner applies them on the fields' contiguous ranges of the vector.
 
 As an MFEM Solver, ``SetOperator`` rebuilds it for a new matrix (the Jacobians of Newton's method: the matrix itself
@@ -49,6 +51,8 @@ class FieldSplit(mfem.Solver):
         """
         #: (field, local start, local end) of each field in the system's vector.
         self.ranges = self.field_ranges(system)
+        #: The preconditioner's blocks: (fields, local start, local end) - the consecutive dense fields merged.
+        self.groups = self.dense_groups(system, self.ranges)
         mfem.Solver.__init__(self, self.ranges[-1][2])
         #: The system.
         self.system = system
@@ -82,6 +86,27 @@ class FieldSplit(mfem.Solver):
             out.append((name, blocks[0].offset, blocks[-1].offset + blocks[-1].size))
         return out
 
+    @staticmethod
+    def dense_groups(system: Any, ranges: list[tuple[str, int, int]]) -> list[tuple[tuple[str, ...], int, int]]:
+        """The blocks of the preconditioner: one per field, the consecutive dense ones (scalar DOFs, the circuit)
+        merged into one.
+
+        Args:
+            system: The system.
+            ranges: The fields' ranges (:meth:`field_ranges`).
+
+        Returns:
+            (fields, local start, local end) of each block.
+        """
+        dense = {name for name, f in system.layout.fields.items() if f.fec in ("scalar", "circuit")}
+        out: list[tuple[tuple[str, ...], int, int]] = []
+        for name, lo, hi in ranges:
+            if out and name in dense and out[-1][0][-1] in dense:
+                out[-1] = (out[-1][0] + (name,), out[-1][1], hi)
+            else:
+                out.append(((name,), lo, hi))
+        return out
+
     def SetOperator(self, op: Any) -> None:
         """Rebuild the preconditioner for the system's current matrix, if it changed (MFEM's interface)."""
         A = self.system.current_matrix
@@ -96,21 +121,21 @@ class FieldSplit(mfem.Solver):
         """
         self._matrix = A
         layout = self.system.layout
-        offsets = MfemHelpers.int_array([r[1] for r in self.ranges] + [self.ranges[-1][2]])
+        offsets = MfemHelpers.int_array([g[1] for g in self.groups] + [self.groups[-1][2]])
         bdp = mfem.BlockDiagonalPreconditioner(offsets)
         kept: list[Any] = [offsets, A]
         n = A.Height()
         chosen = []
-        for k, (name, lo, hi) in enumerate(self.ranges):
+        for k, (names, lo, hi) in enumerate(self.groups):
             S = MfemHelpers.injection(self.comm, n, lo, hi)
             Aff = mfem.RAP(A, S)
-            field = layout.fields[name]
-            blocks = layout.field_blocks(name)
+            field = layout.fields[names[0]]
+            blocks = [b for name in names for b in layout.field_blocks(name)]
             singular = not any(self.system.forms.has_mass(self.weights, b.index) for b in blocks)
             solver = self._solver(field, blocks, Aff, singular, kept)
             bdp.SetDiagonalBlock(k, solver)
             kept += [S, Aff, solver]
-            chosen.append((name, field.fec, type(solver).__name__, singular))
+            chosen.append(("+".join(names), field.fec, type(solver).__name__, singular))
         self.bdp = bdp
         self._kept = kept
         if Log.enabled(logging.DEBUG):
@@ -133,10 +158,10 @@ class FieldSplit(mfem.Solver):
             kept: The objects to keep alive, extended.
 
         Returns:
-            A dense solve (global), AMS (ND; RT in 2D), ADS (RT in 3D) or BoomerAMG (H1, L2).
+            A dense solve (scalar DOFs, the circuit), AMS (ND; RT in 2D), ADS (RT in 3D) or BoomerAMG (H1, L2).
         """
         fec = field.fec
-        if fec == "scalar":
+        if fec in ("scalar", "circuit"):
             return _DenseSolve(A, self.comm)
         if fec == "ND":
             return self._ams(field, A, singular, kept)
