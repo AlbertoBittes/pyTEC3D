@@ -13,7 +13,8 @@ from typing import Any
 
 import numpy as np
 
-from ._mfem import MfemHelpers, mfem
+from ._mfem import mfem
+from ._native import Native
 from .errors import ModelError
 from .model import Model
 
@@ -41,11 +42,11 @@ class Quadrature:
         #: The loaded model.
         self.model = model
         #: The order of the rules.
-        self.order = int(order) if order is not None else 2 * model.order + model._topology.mesh_order
+        self.order = int(order) if order is not None else 2 * model.order + model._spaces.mesh_order
         #: MFEM's QuadratureSpace of the rules.
         self.space = mfem.QuadratureSpace(mesh, self.order)
         #: The MFEM geometry of each local element.
-        self.geometry = model._topology.geometries("elem")   # (collective: on every rank, with elements or not)
+        self.geometry = model._spaces.element_geometries()
         counts = np.zeros(ne, dtype=np.int64)
         for g in np.unique(self.geometry):
             counts[self.geometry == g] = self.rule(int(g)).GetNPoints()
@@ -57,12 +58,8 @@ class Quadrature:
             raise ModelError(f"quadrature: {self.size} points counted, {self.space.GetSize()} in the QuadratureSpace")
         #: The local element of each point.
         self.element = np.repeat(np.arange(ne), counts)
-        pairs = (np.unique(np.stack([self.geometry, model._attributes], axis=1), axis=0) if ne
-                 else np.zeros((0, 2), dtype=np.int64))
-        #: The (element geometry, attribute) pairs of the whole mesh, sorted.
-        self._pairs = np.unique(np.concatenate(model.comm.allgather(pairs)).reshape(-1, 2), axis=0)
         #: The element geometries of the whole mesh.
-        self.geometries = [int(g) for g in np.unique(self._pairs[:, 0])]
+        self.geometries = sorted(set().union(*model.comm.allgather(set(np.unique(self.geometry).tolist()))))
         #: Whether the mesh has several element geometries: MFEM's quadrature interpolations of one geometry cannot
         #: be used (_outputs.py).
         self.mixed = len(self.geometries) > 1
@@ -108,32 +105,18 @@ class Quadrature:
         return self.coordinates[:, "xyz".index(name)]
 
     def weights(self) -> np.ndarray:
-        """The physical weight of every point: its rule's weight times the Jacobian determinant. Collective.
+        """The physical weight of every point: its rule's weight times the Jacobian determinant. Computed once.
 
-        Computed once. MFEM computes them on meshes of one element geometry: a mesh of several, per geometry on the
-        submesh of its attributes (each attribute has one geometry: the regions).
+        MFEM's ``QuadratureSpace::GetWeights`` takes one rule for all the elements (one geometry): the weights are
+        computed by the native helpers (Native.quadrature_weights), for any geometries.
 
         Returns:
             Shape (points,).
         """
-        if self._weights is not None:
-            return self._weights
-        if not self.mixed:
-            self._weights = np.asarray(self.space.GetWeights().GetDataArray()).copy() if self.size else np.zeros(0)
-            return self._weights
-        w = np.zeros(self.size)
-        for g in self.geometries:
-            attributes = MfemHelpers.int_array(self._pairs[self._pairs[:, 0] == g, 1].astype(np.int32))
-            sub = mfem.ParSubMesh.CreateFromDomain(self.model.mesh, attributes)
-            sub.EnsureNodes()   # (collective: on every rank, with elements of the geometry or not)
-            space = mfem.QuadratureSpace(sub, self.order)
-            if sub.GetNE():
-                parents = np.asarray(sub.GetParentElementIDMap().GetDataArray(), dtype=np.int64)
-                n = self.rule(g).GetNPoints()
-                idx = (self.offsets[parents][:, None] + np.arange(n)).reshape(-1)
-                w[idx] = np.asarray(space.GetWeights().GetDataArray())
-        self._weights = w
-        return w
+        if self._weights is None:
+            self._weights = (np.asarray(Native.quadrature_weights(self.space).GetDataArray()).copy() if self.size
+                             else np.zeros(0))
+        return self._weights
 
     def rule(self, geometry: int) -> Any:
         """The integration rule of an element geometry: the one of the QuadratureSpace.

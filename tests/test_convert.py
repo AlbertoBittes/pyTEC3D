@@ -27,10 +27,9 @@ def test_vtu_to_mfem(tmp_path):
     stored = ModelFiles.read(root)
     attributes = np.asarray(stored.mesh.GetAttributeArray()).reshape(-1)
     assert np.array_equal(attributes, grid.cell_data["material"])             # attribute = material
-    coil = np.asarray(stored.arrays[("elem", "COIL")].GetDataArray())
+    coil = np.asarray(stored.arrays["COIL"].GetDataArray())
     assert np.array_equal(coil, grid.cell_data["COIL"])
-    bottom = np.asarray(stored.arrays[("node", "BOTTOM")].GetDataArray())     # VTK point i = MFEM vertex i
-    assert np.array_equal(bottom, grid.point_data["BOTTOM"]) and stored.data == {}
+    assert list(stored.arrays) == ["COIL"] and stored.data == {}             # point data dropped
 
 
 def test_linear_corner_grid():

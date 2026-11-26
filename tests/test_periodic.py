@@ -1,5 +1,6 @@
 """Periodic boundaries (pytec3d.periodic.PeriodicBoundary): the selected vertices identified with their images
-(a translation, a rotation in a cylindrical system) on the serial model, the arrays carried."""
+(a translation, a rotation in a cylindrical system) on the serial model; the element arrays, the attributes, the
+boundary elements and the attribute sets carried."""
 
 import numpy as np
 import pytest
@@ -13,26 +14,30 @@ from pytec3d.periodic import PeriodicBoundary  # noqa: E402
 
 def _dofs(model, order):
     """The H1 DOFs of the serial model (every rank holds all of it: no sum over the ranks)."""
-    return model._topology.space("h1", order).GetNDofs()
+    return model._spaces.space("h1", order).GetNDofs()
 
 
 def _select_y(model, y):
-    sel.select_pos(model, 1, (y - 1e-9, y + 1e-9), location="node")
+    sel.select_position(model, 1, (y - 1e-9, y + 1e-9), location="vertex")
 
 
 def test_translation_carries_the_arrays():
     model = cartesian_model(2, n=3)              # at least three elements across the period
-    model.add_array("elem", "w", np.arange(model.mesh.GetNE(), dtype=float))
-    x = model._topology.centres("node")
-    model.add_array("node", "f", np.where(np.isclose(x[:, 0], 0.0), 1.0, -1.0))
+    model.add_array("w", np.arange(model.mesh.GetNE(), dtype=float))
+    sel.select_attribute(model, 2)                              # x < 0.5: its interface and a set, carried
+    sel.set_attribute_set(model, "left")
+    sel.generate_boundary(model, 7, other="interior")
+    sel.set_attribute_set(model, "interface", location="boundary")
+    nbe = model.mesh.GetNBE()
     _select_y(model, 0.0)
     boundary = PeriodicBoundary(model, dy=1.0)   # y = 0 (masters) -> y = 1
     assert boundary.pairs == 4
     assert _dofs(model, 2) == 7 * 6              # the H1_2 nodes: the top row identified with the bottom one
-    assert np.array_equal(model.array("elem", "w"), np.arange(model.mesh.GetNE()))   # carried, element by element
-    f, x = model.array("node", "f"), model._topology.centres("node")
-    assert np.allclose(f, np.where(np.isclose(x[:, 0], 0.0), 1.0, -1.0))
-    assert not sel.selected_ids(model, "node").size                                    # the selection cleared
+    assert np.array_equal(model.array("w"), np.arange(model.mesh.GetNE()))   # carried, element by element
+    assert model.mesh.GetNBE() == nbe
+    assert sel.attribute_sets(model)["left"].tolist() == [2]
+    assert sel.attribute_sets(model, "boundary")["interface"].tolist() == [7]
+    assert not sel.selected(model, "vertex").size                          # the selection cleared
 
 
 def test_rotation_in_a_cylindrical_system():

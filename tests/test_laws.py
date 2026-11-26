@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, project
+from fem_models import cartesian_model, fix, project
 
 from pytec3d._coefficients import Coefficients
 from pytec3d._laws import Laws, LawSelection
@@ -125,9 +125,8 @@ def test_newton_on_two_materials_in_series():
     """A_z = 0 at x = 0, 1 at x = 1, free elsewhere: slopes b1 (law, x < 0.5), b2 (air) with b1 + b2 = 2 and
     H(b1) = nu0 b2; the FE solution is piecewise linear, exact (the curve interpolated as the law does)."""
     model = _model(n=4)
-    con = model._constraint("A_z")
-    con.fix_boundary([4], 0.0)
-    con.fix_boundary([2], 1.0)
+    fix(model, "A_z", [4], 0.0)
+    fix(model, "A_z", [2], 1.0)
     system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
     system.solve()
     lo, hi = 0.0, 2.0
@@ -168,11 +167,11 @@ def test_rate_of_the_law_output():
     model = _tphi_slab(h, b)
     system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
     assert system.output_rates == ("C",)
-    model._constraint("PHI").fix_boundary([1, 2, 3, 4], 0.0)
+    fix(model, "PHI", [1, 2, 3, 4], 0.0)
     dt, iterations = 0.01, []
     for step in range(1, 4):
         value = 2e4 * step
-        model._constraint("T").fix_boundary([1, 2, 3, 4], lambda p, v=value: np.array([0.0, v, 0.0]))
+        fix(model, "T", [1, 2, 3, 4], lambda p, v=value: np.array([0.0, v, 0.0]))
         states = [system.layout.vector() for _ in range(3)]
         for w, s in zip(states, (system.x, system.v, system.a)):
             w.GetDataArray()[:] = s.GetDataArray()

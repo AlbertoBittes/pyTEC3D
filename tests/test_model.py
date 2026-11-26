@@ -23,19 +23,17 @@ def test_materials_are_the_attributes_and_arrays():
     assert model.loaded is None
     with pytest.raises(ModelError, match="not loaded"):
         _ = model._layout
-    assert {r.geometry for r in model._regions} == {mfem.Geometry.SQUARE}
     assert [(r.attribute, r.material, r.domain) for r in model._regions] == [(1, 1, "NON_CONDUCTING"),
                                                                             (2, 2, "SOLID_CONDUCTOR")]
     materials = model.materials
     assert np.array_equal(materials, model._attributes)
     marker = model._marker([model._regions[1]])
     assert marker.GetDataArray().tolist() == [0, 1]
-    view = model.add_array("elem", "w", ncomp=3)
+    view = model.add_array("w", ncomp=3)
     view[:] = 1.5
-    assert model.array("elem", "w").shape == (model.mesh.GetNE(), 3) and (model._arrays[("elem", "w")]
-                                                                            .GetDataArray() == 1.5).all()
-    with pytest.raises(ModelError, match="no elem array"):
-        model.array("elem", "missing")
+    assert model.array("w").shape == (model.mesh.GetNE(), 3) and (model._arrays["w"].GetDataArray() == 1.5).all()
+    with pytest.raises(ModelError, match="no array"):
+        model.array("missing")
     # new material ids before loading: the attributes follow (attribute = material)
     model.data["materials"]["7"] = {"mur": 3.0, "domain": "SOLID_CONDUCTOR"}
     model.set_materials(np.where(materials == 2, 7, 1))
@@ -68,11 +66,12 @@ def test_material_parameters():
     assert "rho" not in p1   # (NON_CONDUCTING: no rho in Elem6)
     assert np.allclose(p2["mur"], np.diag([1.0, 2.0, 3.0]))
     assert np.isclose(p2["rho"], 1e-7 * np.eye(3)).all()
-    assert model._frame(model._regions[0]) is None   # no coordinate_system: the global system
+    assert not model._frames.any()   # no frame set: the global system
 
 
 def test_mixed_geometries_of_a_material():
-    """Triangles and quadrilaterals of one material: two regions, the material's attribute and one above."""
+    """Triangles and quadrilaterals of one material: one region, its attribute the material (the integrators take the
+    rule of each element's geometry: _native.py)."""
     text = """MFEM mesh v1.0
 
 dimension
@@ -102,8 +101,7 @@ vertices
     serial = mfem.Mesh(io.StringIO(text), 1, 0, True)
     mesh = mfem.ParMesh(MPI.COMM_WORLD, serial)
     model = Model(mesh, {"materials": {"3": {"mur": 1.0}, "5": {"mur": 1.0}}})
-    pairs = [(r.attribute, r.material, r.geometry) for r in model._regions]
-    # material 5: its lowest geometry keeps the attribute 5, its quadrilateral gets 6 (above every material)
-    assert pairs == [(3, 3, mfem.Geometry.SQUARE), (5, 5, mfem.Geometry.TRIANGLE), (6, 5, mfem.Geometry.SQUARE)]
+    assert [(r.attribute, r.material) for r in model._regions] == [(3, 3), (5, 5)]
     assert set(model.materials.tolist()) <= {3, 5}
+    assert np.array_equal(model.materials, model._attributes)
     assert np.array_equal(model._attributes, np.asarray(model.mesh.GetAttributeArray()).reshape(-1))

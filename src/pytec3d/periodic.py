@@ -1,13 +1,16 @@
 """Periodic boundaries: ``PeriodicBoundary(model, dx, dy, dz, coordinate_system)`` makes a (serial) model periodic.
 
-The master vertices are those of the current node selection (pytec3d.selection); each is shifted by (dx, dy, dz) in
+The master vertices are those of the current vertex selection (pytec3d.selection, ``location="vertex"``: e.g. by
+position, or ``nslb`` of the boundary elements of one side); each is shifted by (dx, dy, dz) in
 the local coordinates of the coordinate system (default: the global Cartesian system - a translation; a cylindrical
 system with dy in degrees: a rotation) and identified with the vertex at its image (a position match within the
 tolerance). MFEM's topological periodicity (``Mesh::MakePeriodic``) then joins the elements of both sides: H1 fields
 are continuous through the cut, Nedelec fields have the same circulation on the matched edges (exact at any order for
 scalars and edge fields; H1 vector fields under a rotation: an axisymmetric formulation, their components
 cylindrical). On the serial model, before it is loaded (Solver.load_model); once per model (the vertices of one
-boundary). The arrays (components, element loads) are carried onto the periodic mesh; the selection is cleared.
+boundary). The element arrays and frames, the attributes, the boundary elements and the attribute sets are carried
+onto the periodic mesh (MFEM's copy); the boundary elements of the two periodic sides stay, on the faces that the
+identification makes interior (two on each: conditions there are the user's choice); the selection is cleared.
 
 Topological periodicity cannot identify an element with itself: an element with faces on both cuts (a 90 degree
 quadrant meshed with one element around the rotation axis) is invalid. Sector meshes need at least two elements
@@ -17,11 +20,8 @@ two, the identified edges of a column join the same two vertices as an interior 
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 
-from ._entities import CSR
 from ._logging import Log
 from ._mfem import mfem
 from .coordinate_system import CoordinateSystem
@@ -40,7 +40,7 @@ class PeriodicBoundary:
         """Make a serial model periodic, before it is loaded.
 
         Args:
-            model: The serial model; its selected vertices (the node selection) are the masters.
+            model: The serial model; its selected vertices (``location="vertex"``) are the masters.
             dx: The shift of the masters along the first local coordinate.
             dy: Along the second one (a cylindrical system: an angle in degrees).
             dz: Along the third one.
@@ -60,11 +60,11 @@ class PeriodicBoundary:
         cs = (coordinate_system if coordinate_system is None or isinstance(coordinate_system, CoordinateSystem)
               else CoordinateSystem.from_dict(coordinate_system))
         mesh = model.mesh
-        x = np.zeros((mesh.GetNV(), 3))   # the vertex coordinates
-        x[:, : mesh.SpaceDimension()] = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(mesh.GetNV(), -1)[
-            :, : mesh.SpaceDimension()]
-        from .selection import selection_mask
-        masters = np.nonzero(selection_mask(model, "node")[model._topology.vertex_nodes()])[0]
+        from .selection import Selection
+        selection = Selection.of(model)
+        x = np.zeros((mesh.GetNV(), 3))   # the vertex positions (as the selection sees them)
+        x[:, : mesh.SpaceDimension()] = selection.positions("vertex")
+        masters = np.flatnonzero(selection.masks["vertex"])
         if not masters.size:
             raise ModelError("PeriodicBoundary: no vertex selected (the masters are the selected vertices)")
         images = x[masters] + shift if cs is None else cs.to_global(cs.to_local(x[masters]) + shift)
@@ -80,10 +80,10 @@ class PeriodicBoundary:
         #: The number of vertices identified with another.
         self.pairs = int(moved.sum())
         periodic = mfem.Mesh.MakePeriodic(mesh, mfem.vector_int(v2v.tolist()))
-        arrays = {key: self._carry(mesh, periodic, key[0], gf) for key, gf in model._arrays.items()}
-        model._setup(periodic, model.materials)   # (the same elements, in order)
-        for (location, name), values in arrays.items():
-            model.add_array(location, name, values)
+        arrays = {name: model.array(name).copy() for name in model._arrays}   # (the same elements, in order)
+        model._setup(periodic, model.materials, model._frames)
+        for name, values in arrays.items():
+            model.add_array(name, values)
         LOGGER.info("Periodic boundary: %s selected vertices, %s identified with their images (shift %s%s, "
                     "tolerance %g).", f"{masters.size:,}", f"{self.pairs:,}", shift.tolist(),
                     "" if cs is None else f" in {type(cs).__name__}", tolerance)
@@ -124,39 +124,6 @@ class PeriodicBoundary:
             best[better], dist[better] = cand[better], dd[better]
         best[dist > tolerance] = -1
         return best
-
-    @staticmethod
-    def _carry(mesh: Any, periodic: Any, location: str, gf: Any) -> np.ndarray:
-        """An array of a mesh carried onto its periodic mesh (the same elements, in order), element by element.
-
-        Element arrays as they are, node arrays through the element DOF tables (a merged node keeps one of its
-        values: equal for the arrays of a model).
-
-        Args:
-            mesh: The serial mesh.
-            periodic: Its periodic mesh.
-            location: The array's location: "elem" or "node".
-            gf: The array's grid function.
-
-        Returns:
-            Its values, one row per entity of the periodic mesh.
-
-        Raises:
-            ModelError: If the location is another one.
-        """
-        vdim = gf.FESpace().GetVDim()
-        values = np.asarray(gf.GetDataArray()).reshape(-1, vdim)
-        if location == "elem":
-            return values[:, 0].copy() if vdim == 1 else values.copy()
-        if location != "node":
-            raise ModelError(f"PeriodicBoundary: the {location} arrays cannot be carried (elem, node only)")
-        fec = gf.FESpace().FEColl()
-        old_fes, new_fes = mfem.FiniteElementSpace(mesh, fec), mfem.FiniteElementSpace(periodic, fec)
-        old = CSR.of_table(old_fes.GetElementToDofTable())   # (the spaces own their tables: kept alive while read)
-        new = CSR.of_table(new_fes.GetElementToDofTable())
-        out = np.zeros((new_fes.GetNDofs(), vdim))
-        out[new.indices] = values[old.indices]
-        return out[:, 0] if vdim == 1 else out
 
 
 __all__ = ["PeriodicBoundary"]

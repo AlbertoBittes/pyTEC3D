@@ -15,12 +15,11 @@ def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", 
                     n=2, periodic=None, vertices=None, lz=1.0, frame=None, axis=None):
     """n x n (x n) cells of the unit square (cube): MATERIAL 2 (the second domain) on the elements with x < 0.5,
     MATERIAL 1 elsewhere (the domains added to the materials of @p data). Loaded with the formulation @p element_type
-    (None: not loaded), @p order and the out-of-plane length @p lz. @p frame: a coordinate system of the model data
-    (pytec3d.coordinate_system dict) given to every material. @p vertices(points (nv, dim)) -> points: maps the
-    vertices of the serial mesh; @p periodic(model): periodic boundaries set on the model before it is loaded
-    (periodic.PeriodicBoundary). Boundary attributes (MFEM's
-    Cartesian meshes): 2D 1 y = 0, 2 x = 1, 3 y = 1, 4 x = 0; 3D 1 z = 0, 2 y = 0, 3 x = 1, 4 y = 1, 5 x = 0,
-    6 z = 1."""
+    (None: not loaded), @p order and the out-of-plane length @p lz. @p frame: a coordinate system
+    (pytec3d.coordinate_system dict) given to every element (selection.set_coordinate_system). @p vertices(points
+    (nv, dim)) -> points: maps the vertices of the serial mesh; @p periodic(model): periodic boundaries set on the
+    model before it is loaded (periodic.PeriodicBoundary). Boundary attributes (MFEM's Cartesian meshes): 2D 1 y = 0,
+    2 x = 1, 3 y = 1, 4 x = 0; 3D 1 z = 0, 2 y = 0, 3 x = 1, 4 y = 1, 5 x = 0, 6 z = 1."""
     if dim == 3:
         serial = mfem.Mesh.MakeCartesian3D(n, n, n, mfem.Element.HEXAHEDRON, 1.0, 1.0, 1.0)
     else:
@@ -35,13 +34,13 @@ def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", 
     materials = data.setdefault("materials", {})
     for k, d in enumerate(domains):
         materials.setdefault(str(k + 1), {}).setdefault("domain", d)
-    if frame is not None:
-        data["coordinate_systems"] = {"1": frame}
-        for props in materials.values():
-            props["coordinate_system"] = 1
     model = Model(mesh, data, materials=np.where(centres[:, 0] < 0.5, 2, 1))
     if periodic is not None:
         periodic(model)
+    if frame is not None:
+        from pytec3d import selection
+        selection.select_all(model, "elem")
+        selection.set_coordinate_system(model, frame)
     if element_type is not None:
         model._load(element_type, order, lz, axis=axis)
     return model
@@ -73,6 +72,18 @@ class _Vector(mfem.VectorPyCoefficient):
 
     def EvalValue(self, x):
         return self.f(np.asarray(x))
+
+
+def fix(model, block, attributes, value):
+    """Fix a field or block on boundary attributes (selection.set_boundary_condition); a function of one point (its
+    coordinates) is vectorized here for the tests' point-wise exact solutions."""
+    from pytec3d import selection as sel
+    if callable(value):
+        pointwise = value
+
+        def value(points, f=pointwise):
+            return np.array([f(p) for p in points])
+    sel.set_boundary_condition(model, block, value, boundary=list(attributes))
 
 
 def project(forms, fields):

@@ -36,7 +36,9 @@ and distorted ones) and the positions of the vertices (on a periodic mesh: those
 periodicity). The vertices link the locations: ``nsle`` / ``nslb`` select the vertices of the selected elements /
 boundary elements, ``esln`` / ``bsln`` the elements / boundary elements whose vertices are all (or any) selected.
 
-The attributes, the boundary elements and the sets are set on the serial model, before it is loaded; the selections
+The attributes, the boundary elements, the sets and the element frames (``set_coordinate_system``: the coordinate system
+of the selected elements' material properties and loads; analysis data, not saved) are set on the serial model, before
+it is loaded; the selections
 work on loaded (distributed) models too: each rank selects among its own entities, the functions are collective
 (every rank calls them; the vertices shared by ranks are kept consistent). The functions take the model or its solver.
 
@@ -58,9 +60,9 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from ._entities import CSR
 from ._logging import Log
 from ._mfem import mfem
+from ._spaces import CSR
 from .errors import ModelError
 from .model import Model
 
@@ -798,6 +800,23 @@ def set_boundary_condition(model: Any, field: str, value: Any = 0.0, boundary: A
     target._boundary_conditions.set(field, value, boundary, component)
 
 
+def set_coordinate_system(model: Any, coordinate_system: Any = None) -> None:
+    """Give the selected elements a frame, before the model is loaded: the vector and tensor properties of their
+    materials (mur, rho, M, ...) and their element loads (Js) are given in it. Analysis data: not saved in the model
+    files (the analysis sets the frames again after reading a model). A material may have elements in several frames
+    (the straight legs and the corners of a square coil).
+
+    Args:
+        model: The serial model (not loaded).
+        coordinate_system: A coordinate system (pytec3d.coordinate_system, or its dict); None: the global one.
+
+    Raises:
+        ModelError: If the model is loaded or the coordinate system is invalid.
+    """
+    selection = Selection.of(model)
+    selection.model._set_frame(selection.masks["elem"], coordinate_system)
+
+
 def set_load(model: Any, name: str, value: Any, component: int | None = None) -> None:
     """Set an element load of the formulation (``element_loads``, e.g. Js) or another element array of the model on
     the selected elements.
@@ -815,11 +834,11 @@ def set_load(model: Any, name: str, value: Any, component: int | None = None) ->
     selection = Selection.of(model)
     target = selection.model
     p = target.element_type.parameters.get(name) if target.loaded is not None else None
-    if p is not None and p.source == "element" and not target.has_array("elem", name):
-        target.add_array("elem", name, ncomp=3 ** p.rank)
-    if not target.has_array("elem", name):
+    if p is not None and p.source == "element" and not target.has_array(name):
+        target.add_array(name, ncomp=3 ** p.rank)
+    if not target.has_array(name):
         raise ModelError(f"{name} is neither an element load of the formulation nor an element array of the model")
-    array = target.array("elem", name)
+    array = target.array(name)
     elements = np.flatnonzero(selection.masks["elem"])
     columns = array if array.ndim == 1 or component is None else array[:, int(component)]
     shape = (elements.size,) + columns.shape[1:]
@@ -856,6 +875,268 @@ def generate_boundary(model: Any, attribute: int, other: Any = None) -> None:
     mask = np.zeros(selection.count("boundary"), dtype=bool)
     mask[boundary] = True
     selection.apply(mask, "s", "boundary")
+
+
+class Readings:
+    """The values of a solver's solution and output fields read by the selections: at the quadrature points, as
+    element means, at physical points, integrated over the selected elements. Made once per system."""
+
+    #: The cylindrical component labels (the vector H1 fields of axisymmetric 3D formulations).
+    CYLINDRICAL: ClassVar[tuple[str, ...]] = ("r", "phi", "z")
+
+    def __init__(self, system: Any) -> None:
+        """Create the readings of a system (its output fields and projections). Collective.
+
+        Args:
+            system: The system of a solver (its loaded model).
+        """
+        from ._outputs import Outputs, Projection
+        #: The system.
+        self.system = system
+        #: The output fields at the quadrature points.
+        self.outputs = Outputs(system.layout, system.forms.coefficients)
+        #: The element means and L2 projections of point values.
+        self.projection = Projection(system.model, system.forms.coefficients)
+
+    @classmethod
+    def of(cls, obj: Any) -> Readings:
+        """The readings of a solver (or of a system), made on first use.
+
+        Raises:
+            ModelError: If the object has no system (a model: read its arrays).
+        """
+        system = obj.system if hasattr(obj, "load_model") and hasattr(obj, "system") else obj
+        if not hasattr(system, "forms"):
+            raise ModelError("the solution and the output fields are read from a solver (Solver.load_model first)")
+        if system._readings is None:
+            system._readings = cls(system)
+        return system._readings
+
+    def point_values(self, name: str) -> np.ndarray:
+        """A DOF field (its 3D values), a block (its own values: a component in its frame) or an output field at every
+        quadrature point. Collective.
+
+        Args:
+            name: The field, block or output field.
+
+        Returns:
+            Shape (points, components).
+
+        Raises:
+            ModelError: If the name is none of them.
+        """
+        from ._library import Operand
+        system = self.system
+        vectors = (system.x, system.v, system.a)
+        layout = system.layout
+        if name in layout.fields:
+            return self.outputs.operand(Operand(name), vectors)
+        if name in [b.name for b in layout.blocks]:
+            return self.outputs.quantity(layout.block(name), "s", vectors[0])
+        points = self.outputs.model_field(system.model, name, vectors)
+        if points is None:
+            raise ModelError(f"{name}: neither a DOF field or block nor an output field of the model")
+        return points
+
+    def element_means(self, name: str) -> np.ndarray:
+        """The mean of a DOF field, block or output field over each local element. Collective.
+
+        Returns:
+            Shape (elements,) for one component, (elements, components) otherwise.
+        """
+        points = self.point_values(name)
+        out = self.projection.means(points)
+        return out[:, 0] if points.shape[1] == 1 else out
+
+    def at(self, name: str, points: np.ndarray) -> np.ndarray:
+        """A DOF field, block or output field at physical points (GSLIB). Collective.
+
+        A block on its own space; an H1 field from its blocks (3D values; the cylindrical components of an axisymmetric
+        formulation rotated to Cartesian; exact); another field or an output field on the L2 projection of its point
+        values, element by element (exact for polynomial fields; not on pyramids, whose H1 basis is rational).
+
+        Args:
+            name: The field, block or output field.
+            points: Shape (n, 3) (or sdim columns): the points of this rank; any rank may give any points.
+
+        Returns:
+            Shape (n,) or (n, components); NaN outside the mesh.
+        """
+        from .locate import PointLocator
+        system = self.system
+        layout = system.layout
+        points = np.atleast_2d(np.asarray(points, dtype=float))
+        h1 = self.h1_field_at(name, points)
+        if h1 is not None:
+            return h1
+        if name in [b.name for b in layout.blocks] and name not in layout.fields:
+            return PointLocator.probe(system.gridfunction(name), points)
+        dofs = self.projection.project(self.point_values(name))
+        columns = []
+        for k in range(dofs.shape[0]):
+            gf = mfem.ParGridFunction(self.projection.l2)
+            gf.GetDataArray()[:] = dofs[k]
+            columns.append(PointLocator.probe(gf, points))
+        return np.stack(columns, axis=1) if len(columns) > 1 else columns[0]
+
+    def h1_field_at(self, name: str, points: np.ndarray) -> np.ndarray | None:
+        """An H1 scalar or vector field at physical points from its blocks, each on its own space (exact), its 3D
+        values (Cartesian components as they are; the cylindrical components of an axisymmetric formulation rotated
+        with the frame at the points); None for the other fields (ND, RT, L2, tensors). Collective.
+
+        Args:
+            name: The field.
+            points: Shape (n, sdim or 3).
+
+        Returns:
+            The values, or None.
+        """
+        from .locate import PointLocator
+        system = self.system
+        field = system.layout.fields.get(name)
+        if field is None or field.fec != "H1":
+            return None
+        blocks = system.layout.field_blocks(name)
+        labels = [b.component for b in blocks]
+        if labels == [""]:
+            return PointLocator.probe(system.gridfunction(blocks[0].name), points)
+        if any(label not in ("x", "y", "z", *self.CYLINDRICAL) for label in labels):
+            return None
+        pts = np.zeros((len(points), 3))
+        pts[:, : points.shape[1]] = points[:, :3]
+        model = system.model
+        cylindrical = model.element_type.axisymmetric and model.mesh.Dimension() == 3
+        frame: dict[str, np.ndarray] = {}
+        if cylindrical:
+            origin, a = model.loaded.axis
+            d = pts - origin
+            radial = d - np.outer(d @ a, a)
+            r = np.linalg.norm(radial, axis=1)
+            e_r = np.divide(radial, r[:, None], out=np.zeros_like(radial), where=r[:, None] > 0)
+            frame = {"r": e_r, "phi": np.cross(a, e_r), "z": np.broadcast_to(a, pts.shape)}
+        out = np.zeros((len(points), 3))
+        for b in blocks:
+            v = PointLocator.probe(system.gridfunction(b.name), points)
+            if cylindrical:
+                out += v[:, None] * frame[b.component]
+            else:
+                out[:, "xyz".index(b.component)] += v
+        return out
+
+    def integral(self, values: np.ndarray, elements: np.ndarray) -> np.ndarray:
+        """The integral of point values over some local elements, summed over the ranks (the physical measure: 2D
+        formulations with their out-of-plane measure dl - lz, or lz 2 pi r axisymmetric). Collective.
+
+        Args:
+            values: Shape (points, components): one row per quadrature point.
+            elements: Mask of the local elements.
+
+        Returns:
+            Shape (components,).
+        """
+        system = self.system
+        model = system.model
+        coefficients = system.forms.coefficients
+        q = coefficients.quadrature
+        weights = self.projection.weights.copy()
+        etype = model.element_type
+        if etype.geometry == "planar":
+            dl = coefficients.value(etype, "dl", tuple(model._regions))
+            if dl.level == "point":
+                weights *= np.asarray(dl.points).reshape(q.size)
+            else:
+                attributes = model._attributes[q.element]
+                per_point = np.zeros(q.size)
+                for attribute, v in dl.region_values.items():
+                    per_point[attributes == attribute] = float(np.asarray(v).reshape(-1)[0])
+                weights *= per_point
+        inside = np.asarray(elements, dtype=bool)[q.element]
+        local = (values[inside] * weights[inside, None]).sum(axis=0)
+        return np.array(model.comm.allreduce(local)) if values.shape[1] else local
+
+
+def get_selection_values(obj: Any, name: str, component: int | str | None = None) -> np.ndarray:
+    """The values of the selected elements (a copy, in increasing order): MATERIAL, an element array of the model, or
+    - with a solver - the element means of its solution (a DOF field: 3D vectors; one block) or of an output field
+    (B, H, E, Jt, ...). Collective with a solver.
+
+    Args:
+        obj: The model or its solver.
+        name: MATERIAL, an element array, a DOF field or block, or an output field.
+        component: One component of a vector, "magnitude", or None (all).
+
+    Returns:
+        One row per selected element.
+
+    Raises:
+        ModelError: If a model has no such array (the fields are read from a solver).
+    """
+    selection = Selection.of(obj)
+    model = selection.model
+    elements = np.flatnonzero(selection.masks["elem"])
+    if name == "MATERIAL":
+        return model.materials[elements]
+    if model.has_array(name):
+        values = model.array(name)
+    elif isinstance(obj, Model):
+        raise ModelError(f"no element array {name!r} (a field: read it from the solver)")
+    else:
+        values = Readings.of(obj).element_means(name)
+    values = values[elements]
+    if values.ndim == 1 or component is None:
+        return values.copy()
+    if component == "magnitude":
+        return np.linalg.norm(values, axis=1)
+    return values[:, int(component)].copy()
+
+
+def get_values_at(obj: Any, name: str, points: Any, component: int | str | None = None) -> np.ndarray:
+    """The values of a solver's solution field or block, or of an output field, at physical points (GSLIB; any rank
+    may give any points). Collective.
+
+    Args:
+        obj: The solver.
+        name: A DOF field or block, or an output field.
+        points: Shape (n, 3) (or the space dimension's columns).
+        component: One component of a vector, "magnitude", or None (all).
+
+    Returns:
+        Shape (n,) or (n, components); NaN outside the mesh.
+    """
+    values = Readings.of(obj).at(name, points)
+    if values.ndim == 1 or component is None:
+        return values
+    if component == "magnitude":
+        return np.linalg.norm(values, axis=1)
+    return values[:, int(component)]
+
+
+def integrate(obj: Any, quantity: str | Callable[[dict[str, np.ndarray]], np.ndarray], fields: tuple[str, ...] = (),
+              component: int | None = None) -> Any:
+    """The integral over the selected elements of a solver's solution field or block or output field, or of a
+    function of fields (e.g. the loss density ``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``). Collective.
+
+    Args:
+        obj: The solver.
+        quantity: A field, block or output field name, or a function of the point values of ``fields`` (by name)
+            giving one value or vector per point.
+        fields: The fields a function reads.
+        component: One component of a vector; None: all.
+
+    Returns:
+        A number, or a vector of the components.
+    """
+    readings = Readings.of(obj)
+    q = readings.system.forms.coefficients.quadrature
+    if callable(quantity):
+        values = np.asarray(quantity({f: readings.point_values(f) for f in fields}), dtype=float)
+    else:
+        values = readings.point_values(quantity)
+    values = values.reshape(q.size, -1)
+    if component is not None:
+        values = values[:, [int(component)]]
+    total = readings.integral(values, Selection.of(obj).masks["elem"])
+    return float(total[0]) if total.size == 1 else total
 
 
 class _Sets:

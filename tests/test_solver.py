@@ -86,13 +86,11 @@ def test_outputs_follow_the_loads_of_each_step():
     solver = Solver("Elem0", order=1)
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
     model = solver.load_model(cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"), data=data, n=4))
-    sel.select_all(model)
-    sel.nsel_ext(model)
-    sel.set_boundary_condition(model, "A", 0.0)
+    sel.set_boundary_condition(model, "A", 0.0, boundary=[1, 2, 3, 4])
     solver.time_step["transient_effects"] = False
     point = np.array([[0.25, 0.5, 0.0]])
     for js in (1.0, 3.0):
-        sel.select(model, "MATERIAL", 2, location="elem")
+        sel.select_attribute(model, 2)
         sel.set_load(model, "Js", [0.0, 0.0, js])
         solver.solve()
         assert np.allclose(sel.get_values_at(solver, "Jt", point, component=2), js)
@@ -109,7 +107,7 @@ def test_integrals(lz):
     assert np.allclose(sel.integrate(solver, "B"), [0.0, -lz, 0.0])
     energy = sel.integrate(solver, lambda v: (v["B"] * v["H"]).sum(axis=1), fields=("B", "H"))
     assert np.isclose(energy, lz / MU0)
-    sel.select(model, "MATERIAL", 2, location="elem")                  # x < 0.5
+    sel.select_attribute(model, 2)                  # x < 0.5
     assert np.isclose(sel.integrate(solver, "A_z"), lz * 0.125)         # int_0^0.5 x dx
 
 

@@ -3,7 +3,8 @@
 * :mod:`pytec3d.solver` - :class:`~pytec3d.solver.Solver`, the orchestrator of an analysis (formulation, order,
   ``load_model``, ``time_step``, solves, output);
 * :mod:`pytec3d.model` - :class:`~pytec3d.model.Model`, the mesh, its arrays and the model data;
-* :mod:`pytec3d.selection` - selections, boundary conditions, loads, values, probes, integrals;
+* :mod:`pytec3d.selection` - selections (elements, boundary elements, vertices), attributes, attribute sets,
+  generated boundaries, boundary conditions, loads, values, probes, integrals;
 * :mod:`pytec3d.periodic` - :class:`~pytec3d.periodic.PeriodicBoundary`;
 * :mod:`pytec3d.locate` - :class:`~pytec3d.locate.PointLocator`, field values at physical points (probes);
 * :mod:`pytec3d.convert` - the mesh format converter (ANSYS .cdb, VTU, Gmsh -> the model files);

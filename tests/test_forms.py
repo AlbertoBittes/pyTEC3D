@@ -235,3 +235,71 @@ def test_3d_axisymmetric_about_another_axis():
     p = Q.T @ outputs.quadrature.coordinates.T          # the old coordinates of the points
     expected = Q @ np.stack([0.0 * p[0], -gamma + 0.0 * p[0], beta / np.hypot(p[0], p[1])])
     assert np.allclose(B, expected.T, rtol=1e-10, atol=1e-12)
+
+
+#: Two quadrilaterals ([0, 2] x [0, 1]) and a triangle on top ((0, 1), (1, 1), (0.5, 2)); material 5: a quadrilateral
+#: and the triangle.
+MIXED_MESH = """MFEM mesh v1.0
+
+dimension
+2
+
+elements
+3
+3 3 0 1 4 3
+5 3 1 2 5 4
+5 2 3 4 6
+
+boundary
+0
+
+vertices
+7
+2
+0 0
+1 0
+2 0
+0 1
+1 1
+2 1
+0.5 2
+"""
+
+
+def test_material_of_mixed_geometries():
+    """One material of quadrilaterals and a triangle, one integrator (the rule of each element's geometry) with point
+    coefficients (axisymmetric: r): A_z = r gives B = (0, -2), K energy 4 nu_yy 2 pi int r dA = 18 pi nu_yy."""
+    import io
+
+    from pytec3d.model import Model
+    serial = mfem.Mesh(io.StringIO(MIXED_MESH), 1, 0, True)
+    model = Model(serial, {"materials": {"3": {"mur": MUR.tolist()}, "5": {"mur": MUR.tolist()}}})
+    model._load(1, 2, 1.0)
+    forms = Forms(model)
+    xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
+    assert np.isclose(form_value(forms.matrix("K"), xa, xa), 18 * np.pi / (MU0 * MUR[1, 1]), rtol=1e-10)
+
+
+def test_checked_coefficients_refuse_another_rule():
+    """A plain integrator (MFEM's default rule: of order 7 for an order-3 space, the quadrature's is 3) with a
+    coefficient of the quadrature: an error, not wrong values; wrapped, it assembles."""
+    from pytec3d._native import Native
+    from pytec3d.errors import SolveError
+    model = cartesian_model(2, 0, domains=("NON_CONDUCTING",) * 2, data={"materials": {"1": {"mur": 1.0},
+                                                                                      "2": {"mur": 1.0}}})
+    q = Forms(model).coefficients.quadrature
+    qf = mfem.QuadratureFunction(q.space, 1)
+    qf.Assign(1.0)
+    coeff = Native.checked(qf)
+    fec = mfem.H1_FECollection(3, 2)
+    fes = mfem.ParFiniteElementSpace(model.mesh, fec)
+    form = mfem.ParBilinearForm(fes)
+    integ = mfem.MassIntegrator(coeff)
+    form.AddDomainIntegrator(integ)
+    with pytest.raises(SolveError, match="off its quadrature points"), Native.assembling():
+        form.Assemble()
+    good = mfem.ParBilinearForm(fes)
+    inner = mfem.MassIntegrator(coeff)
+    good.AddDomainIntegrator(Native.geometry_rule(inner, q.order))
+    with Native.assembling():
+        good.Assemble()

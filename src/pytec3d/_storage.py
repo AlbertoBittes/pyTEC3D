@@ -6,8 +6,8 @@ MFEM mesh v1.3) and one file per field. VisIt and GLVis open
 it as it is. MFEM reads the root's ``dsets`` entry; the root also holds the entry ``"pytec3d"``:
 
 * ``"data"``: the model data (``materials``, ``nonlinear_laws``, ``coordinate_systems``);
-* ``"fields"``: what each field is - ``{"array": "<location>"}`` (an array of the model: ``elem`` L2_0, ``node`` H1 of
-  the mesh order, ``edge``, ``face``; e.g. the components, the element loads). Boundary conditions are not saved.
+* ``"fields"``: what each field is - ``{"array": "elem"}`` (an element array of the model: order-0 L2, e.g. the
+  element loads). Boundary conditions are not saved.
 
 ``ModelFiles.write`` saves serial MFEM objects (no communication: the converter calls it from one process,
 Model.write on rank 0 with the serial mesh and grid functions); ``ModelFiles.read`` loads the serial collection (every
@@ -37,8 +37,8 @@ class StoredModel:
     mesh: Any
     #: The model data.
     data: dict[str, Any]
-    #: The arrays, by (location, name): grid functions.
-    arrays: dict[tuple[str, str], Any] = field(default_factory=dict)
+    #: The element arrays, by name: grid functions.
+    arrays: dict[str, Any] = field(default_factory=dict)
 
 
 class ModelFiles:
@@ -66,20 +66,18 @@ class ModelFiles:
 
     @classmethod
     def write(cls, stem: str | os.PathLike, mesh: Any, data: Mapping[str, Any] | None = None,
-              arrays: Mapping[tuple[str, str], Any] | None = None) -> Path:
+              arrays: Mapping[str, Any] | None = None) -> Path:
         """Save the model files of a serial mesh. Not collective: called by one process.
 
         Args:
             stem: The stem (or the root file) of the files; its directory is created.
             mesh: The serial mesh.
             data: The model data.
-            arrays: The arrays, by (location, name): serial grid functions on the mesh.
+            arrays: The element arrays, by name: serial order-0 L2 grid functions on the mesh.
 
         Returns:
             The root file.
 
-        Raises:
-            ValueError: If two arrays have the same name.
         """
         stem = cls._stem(stem)
         stem.parent.mkdir(parents=True, exist_ok=True)
@@ -88,10 +86,8 @@ class ModelFiles:
         dc.SetPrecision(17)
         dc.SetCycle(cls.CYCLE)
         kinds: dict[str, dict[str, str]] = {}
-        for (location, name), gf in (arrays or {}).items():
-            if name in kinds:
-                raise ValueError(f"two arrays named {name!r}")
-            kinds[name] = {"array": location}
+        for name, gf in (arrays or {}).items():
+            kinds[name] = {"array": "elem"}
             dc.RegisterField(name, gf)
         dc.Save()
         root = cls.root_path(stem)
@@ -133,10 +129,10 @@ class ModelFiles:
             gf = dc.GetField(name)
             if gf is None:
                 raise OSError(f"{root}: no field {name!r}")
-            if "array" not in kind:
-                raise OSError(f"{root}: field {name!r} is not an array (old model files: boundary conditions are no "
-                              f"longer saved)")
-            out.arrays[(kind["array"], name)] = gf
+            if kind.get("array") != "elem":
+                raise OSError(f"{root}: field {name!r} is not an element array ({kind}: old model files - boundary "
+                              f"conditions and node arrays are no longer saved)")
+            out.arrays[name] = gf
         return out
 
     @classmethod

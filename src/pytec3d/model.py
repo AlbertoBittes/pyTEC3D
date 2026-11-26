@@ -6,31 +6,30 @@
   element types (``mur``, ``rho``, ``M``, ``turns``, ``cross_section``, ...: what were the real constants of the old
   model data are material properties too). ``materials`` reads them from the attributes; ``set_materials`` sets
   them.
-* Coordinate systems: a material is given in its own frame - its property ``coordinate_system``, an id of the model
-  data ``coordinate_systems`` (Cartesian, cylindrical, spherical, ...: pytec3d.coordinate_system, by type, origin,
-  angles / matrix / points). Its vector and tensor properties (mur, rho, M, T, ...) are rotated to global internally
-  (once: a Cartesian frame is one rotation, a curvilinear one a rotation per element at its centre). The element loads
-  of its elements (Js, ...) are in its frame too.
-* Model data: ``materials``, ``nonlinear_laws`` (per material id), ``coordinate_systems`` - nothing else. The
+* Coordinate systems: the analysis gives elements their frame (selection.set_coordinate_system: a Cartesian,
+  cylindrical, spherical, ... system of pytec3d.coordinate_system on the selected elements, before the model is
+  loaded; not model data, not in the model files). The vector and tensor properties (mur, rho, M, T, ...) of an
+  element's material are given in its frame and rotated to global internally (once: a Cartesian frame is one rotation,
+  a curvilinear one a rotation per element at its centre); its element loads (Js, ...) are in its frame too.
+* Model data: ``materials``, ``nonlinear_laws`` (per material id) - nothing else. The
   formulation (the element type), the order and the out-of-plane length are not model data: they are given to the
-  solver, which loads the model. The DOF couplings are set by the analysis after loading (``coupling``).
+  solver, which loads the model.
 * Loading (``Solver.load_model``): the formulation, the order and the out-of-plane length of the solver are fixed on
   the model; a serial model is distributed (MFEM's partitioning: the selection is cleared); the materials (ids and
   properties) and the coordinate systems are frozen from then on; the element loads of the formulation get their
-  arrays. Loads, boundary conditions and couplings are set after, and may change between the steps.
-* Arrays: named grid functions at a location - ``"elem"`` (one value or vector per element, e.g. the element loads
-  Js, the element components), ``"node"`` (one per geometric node), ``"edge"``, ``"face"``; ``array()`` gives a
-  zero-copy NumPy view (rows: local entities, columns: components). Names are unique.
+  arrays. Loads and boundary conditions are set after, and may change between the steps.
+* Arrays: named element arrays - one value or vector per element (an order-0 L2 grid function: the element loads Js,
+  element data); ``array()`` gives a zero-copy NumPy view (rows: local elements, columns: components). Names are
+  unique.
 * Model files (``Model.read`` / ``write``): one MFEM VisIt data collection - the mesh (attribute = material), the
   arrays (e.g. the components), the attribute sets (with the mesh), the model data in its root file; VisIt / GLVis
   open it. Boundary conditions are not saved: the analysis sets them after loading. Other formats (ANSYS .cdb, VTU,
   Gmsh) are converted to it by pytec3d.convert.
 
-Internally the model also holds its regions (the (material, element geometry) pairs, one attribute each: the
-integrators of a region take the quadrature rule of its geometry; the attribute of a region is its material, except
-when a material has elements of several geometries - its other geometries get attributes above every material id),
-the topology of its mesh (_entities.py), the block layout of the unknowns (_blocks.py), the boundary conditions
-(_boundary_conditions.py), the couplings (_couplings.py) and the current selection (selection.py).
+Internally the model also holds its regions (one per material, its attribute: a material may mix element
+geometries, each integrated with the rule of its geometry - _native.py), the spaces shared on its mesh (_spaces.py),
+the block layout of the unknowns (_blocks.py), the boundary conditions (_boundary_conditions.py), the element frames
+and the current selection (selection.py).
 """
 
 from __future__ import annotations
@@ -46,7 +45,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from . import _entities, _library
+from . import _library, _spaces
 from ._logging import Log
 from ._mfem import MPI, MfemHelpers, mfem
 from .errors import ModelError
@@ -57,14 +56,12 @@ LOGGER = Log.get("pytec3d.model")
 
 @dataclass(frozen=True)
 class Region:
-    """A (material, element geometry) pair of the mesh: one element attribute; its domain is the material's."""
+    """A material of the mesh: its element attribute (the MATERIAL id) and its domain."""
 
     #: The element attribute.
     attribute: int
-    #: The MATERIAL id.
+    #: The MATERIAL id (the attribute).
     material: int
-    #: The MFEM element geometry.
-    geometry: int
     #: The material's domain.
     domain: str
 
@@ -87,10 +84,7 @@ class Model:
     """The mesh, its arrays and the model data (see the module documentation)."""
 
     #: The sections of the model data.
-    DATA_SECTIONS: ClassVar[tuple[str, ...]] = ("materials", "nonlinear_laws", "coordinate_systems")
-    #: The locations of the arrays.
-    LOCATIONS: ClassVar[tuple[str, ...]] = ("node", "edge", "face", "elem")
-
+    DATA_SECTIONS: ClassVar[tuple[str, ...]] = ("materials", "nonlinear_laws")
     def __init__(self, mesh: Any, data: Mapping[str, Any] | None = None, materials: np.ndarray | None = None,
                  element_arrays: Mapping[str, np.ndarray] | None = None) -> None:
         """Create a model.
@@ -113,9 +107,12 @@ class Model:
         self._source: Any = None
         #: The root file of the model files the model was read from (None: made in the script).
         self._files: Path | None = None
+        #: The coordinate systems of the element frames (selection.set_coordinate_system), by frame index: 0 is the
+        #: global system (None). Analysis data: not in the model files.
+        self._coordinate_systems: list[Any] = [None]
         self._setup(mesh, materials)
         for name, v in (element_arrays or {}).items():
-            self.add_array("elem", name, v)
+            self.add_array(name, v)
 
     # ---- the user API ------------------------------------------------------------------------------------------------
 
@@ -125,7 +122,7 @@ class Model:
 
         Args:
             path: The stem or the root file of the model files (an MFEM data collection: the mesh, the arrays, the
-                model data, the boundary conditions and DOF loads - applied when the model is loaded).
+                model data).
             nonconforming: Make the mesh non-conforming (adaptive refinement of hexahedra and quadrilaterals).
 
         Returns:
@@ -139,17 +136,17 @@ class Model:
         start = time.perf_counter()
         stored = ModelFiles.read(path, nonconforming)
         model = cls(stored.mesh, stored.data)
-        for (location, name), gf in stored.arrays.items():
+        for name, gf in stored.arrays.items():
             values = np.asarray(gf.GetDataArray())
             vdim = gf.FESpace().GetVDim()
-            model.add_array(location, name, values if vdim == 1 else values.reshape(-1, vdim))
+            model.add_array(name, values if vdim == 1 else values.reshape(-1, vdim))
         model._source = stored.collection
         model._files = ModelFiles.root_path(ModelFiles._stem(path)).absolute()
         mesh = model.mesh
         LOGGER.info("Model read from '%s' (%.2f s): %dD, %s elements, %s vertices, %s boundary elements; materials %s; "
                     "arrays %s.", model._files, time.perf_counter() - start, mesh.Dimension(), f"{mesh.GetNE():,}",
                     f"{mesh.GetNV():,}", f"{mesh.GetNBE():,}", sorted({r.material for r in model._regions}) or "-",
-                    ", ".join(f"{n} ({loc})" for (loc, n) in stored.arrays) or "-")
+                    ", ".join(stored.arrays) or "-")
         return model
 
     def write(self, stem: str | os.PathLike) -> Path:
@@ -195,11 +192,11 @@ class Model:
         """Check the model data.
 
         Args:
-            data: The model data: ``materials``, ``nonlinear_laws``, ``coordinate_systems`` (the sections of the old
-                model data are refused: no backward compatibility).
+            data: The model data: ``materials``, ``nonlinear_laws`` (the sections of the old model data are refused: no
+                backward compatibility).
 
         Returns:
-            A copy, each definition checked (a material's domain and coordinate system, each coordinate system built).
+            A copy, each definition checked (a material's domain).
 
         Raises:
             ModelError: If a section is unknown or a definition is invalid.
@@ -211,7 +208,10 @@ class Model:
                 hint = (" (the formulation and the order are given to the solver - Solver(formulation, order) -, the "
                         "real constants are material properties, the domain is the material's 'domain')")
             elif "dof_couplings" in unknown:
-                hint = " (the DOF couplings are set by the analysis, after loading: Model.coupling)"
+                hint = " (the DOF couplings are retired: circuit equations pending)"
+            elif "coordinate_systems" in unknown:
+                hint = (" (the coordinate systems are set by the analysis on element selections, before loading: "
+                        "selection.set_coordinate_system)")
             raise ModelError(f"model data: unknown sections {unknown}; the sections are "
                              f"{', '.join(Model.DATA_SECTIONS)}{hint}")
         out = copy.deepcopy(dict(data))
@@ -224,16 +224,9 @@ class Model:
             if not isinstance(props, Mapping):
                 raise ModelError(f"materials[{mid}]: a dict of properties")
             Model._domain(out["materials"], int(mid))
-            cs_id = props.get("coordinate_system")
-            if cs_id is not None and str(cs_id) not in out.get("coordinate_systems", {}):
-                raise ModelError(f"materials[{mid}]: coordinate_system {cs_id} is not in coordinate_systems")
-        if out.get("coordinate_systems"):
-            from .coordinate_system import CoordinateSystem
-            for cs_id, spec in out["coordinate_systems"].items():
-                try:
-                    CoordinateSystem.from_dict(spec)
-                except ValueError as err:
-                    raise ModelError(f"coordinate_systems[{cs_id}]: {err}") from None
+            if "coordinate_system" in props:
+                raise ModelError(f"materials[{mid}]: coordinate_system is not a material property (the analysis sets "
+                                 f"the frames of element selections: selection.set_coordinate_system)")
         return out
 
     @property
@@ -243,8 +236,8 @@ class Model:
 
     @property
     def materials(self) -> np.ndarray:
-        """The MATERIAL id of each local element (a copy)."""
-        return self._material_of[self._attributes]
+        """The MATERIAL id of each local element (its attribute; a copy)."""
+        return self._attributes.astype(np.int64)
 
     def set_materials(self, values: np.ndarray) -> None:
         """Set the MATERIAL ids of the local elements (their attributes). Collective.
@@ -285,90 +278,62 @@ class Model:
         """
         return self._require_loaded().out_of_plane_length
 
-    def add_array(self, location: str, name: str, values: Any = None, ncomp: int = 1) -> np.ndarray:
-        """Add an array (a grid function) to the model.
+    def add_array(self, name: str, values: Any = None, ncomp: int = 1) -> np.ndarray:
+        """Add an element array (an order-0 L2 grid function: one value or vector per element) to the model.
 
         Args:
-            location: "elem", "node", "edge" or "face" (3D).
             name: Its name, unique (not MATERIAL: the element attribute).
-            values: Its values, one row per local entity; default: zeros.
+            values: Its values, one row per local element; default: zeros.
             ncomp: Its number of components when no values are given.
 
         Returns:
             Its zero-copy view (see :meth:`array`).
 
         Raises:
-            ModelError: If the name is taken or MATERIAL, the location unknown, or the values have the wrong number
-                of rows.
+            ModelError: If the name is taken or MATERIAL, or the values have the wrong number of rows.
         """
         if name == "MATERIAL":
             raise ModelError("MATERIAL is the element attribute, not an array")
-        n = self._count(location)
+        n = self.mesh.GetNE()
         if values is not None:
             a = np.asarray(values, dtype=float)
             if a.shape[0] != n:
-                raise ModelError(f"array {name}: {a.shape[0]} rows for {n} local {location}s")
+                raise ModelError(f"array {name}: {a.shape[0]} rows for {n} local elements")
             shape = a.shape
         else:
             shape = (n,) if ncomp == 1 else (n, ncomp)
-        if name in self._locations:
-            raise ModelError(f"an array {name!r} exists already (at {self._locations[name]})")
-        gf = self._topology.gridfunction(self._space(location, 1 if len(shape) == 1 else shape[1]))
+        if name in self._fields:
+            raise ModelError(f"an array {name!r} exists already")
+        gf = self._spaces.gridfunction(self._spaces.space("l2", 0, 1 if len(shape) == 1 else shape[1]))
         self._fields[name] = gf
         self._collection.RegisterField(name, gf)
-        self._locations[name] = location
-        view = self.array(location, name)
+        view = self.array(name)
         if values is not None:
             view[...] = a
         return view
 
-    def array(self, location: str, name: str) -> np.ndarray:
-        """The zero-copy NumPy view of an array.
+    def array(self, name: str) -> np.ndarray:
+        """The zero-copy NumPy view of an element array.
 
         Args:
-            location: Its location.
             name: Its name.
 
         Returns:
-            Shape (local entities,) for one component, (local entities, components) otherwise.
+            Shape (local elements,) for one component, (local elements, components) otherwise.
 
         Raises:
             ModelError: If there is no such array.
         """
-        if not self.has_array(location, name):
-            raise ModelError(f"no {location} array {name!r}")
+        if name not in self._fields:
+            raise ModelError(f"no array {name!r}")
         gf = self._fields[name]
         vdim = gf.FESpace().GetVDim()
         data = gf.GetDataArray()
         return data if vdim == 1 else data.reshape(-1, vdim)
 
-    def has_array(self, location: str, name: str) -> bool:
-        """Whether the model has an array of a name at a location."""
-        return self._locations.get(name) == location
-
-    def coupling(self, name: str, elements: np.ndarray) -> Any:
-        """Couple the DOFs of a field or block on some elements: they share one value. Collective.
-
-        After the model is loaded. Every DOF of a global field (VOLT, EMF, the 2D V) must be coupled: one coupling
-        per instance (a coil, a conductor), on its elements.
-
-        Args:
-            name: A field (all its blocks) or a block (``A_z``) of an H1, L2 or global field.
-            elements: Mask of the local elements: the DOFs of their closure (the field is constant on the patch, at
-                any order).
-
-        Returns:
-            The coupling.
-
-        Raises:
-            CouplingError: If the field is ND / RT, or fewer than two DOFs are coupled.
-            ModelError: If the model is not loaded.
-        """
-        from ._couplings import Coupling
-        coupling = Coupling(self, name, elements)
-        self._couplings.append(coupling)
-        LOGGER.info("Coupling %d of %s: %s DOFs share one value.", len(self._couplings), name, f"{coupling.size:,}")
-        return coupling
+    def has_array(self, name: str) -> bool:
+        """Whether the model has an element array of a name."""
+        return name in self._fields
 
     def refine(self, elements: np.ndarray | None = None, nonconforming: bool = True,
                gridfunctions: tuple = ()) -> None:
@@ -384,7 +349,6 @@ class Model:
             nonconforming: Refine non-conformingly (the mesh read with ``nonconforming=True``); else conformingly.
             gridfunctions: Other grid functions to carry (e.g. a solution).
         """
-        topo = self._topology
         if nonconforming and not self.mesh.Nonconforming():
             nonconforming = False   # a conforming ParMesh cannot become non-conforming (Model.read(nonconforming=True))
         if elements is None:
@@ -392,12 +356,11 @@ class Model:
         else:
             marked = MfemHelpers.int_array(np.asarray(elements, dtype=np.int32))
             self.mesh.GeneralRefinement(marked, 1 if nonconforming else 0, 0)
-        # every space first (the layout's are the topology's), then every grid function (each Update uses its
-        # space's update operator)
-        topo.update_spaces()
-        for gf in list(self._arrays.values()) + list(gridfunctions):
+        # every space first (the layout's are the model's), then every grid function (each Update uses its space's
+        # update operator)
+        self._spaces.update()
+        for gf in [*self._arrays.values(), self._frame_field, *gridfunctions]:
             gf.Update()
-        self._topology = topo.refined()   # (new tables and caches; the updated spaces)
         self._layout_cache = None
         self._attribute_values = np.asarray(self.mesh.GetAttributeArray(), dtype=np.int32).reshape(-1)
         self._selection = None   # (the mesh refined in place: new elements, new centroids)
@@ -406,32 +369,34 @@ class Model:
 
     # ---- internal: the state on a mesh -------------------------------------------------------------------------------
 
-    def _setup(self, mesh: Any, materials: np.ndarray | None = None) -> None:
+    def _setup(self, mesh: Any, materials: np.ndarray | None = None, frames: np.ndarray | None = None) -> None:
         """Set the model's state on a mesh (a new one: the distributed mesh, a periodic one). Collective.
 
         Args:
             mesh: The mesh.
             materials: The MATERIAL id of each local element; default: the mesh attributes.
+            frames: The frame index of each local element; default: the global system.
         """
         #: The MFEM mesh (a ParMesh once the model is loaded).
         self.mesh = mesh
         #: The communicator of the model's computations: the mesh's (a ParMesh), else COMM_SELF (a serial model:
         #: every rank holds all of it, its reductions are local).
         self.comm = mesh.GetComm() if self.distributed else MPI.COMM_SELF
-        #: The topology of the mesh: its entities, tables, spaces and reductions.
-        self._topology = _entities.Topology(mesh)
+        #: The spaces shared on the mesh (arrays, the layout's), the element geometries and centres.
+        self._spaces = _spaces.Spaces(mesh)
         #: The data collection whose fields are the arrays (not owning them: an owning collection owns the mesh too).
         self._collection = mfem.DataCollection("pytec3d", mesh)
-        #: The location of each array, by name.
-        self._locations: dict[str, str] = {}
         #: The grid function of each array, by name (kept alive here: PyMFEM does not).
         self._fields: dict[str, Any] = {}
         #: The block layout, built on first use (see :attr:`_layout`).
         self._layout_cache: Any = None
         #: The boundary conditions (_boundary_conditions.BoundaryConditions), created when the model is loaded.
         self._boundary_conditions: Any = None
-        #: The couplings of DOFs (:meth:`couple`).
-        self._couplings: list[Any] = []
+        #: The frame of each local element, its index in :attr:`_coordinate_systems`: an order-0 L2 grid function
+        #: (carried by the distribution and the refinements; not registered: not in the model files).
+        self._frame_field = self._spaces.gridfunction(self._spaces.space("l2", 0, 1))
+        if frames is not None:
+            self._frame_field.GetDataArray()[:] = frames
         #: The current element selection (selection.ElementSelection), created on first use; a new mesh starts a new
         #: one.
         self._selection: Any = None
@@ -457,11 +422,12 @@ class Model:
             return values if vdim == 1 else values.reshape(-1, vdim)
 
         arrays = {key: local(gf) for key, gf in self._arrays.items()}
+        frames = local(self._frame_field)
         ne = pmesh.GetNE()
         attributes = np.asarray(pmesh.GetAttributeArray(), dtype=np.int64).reshape(-1) if ne else np.zeros(0, int)
-        self._setup(pmesh, self._material_of[attributes])   # (the attributes of the regions back to materials)
-        for (location, name), values in arrays.items():
-            self.add_array(location, name, values)
+        self._setup(pmesh, attributes, frames)
+        for name, values in arrays.items():
+            self.add_array(name, values)
         self._source = None
 
     def _load(self, element_type: str | int | _library.ElementType, order: int = 1,
@@ -504,8 +470,8 @@ class Model:
         self.loaded = Loaded(etype, int(order), float(out_of_plane_length), self._axis(axis))
         for name, p in etype.parameters.items():
             if p.source == "element" and any(r.domain in p.domains for r in self._regions) \
-                    and not self.has_array("elem", name):
-                self.add_array("elem", name, ncomp=3 ** p.rank)
+                    and not self.has_array(name):
+                self.add_array(name, ncomp=3 ** p.rank)
         from ._boundary_conditions import BoundaryConditions
         self._boundary_conditions = BoundaryConditions(self)
 
@@ -524,44 +490,25 @@ class Model:
 
     @property
     def _attributes(self) -> np.ndarray:
-        """The region (attribute) of each local element."""
+        """The attribute (the MATERIAL id) of each local element."""
         return self._attribute_values
 
     def _build_regions(self, materials: np.ndarray | None = None) -> None:
-        """Build the regions of the elements' materials and set them as the mesh attributes. Collective.
-
-        The (material, geometry) pairs over all the ranks, an attribute each: the material for the lowest geometry of
-        a material, attributes above every material for its other ones.
+        """Build the regions of the elements' materials (the materials over all the ranks) and set them as the mesh
+        attributes. Collective.
 
         Args:
             materials: The MATERIAL id of each local element; default: the current ones.
         """
         ne = self.mesh.GetNE()
-        materials = self.materials if materials is None else materials
-        geometries = self._topology.geometries("elem")   # (collective: on every rank, with elements or not)
-        local = np.stack([materials, geometries], axis=1) if ne else np.zeros((0, 2), np.int64)
-        unique_rows, inverse = np.unique(local, axis=0, return_inverse=True)
-        pairs = sorted(set().union(*self.comm.allgather({(int(m), int(g)) for m, g in unique_rows})))
-        top = max((m for m, _ in pairs), default=0)
-        attribute: dict[tuple[int, int], int] = {}
-        for m, g in pairs:
-            if any(k[0] == m for k in attribute):
-                top += 1
-                attribute[(m, g)] = top
-            else:
-                attribute[(m, g)] = m
+        materials = self.materials if materials is None else np.asarray(materials, dtype=np.int64)
+        present = sorted(set().union(*self.comm.allgather(set(np.unique(materials).tolist()))))
         materials_data = self.data.get("materials", {})
-        #: The regions, by attribute.
-        self._regions: list[Region] = sorted((Region(attribute[(m, g)], m, g, self._domain(materials_data, m))
-                                             for m, g in pairs), key=lambda r: r.attribute)
+        #: The regions, by attribute (one per material).
+        self._regions: list[Region] = [Region(int(m), int(m), self._domain(materials_data, int(m))) for m in present]
         #: The largest attribute.
-        self._n_attributes = max((r.attribute for r in self._regions), default=0)
-        #: attribute -> material.
-        self._material_of = np.zeros(self._n_attributes + 1, dtype=np.int64)
-        for r in self._regions:
-            self._material_of[r.attribute] = r.material
-        row_attribute = np.array([attribute[(int(m), int(g))] for m, g in unique_rows], dtype=np.int32)
-        attributes = row_attribute[np.asarray(inverse).reshape(-1)] if ne else np.zeros(0, np.int32)
+        self._n_attributes = max(present, default=0)
+        attributes = materials.astype(np.int32) if ne else np.zeros(0, np.int32)
         current = np.asarray(self.mesh.GetAttributeArray(), dtype=np.int32).reshape(-1) if ne else attributes
         changed = int(not np.array_equal(current, attributes))
         if self.comm.allreduce(changed, op=MPI.MAX):   # (SetAttributes is collective on a ParMesh)
@@ -610,40 +557,22 @@ class Model:
 
     # ---- internal: arrays and material properties --------------------------------------------------------------------
 
-    def _space(self, location: str, ncomp: int) -> Any:
-        """The space of the arrays of a location: one DOF per element (L2_0), node (H1 of the mesh order), edge
-        (Nedelec order 1) or face (Raviart-Thomas order 0); byVDIM: the view's rows are the entities."""
-        topo = self._topology
-        if location == "elem":
-            return topo.space("l2", 0, ncomp)
-        if location == "node":
-            return topo.space("h1", topo.mesh_order, ncomp)
-        if location == "edge":
-            return topo.space("nd", 1, ncomp)
-        if location == "face" and self.mesh.Dimension() == 3:
-            return topo.space("rt", 0, ncomp)
-        raise ModelError(f"arrays are on 'elem', 'node', 'edge' or 'face' (3D), not {location!r}")
-
-    def _count(self, location: str) -> int:
-        """The number of local entities of a location."""
-        return self._topology.n_nodes if location == "node" else self._topology.n[location]
-
     @property
-    def _arrays(self) -> dict[tuple[str, str], Any]:
-        """The grid functions of the arrays, by (location, name)."""
-        return {(loc, name): self._fields[name] for name, loc in self._locations.items()}
+    def _arrays(self) -> dict[str, Any]:
+        """The grid functions of the element arrays, by name."""
+        return dict(self._fields)
 
     @property
     def _element_loads(self) -> dict[str, np.ndarray]:
         """The element arrays (views), by name: the element loads are looked up here."""
-        return {name: self.array(loc, name) for (loc, name) in self._arrays if loc == "elem"}
+        return {name: self.array(name) for name in self._fields}
 
     def _material(self, material: int) -> Mapping[str, Any]:
         """The properties of a material of the model data ({} if it has none)."""
         return self.data.get("materials", {}).get(str(int(material)), {})
 
     def _region_parameters(self, region: Region) -> dict[str, Any]:
-        """The parameters of the formulation in a region, in the material's frame: the properties of its material,
+        """The parameters of the formulation in a region, in its elements' frame: the properties of its material,
         else the defaults; undefined ones are absent."""
         etype = self.element_type
         props = self._material(region.material)
@@ -656,14 +585,34 @@ class Model:
                 out[name] = self._shaped(value, p.rank, name)
         return out
 
-    def _frame(self, region: Region) -> Any:
-        """The coordinate system of a region's material (its property ``coordinate_system``), None for the global
-        system."""
-        cs_id = self._material(region.material).get("coordinate_system")
-        if cs_id is None:
-            return None
-        from .coordinate_system import CoordinateSystem
-        return CoordinateSystem.from_dict(self._thaw(self.data["coordinate_systems"][str(int(cs_id))]))
+    @property
+    def _frames(self) -> np.ndarray:
+        """The frame index of each local element (0: the global system; see :attr:`_coordinate_systems`)."""
+        return np.rint(self._frame_field.GetDataArray()).astype(np.int64)
+
+    def _set_frame(self, elements: np.ndarray, coordinate_system: Any) -> None:
+        """Give some local elements a frame, before the model is loaded.
+
+        Args:
+            elements: Mask of the local elements.
+            coordinate_system: A coordinate system (pytec3d.coordinate_system, or its dict); None: the global one.
+
+        Raises:
+            ModelError: If the model is loaded, or the coordinate system is invalid.
+        """
+        self._unloaded("the coordinate systems of the elements")
+        cs = coordinate_system
+        if cs is not None and not hasattr(cs, "local_to_global_cart"):
+            from .coordinate_system import CoordinateSystem
+            try:
+                cs = CoordinateSystem.from_dict(cs)
+            except ValueError as err:
+                raise ModelError(f"coordinate system: {err}") from None
+        index = next((k for k, c in enumerate(self._coordinate_systems) if c is cs), None)
+        if index is None:
+            index = len(self._coordinate_systems)
+            self._coordinate_systems.append(cs)
+        self._frame_field.GetDataArray()[np.asarray(elements, dtype=bool)] = index
 
     # ---- internal: model data helpers --------------------------------------------------------------------------------
 

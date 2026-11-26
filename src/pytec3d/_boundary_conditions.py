@@ -21,9 +21,9 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from ._entities import CSR
 from ._logging import Log
 from ._mfem import MPI, MfemHelpers, mfem
+from ._spaces import CSR
 from .errors import ModelError
 
 #: The log of the boundary conditions.

@@ -7,7 +7,7 @@
 * ``load_model(model)``: the model is loaded (Model.load: its materials and coordinate systems frozen), then the block
   layout of its DOF fields (_blocks.py), the coefficients of the materials (evaluated once, _coefficients.py), the forms
   of their kernels (_forms.py), the solution ``x`` (a block vector of true DOFs) and the shared machinery of the solves.
-  Loads, boundary conditions and couplings are set on the model after it (selection.py), and may change between the
+  Loads and boundary conditions are set on the model after it (selection.py), and may change between the
   steps:
 
   - essential true DOFs (``essential``): the inactive DOFs of every block (zero: outside the field's regions) and the
@@ -32,14 +32,13 @@
   a follow from u. Initial conditions: set ``x``, ``v``, ``a`` before the first step; loads and essential values are
   those set on the model when the step is solved (the end of the step).
 
-* Couplings (_couplings.py: CP sets, the instances of global fields): with couplings, the systems solve the reduced
-  system P^T A P y = P^T b (hypre's RAP), the essential DOFs mapped through P (a fixed member fixes its set) and
-  x = P y; without couplings, P is absent and nothing changes.
+* Global fields (library fec "global": the circuit unknowns VOLT, EMF, the 2D V) are refused by the solves: their
+  circuit equations are pending (the DOF couplings that made one unknown per instance are retired).
 
 * ``LinearSystem``: ``solve(dt)`` solves the step's linear system (the matrices assembled once; the right-hand side
-  reassembled at every step: element loads). The step matrix - the forms combined by the time scheme, eliminated,
-  reduced - and its preconditioner are set up again only when the weights (dt, theta), the essential DOFs or the
-  couplings change: the steps of equal dt and the static steps reuse them (only the right-hand side is eliminated).
+  reassembled at every step: element loads). The step matrix - the forms combined by the time scheme, eliminated -
+  and its preconditioner are set up again only when the weights (dt, theta) or the essential DOFs change: the steps of
+  equal dt and the static steps reuse them (only the right-hand side is eliminated).
   Each solve starts from the previous solution (a transient step: extrapolated by its rates, ``System.predict``; not
   by default in Newton's method), to the residual of a solve from zero (rel_tol times the norm of b in the solver's
   test: preconditioned for CG, true for FGMRES).
@@ -71,7 +70,6 @@ import numpy as np
 
 from . import _library
 from ._coefficients import Coefficients
-from ._couplings import Coupling
 from ._fieldsplit import FieldSplit
 from ._forms import Forms
 from ._laws import Laws
@@ -108,8 +106,6 @@ class StepReport:
     scheme: str
     #: The essential true DOFs (fixed and inactive) of each block, over all the ranks.
     essential: dict[str, int] = dataclasses.field(default_factory=dict)
-    #: The number of couplings of DOFs.
-    couplings: int = 0
     #: The step matrix: "set up", "reused" (linear systems), "tangent per iteration" (Newton).
     matrix: str = "-"
     #: The start of a transient step: "extrapolated", "previous solution" (extrapolation rejected or off), "-".
@@ -213,13 +209,12 @@ class System:
         self._step_cache: Any = None
         #: The number of times a step matrix was set up.
         self.setups = 0
-        #: The couplings' prolongation (False: not made yet) and the number of couplings it was made for.
-        self._coupling: Any = False
-        self._coupling_key = 0
         #: The gradient kernels of the step matrices, by what defines them (:meth:`gradient_kernel`).
         self._kernels: dict[tuple, GradientKernel] = {}
         #: What the last step did (None: no step yet).
         self.report: StepReport | None = None
+        #: The readings of the selections (selection.Readings: output fields, projections), made on first use.
+        self._readings: Any = None
         if model is not None:
             self.load_model(model)
 
@@ -247,6 +242,10 @@ class System:
             forms = self._forms(model, Coefficients(model, Quadrature(model, self.quadrature_order)))
         elif forms.model is not model:
             raise SolveError("the forms are not built on this model")
+        globals_ = sorted(name for name, f in model._layout.fields.items() if f.fec == "global")
+        if globals_:
+            raise SolveError(f"the global fields {globals_} (circuit unknowns) need the circuit equations, pending "
+                             f"(the DOF couplings that made one unknown per instance are retired)")
         self.model = model
         #: The block layout of the model.
         self.layout = model._layout
@@ -287,17 +286,6 @@ class System:
         system.load_model(model, forms)
         return system
 
-    @property
-    def coupling(self) -> Any:
-        """The couplings' prolongation (P, local reduced size, kept DOFs mask), None without couplings. Collective.
-
-        Made on first use and again when couplings are added (they are set after the model is loaded).
-        """
-        key = len(self.model._couplings)
-        if self._coupling is False or self._coupling_key != key:
-            self._coupling, self._coupling_key = Coupling.prolongation(self.model), key
-        return self._coupling
-
     def solve(self, dt: float | None = None) -> Any:
         """Solve a step. Collective.
 
@@ -310,7 +298,7 @@ class System:
         raise NotImplementedError
 
     def start_report(self, scheme: TimeScheme, dt: float | None, ess: np.ndarray) -> StepReport:
-        """Start the report of a step: its scheme, the essential DOFs of each block, the couplings. Collective.
+        """Start the report of a step: its scheme, the essential DOFs of each block. Collective.
 
         Args:
             scheme: The step's time scheme.
@@ -330,7 +318,7 @@ class System:
         bounds = np.searchsorted(ess, self.layout.offsets)   # (ess increasing: per block, one search)
         counts = self.comm.allreduce(np.diff(bounds).astype(np.int64))
         self.report = StepReport(None if scheme.static else dt, text,
-                                 {b.name: int(c) for b, c in zip(blocks, counts)}, len(self.model._couplings))
+                                 {b.name: int(c) for b, c in zip(blocks, counts)})
         return self.report
 
     # ---- time steps ----------------------------------------------------------------------------------------------
@@ -465,7 +453,7 @@ class System:
         if field.fec in ("H1", "L2", "global"):
             amg = mfem.HypreBoomerAMG() if A is None else mfem.HypreBoomerAMG(A)
             amg.SetPrintLevel(0)
-            if len(blocks) > 1 and self.coupling is None:   # the components as a system: equal blocks by nodes
+            if len(blocks) > 1:   # the components as a system: equal blocks by nodes
                 amg.SetSystemsOptions(len(blocks), True)
             return amg
         raise SolveError(f"field {field.name}: no preconditioner for {field.fec} yet")
@@ -580,55 +568,6 @@ class System:
         return gf
 
 
-class _Reduction:
-    """The couplings' reduction of a system: x = P y (see the module documentation)."""
-
-    def __init__(self, system: System, ess: np.ndarray, values: np.ndarray) -> None:
-        """The reduction of a system with couplings, for some essential DOFs. Collective.
-
-        Args:
-            system: The system (its couplings' prolongation).
-            ess: The essential true DOFs of the block vector.
-            values: Their values.
-        """
-        #: The prolongation and the local reduced size.
-        self.P, self.n, _ = system.coupling
-        #: The block layout.
-        self.layout = system.layout
-        e, ev = system.layout.vector(), system.layout.vector()
-        e.GetDataArray()[ess] = 1.0
-        ev.GetDataArray()[ess] = values
-        re, rv = self.restrict(e).GetDataArray(), self.restrict(ev).GetDataArray()
-        #: the essential reduced DOFs (a set with a fixed member) and their values (the mean of its fixed members)
-        self.ess = np.nonzero(re > 0.5)[0].astype(np.int32)
-        self.values = rv[self.ess] / re[self.ess]
-        ones = system.layout.vector()
-        ones.GetDataArray()[:] = 1.0
-        #: The number of members of each reduced DOF.
-        self.counts = self.restrict(ones).GetDataArray().copy()
-
-    def matrix(self, A: Any) -> Any:
-        """P^T A P (hypre's RAP)."""
-        return mfem.RAP(A, self.P)
-
-    def restrict(self, b: Any) -> Any:
-        """P^T b."""
-        y = mfem.Vector(self.n)
-        self.P.MultTranspose(b, y)
-        return y
-
-    def guess(self, x: Any) -> Any:
-        """The reduced vector of a full one (the mean over each set), its essential values set."""
-        y = self.restrict(x)
-        y.GetDataArray()[:] /= self.counts
-        y.GetDataArray()[self.ess] = self.values
-        return y
-
-    def prolong(self, y: Any, x: Any) -> None:
-        """x = P y."""
-        self.P.Mult(y, x)
-
-
 class LinearSystem(System):
     """(K + c_v C + c_a M) u = F - C h_v - M h_a (static: K u = F)."""
 
@@ -653,22 +592,15 @@ class LinearSystem(System):
         self.x.GetDataArray()[ess] = values
         setups = self.setups
         with report.timed("step matrix"):
-            step = self._step_matrix(scheme, ess, values)
+            step = self._step_matrix(scheme, ess)
         report.matrix = "set up" if self.setups != setups else "reused"
-        red = step.reduction
+        x = self.x
         with report.timed("elimination"):
-            if red is None:
-                mfem.EliminateBC(step.A, step.Ae, step.ess_list, self.x, b)
-                x = self.x
-            else:
-                red = _Reduction(self, ess, values)   # (the essential values of this step)
-                b, x = red.restrict(b), red.guess(self.x)
-                mfem.EliminateBC(step.A, step.Ae, step.ess_list, x, b)
-        if red is None:   # the right-hand side made consistent with the gradient kernel of the matrix
-            with report.timed("gradient kernel"):
-                kernel = self.gradient_kernel(step.A, ess, self.weights(scheme))
-                kernel.clean(b, step.ess_list)
-            report.kernel = kernel.size
+            mfem.EliminateBC(step.A, step.Ae, step.ess_list, x, b)
+        with report.timed("gradient kernel"):   # the right-hand side made consistent with the matrix's kernel
+            kernel = self.gradient_kernel(step.A, ess, self.weights(scheme))
+            kernel.clean(b, step.ess_list)
+        report.kernel = kernel.size
         self.current_matrix = step.A
         self.last_system = (step.A, b)
         # from the previous step's solution (extrapolated, x: its essential values set), to the target of a solve from
@@ -683,8 +615,6 @@ class LinearSystem(System):
         self.info = SolveInfo(bool(s.GetConverged()), int(s.GetNumIterations()), float(s.GetFinalNorm()))
         report.linear_solves, report.linear_iterations = 1, self.info.iterations
         report.linear_norm, report.converged = self.info.final_norm, self.info.converged
-        if red is not None:
-            red.prolong(x, self.x)
         if not self.info.converged:
             raise SolveError(f"the linear solve did not converge: {self.info}")
         self.advance(scheme, h_v, h_a, dt)
@@ -712,40 +642,33 @@ class LinearSystem(System):
         dot = float(np.dot(np.asarray(free.GetDataArray()), np.asarray(z.GetDataArray())))
         return float(np.sqrt(max(self.comm.allreduce(dot), 0.0)))
 
-    def _step_matrix(self, scheme: TimeScheme, ess: np.ndarray, values: np.ndarray) -> _StepMatrix:
-        """The step's eliminated (and reduced) matrix with its solver and preconditioner: made again only when what
-        defines it changes - the weights of the forms (dt, theta: rounded to 12 digits, the same step to the rounding
-        of the step times), the essential DOFs (not their values) or the couplings; else the previous step's, set up
-        once (``setups`` counts them). Collective."""
+    def _step_matrix(self, scheme: TimeScheme, ess: np.ndarray) -> _StepMatrix:
+        """The step's eliminated matrix with its solver and preconditioner: made again only when what defines it
+        changes - the weights of the forms (dt, theta: rounded to 12 digits, the same step to the rounding of the step
+        times) or the essential DOFs (not their values); else the previous step's, set up once (``setups`` counts
+        them). Collective."""
         weights = self.weights(scheme)
-        coupling = self.coupling
-        key = (tuple((f, float(f"{w:.12g}")) for f, w in weights.items()), ess.tobytes(),
-               None if coupling is None else self._coupling_key)
+        key = (tuple((f, float(f"{w:.12g}")) for f, w in weights.items()), ess.tobytes())
         if self._step_cache is not None and self._step_cache.key == key:
             return self._step_cache
         self._step_cache = None   # (the previous matrix and its preconditioner released first)
         A = self.forms.combined(weights)
-        red = None
-        if coupling is not None:
-            red = _Reduction(self, ess, values)
-            A = red.matrix(A)
-            ess = red.ess
         ess_list = MfemHelpers.int_array(ess)
         Ae = A.EliminateRowsCols(ess_list)
         self.current_matrix = A   # (read by the field split when the solver sets its operator)
         solver = self.linear_solver(A, self.singular(scheme), weights)
         self.setups += 1
-        self._step_cache = _StepMatrix(key, A, Ae, ess_list, solver, red)
+        self._step_cache = _StepMatrix(key, A, Ae, ess_list, solver)
         return self._step_cache
 
 
 @dataclass
 class _StepMatrix:
-    """The matrix of a linear system's steps, eliminated (and reduced), its Krylov solver and preconditioner."""
+    """The matrix of a linear system's steps, eliminated, its Krylov solver and preconditioner."""
 
-    #: What defines it: the weights of the forms, the essential DOFs, the couplings.
+    #: What defines it: the weights of the forms, the essential DOFs.
     key: tuple
-    #: The eliminated (reduced) matrix.
+    #: The eliminated matrix.
     A: Any
     #: Its eliminated part.
     Ae: Any
@@ -753,8 +676,6 @@ class _StepMatrix:
     ess_list: Any
     #: Its Krylov solver (with its preconditioner).
     solver: Any
-    #: The couplings' reduction (None: none).
-    reduction: _Reduction | None
 
 
 class GradientKernel:
@@ -792,7 +713,7 @@ class GradientKernel:
 
         Args:
             system: The system (its layout and model).
-            A: The eliminated (not reduced) step matrix.
+            A: The eliminated step matrix.
         """
         #: Per edge field: (G_k^T, M G_k on the system's rows, the solver of L, the objects kept alive).
         self.parts: list[tuple[Any, ...]] = []
@@ -1101,20 +1022,17 @@ class NonlinearSystem(System):
         data[ess] = 0.0
         return r
 
-    def jacobian(self, ess: np.ndarray, reduction: _Reduction | None = None) -> Any:
+    def jacobian(self, ess: np.ndarray) -> Any:
         """The tangent K_t + c_v C_t + c_a M_t (the forms as last updated), essential rows and columns eliminated.
         Collective.
 
         Args:
-            ess: The essential DOFs (reduced ones with a reduction).
-            reduction: The couplings' reduction (None: none).
+            ess: The essential DOFs.
 
         Returns:
             The HypreParMatrix (its eliminated part kept with it).
         """
         J = self.forms.combined(self.weights(self._step[0], tangent=True))
-        if reduction is not None:
-            J = reduction.matrix(J)
         J._eliminated = J.EliminateRowsCols(MfemHelpers.int_array(ess))
         return J
 
@@ -1134,9 +1052,8 @@ class NonlinearSystem(System):
         if self.output_rates and not scheme.static:
             self._output_history()
         self._step = (scheme, h_v, h_a)
-        reduction = None if self.coupling is None else _Reduction(self, ess, values)
         # PyMFEM does not keep the operator and the solver of a NewtonSolver alive: held here during the solve
-        residual = _Residual(self, ess, reduction)
+        residual = _Residual(self, ess)
         if not scheme.static:
             report.start = "previous solution"
         if self.predicts(scheme, dt):
@@ -1151,10 +1068,9 @@ class NonlinearSystem(System):
                 if k:
                     self.predict(scheme, dt)
                     x.GetDataArray()[ess] = values
-                start = x if reduction is None else reduction.guess(x)
-                r = mfem.Vector(start.Size())
+                r = mfem.Vector(x.Size())
                 residual.record = not k
-                residual.Mult(start, r)
+                residual.Mult(x, r)
                 norms.append(self.norm(r))
             residual.record = True
             if not np.isfinite(norms[1]) or norms[1] >= norms[0]:
@@ -1164,7 +1080,6 @@ class NonlinearSystem(System):
             else:
                 report.start = "extrapolated"
         x.GetDataArray()[ess] = values
-        unknowns = x if reduction is None else reduction.guess(x)
         solver = self.linear_solver(singular=self.singular(scheme), weights=self.weights(scheme, tangent=True))
         residual.watch(solver, report)
         newton = mfem.NewtonSolver(self.comm)
@@ -1179,12 +1094,10 @@ class NonlinearSystem(System):
         reference = self.max_residual
         newton_start = time.perf_counter()
         report.timings["start"] = newton_start - start_time   # (the first phase of the table)
-        newton.Mult(mfem.Vector(), unknowns)
+        newton.Mult(mfem.Vector(), x)
         # the linear solves: Newton's time but the residuals and the tangents (the preconditioners' set up included)
         report.timings["linear solves"] = (time.perf_counter() - newton_start - report.timings.get("residuals", 0.0)
                                            - report.timings.get("tangents", 0.0))
-        if reduction is not None:
-            reduction.prolong(unknowns, x)
         self.newton_info = SolveInfo(bool(newton.GetConverged()), int(newton.GetNumIterations()),
                                      float(newton.GetFinalNorm()))
         report.linear_solves = len(report.newton) - 1
@@ -1201,27 +1114,21 @@ class NonlinearSystem(System):
 
 
 class _Residual(mfem.Operator):
-    """The residual of a nonlinear system as an MFEM operator on its unknowns (the reduced ones with couplings):
-    Mult(y) = R(x) (x = P y; the coefficients updated at x), GetGradient(y) = the eliminated tangent at x
-    (NewtonSolver calls it after Mult at the same y)."""
+    """The residual of a nonlinear system as an MFEM operator on its unknowns: Mult(x) = R(x) (the coefficients
+    updated at x), GetGradient(x) = the eliminated tangent at x (NewtonSolver calls it after Mult at the same x)."""
 
-    def __init__(self, system: NonlinearSystem, ess: np.ndarray, reduction: _Reduction | None = None) -> None:
+    def __init__(self, system: NonlinearSystem, ess: np.ndarray) -> None:
         """The residual of a step of a nonlinear system.
 
         Args:
             system: The system.
             ess: The essential true DOFs of the block vector.
-            reduction: The couplings' reduction (None: none).
         """
-        mfem.Operator.__init__(self, system.layout.size if reduction is None else reduction.n)
+        mfem.Operator.__init__(self, system.layout.size)
         #: The system.
         self.system = system
         #: The essential true DOFs.
         self.ess = ess
-        #: The couplings' reduction.
-        self.reduction = reduction
-        #: The full state of a reduced iterate.
-        self.x = system.layout.vector() if reduction is not None else None
         #: The last tangent (kept alive while the solver uses it).
         self.J: Any = None
         #: Whether the residual norms enter the system's max_residual.
@@ -1244,7 +1151,7 @@ class _Residual(mfem.Operator):
         self.solver, self.report = solver, report
 
     def Mult(self, y: Any, r: Any) -> None:
-        """r = R(x), x = P y; the coefficients updated at x (MFEM's interface). Collective."""
+        """r = R(x) at x = y; the coefficients updated at x (MFEM's interface). Collective."""
         start = time.perf_counter()
         self._residual(y, r)
         report = self.report
@@ -1269,35 +1176,22 @@ class _Residual(mfem.Operator):
                 LOGGER.debug("Newton iterate %d: ||R|| %.3e, ||du|| %.3e, %d linear iterations.", k, norm, step, its)
         report.timings["residuals"] = report.timings.get("residuals", 0.0) + time.perf_counter() - start
 
-    def _residual(self, y: Any, r: Any) -> None:
-        """r = R(x), x = P y; the coefficients updated at x. Collective."""
-        if self.reduction is None:
-            x = y
-        else:
-            self.reduction.prolong(y, self.x)
-            x = self.x
+    def _residual(self, x: Any, r: Any) -> None:
+        """r = R(x); the coefficients updated at x. Collective."""
         self.system.update(x)
-        if self.reduction is None:
-            r.GetDataArray()[:] = self.system.residual(x, self.ess).GetDataArray()
-            # without the part of the loads in the gradient kernel of the Jacobian (an inconsistent source: no iterate
-            # removes it, and the curl-curl Newton steps break PCG down), as the linear systems' right-hand sides
-            system, weights = self.system, self.system.weights(self.system._step[0], tangent=True)
-            kernel = system.gradient_kernel(lambda: system.jacobian(self.ess), self.ess, weights)
-            kernel.clean(r, self.ess_list)
-            if self.report is not None:
-                self.report.kernel = kernel.size
-        else:
-            full = self.system.residual(x, np.zeros(0, dtype=np.int32))
-            r.GetDataArray()[:] = self.reduction.restrict(full).GetDataArray()
-            r.GetDataArray()[self.reduction.ess] = 0.0
+        r.GetDataArray()[:] = self.system.residual(x, self.ess).GetDataArray()
+        # without the part of the loads in the gradient kernel of the Jacobian (an inconsistent source: no iterate
+        # removes it, and the curl-curl Newton steps break PCG down), as the linear systems' right-hand sides
+        system, weights = self.system, self.system.weights(self.system._step[0], tangent=True)
+        kernel = system.gradient_kernel(lambda: system.jacobian(self.ess), self.ess, weights)
+        kernel.clean(r, self.ess_list)
+        if self.report is not None:
+            self.report.kernel = kernel.size
 
     def GetGradient(self, y: Any) -> Any:
         """The eliminated tangent at x (MFEM's interface: called after Mult at the same y). Collective."""
         start = time.perf_counter()
-        if self.reduction is None:
-            self.J = self.system.jacobian(self.ess)   # kept alive while the solver uses it
-        else:
-            self.J = self.system.jacobian(self.reduction.ess, self.reduction)
+        self.J = self.system.jacobian(self.ess)   # kept alive while the solver uses it
         self.system.current_matrix = self.J
         if self.report is not None:
             self.report.timings["tangents"] = self.report.timings.get("tangents", 0.0) + time.perf_counter() - start

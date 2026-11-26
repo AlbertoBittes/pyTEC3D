@@ -7,21 +7,19 @@ A typical analysis::
 
     solver = Solver("Elem8", order=2)                  # the formulation (element type) and the order
     model = solver.load_model("coil")                  # the model files (or a Model): distributed, materials fixed
-    sel.select_all(model)
-    sel.select_ext(model, "edge")
-    sel.set_boundary_condition(model, "A", 0.0)        # boundary conditions, loads: on the loaded model
-    sel.select(model, "MATERIAL", 2, location="elem")
+    sel.set_boundary_condition(model, "A", 0.0, boundary="box")   # on boundary attributes (a set, or numbers)
+    sel.select_attribute_set(model, "coil")            # loads: on the selected elements
     sel.set_load(model, "Js", [0.0, 0.0, 1e6])
     solver.time_step["transient_effects"] = False
     solver.solve()                                     # a static step (time_step: the end time, theta, ...)
     solver.write_output("coil")                        # the solution and the output fields (ParaView)
     solver.close()                                     # the run summary (also at exit; or: with Solver(...) as s)
 
-A model is serial until it is loaded (every rank holds all of it: the setup - materials, components, selections,
-periodic boundaries - works on the whole mesh); ``load_model`` distributes it (MFEM's partitioning) and clears the
-selection. Before ``load_model`` the model can be edited (materials, coordinate systems); after it only the loads
-(e.g. Js: every step takes the values set on the model then), the boundary conditions and the couplings change,
-between the steps.
+A model is serial until it is loaded (every rank holds all of it: the setup - attributes, boundary elements, attribute
+sets, periodic boundaries: pytec3d.selection, pytec3d.periodic - works on the whole mesh); ``load_model`` distributes
+it (MFEM's partitioning) and clears the selection. Before ``load_model`` the model can be edited (materials,
+element frames: selection.set_coordinate_system); after it only the loads (e.g. Js: every step takes the values set on
+the model then) and the boundary conditions change, between the steps.
 
 The solver makes the discrete system of the model: Newton's method with ``nonlinear=True`` (the nonlinear laws of the
 model data are evaluated), else the linear system; the options of the solves (tolerances, print level, ...) are given

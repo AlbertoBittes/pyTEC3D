@@ -9,10 +9,9 @@ makes them from other formats, taking the mesh, the materials and the components
   ``material`` (MFEM's VTU reader takes it as the element attribute), the ANSYS components (CMBLOCK) as cell / point
   data named after them: +1 on their elements / nodes, -1 elsewhere (selected by > 0). Nothing else.
 * ``MeshConverter.to_mfem``: a mesh MFEM reads (VTU, Gmsh ``.msh``, ...) saved as the model files (an MFEM data
-  collection; attribute = material: VTU ``material``, Gmsh physical group) with the components of a VTU as arrays:
-  element components on discontinuous L2 of order 0 (one value per element, in the cell order), node components on H1
-  of order 1 (one value per vertex: the VTU mesh is linear - MFEM takes VTK point i as vertex i -, the higher order
-  DOFs are the spaces' business). No model data: the analysis gives it.
+  collection; attribute = material: VTU ``material``, Gmsh physical group) with the cell data of a VTU (the element
+  components) as element arrays (order-0 L2, one value per element, in the cell order); point data (node components)
+  are dropped: the model has element arrays only. No model data: the analysis gives it.
 
 Command line: ``python -m pytec3d.convert mesh.cdb`` (-> ``mesh.vtu``, then the collection ``mesh``),
 ``... mesh.vtu``, ``... mesh.msh``.
@@ -103,7 +102,7 @@ class MeshConverter:
     def to_mfem(cls, source: str | Path, stem: str | Path | None = None) -> Path:
         """Save a mesh MFEM reads (VTU, Gmsh, ...) as the model files, without model data.
 
-        The components of a VTU become arrays (see the module documentation).
+        The cell data of a VTU become element arrays (see the module documentation); its point data are dropped.
 
         Args:
             source: The mesh file.
@@ -119,7 +118,7 @@ class MeshConverter:
         source = Path(source)
         stem = source.with_suffix("") if stem is None else Path(stem)
         mesh = mfem.Mesh(str(source), 1, 1)
-        arrays: dict[tuple[str, str], Any] = {}
+        arrays: dict[str, Any] = {}
         kept: list = []
         if source.suffix.lower() == ".vtu":
             import pyvista as pv
@@ -128,17 +127,17 @@ class MeshConverter:
             if grid.n_cells != mesh.GetNE():
                 raise ValueError(f"{source}: {grid.n_cells} cells, {mesh.GetNE()} MFEM elements")
             l2 = mfem.L2_FECollection(0, dim)
-            h1 = mfem.H1_FECollection(1, dim)   # a linear mesh: VTK point i is MFEM vertex i, the DOF i of H1_1
-            kept.extend((l2, h1))
+            kept.append(l2)
             for name in grid.cell_data:
                 if name != "material":
-                    arrays[("elem", name)] = cls._gridfunction(mesh, l2, np.asarray(grid.cell_data[name]), kept)
-            for name in grid.point_data:
-                arrays[("node", name)] = cls._gridfunction(mesh, h1, np.asarray(grid.point_data[name]), kept)
+                    arrays[name] = cls._gridfunction(mesh, l2, np.asarray(grid.cell_data[name]), kept)
+            if grid.point_data:
+                LOGGER.info("Point data of '%s' dropped (element arrays only): %s.", source,
+                            ", ".join(grid.point_data))
         root = ModelFiles.write(stem, mesh, {}, arrays)
         LOGGER.info("Converted '%s' to the model files '%s': %dD, %s elements, %s vertices, arrays %s.", source, root,
                     mesh.Dimension(), f"{mesh.GetNE():,}", f"{mesh.GetNV():,}",
-                    ", ".join(f"{n} ({loc})" for loc, n in arrays) or "-")
+                    ", ".join(arrays) or "-")
         return root
 
     @classmethod

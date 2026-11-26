@@ -53,7 +53,7 @@ def test_axisymmetric_flux_density_and_coefficient_terms():
     u = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
     zero = model._layout.vector()
     assert np.allclose(outputs.field(etype, "B", tuple(model._regions), (u, zero, zero)), [0.0, -2.0, 0.0])
-    js = model.array("elem", "Js")
+    js = model.array("Js")
     js[:] = np.arange(js.size, dtype=float).reshape(js.shape)
     forms.coefficients.update()
     jt = outputs.field(etype, "Jt", tuple(model._regions), (u, zero, zero))

@@ -1,5 +1,5 @@
-# pytec3d: the Python solver of pyTEC3D on MFEM (PyMFEM), pure Python. MFEM 4.10 and PyMFEM 4.10 (parallel) are built
-# from source: they are not dependencies here.
+# pytec3d: the Python solver of pyTEC3D on MFEM (PyMFEM), Python (a few native helpers, _native.cpp, compiled on
+# first use against MFEM). MFEM 4.10 and PyMFEM 4.10 (parallel) are built from source: they are not dependencies here.
 [build-system]
 requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
@@ -17,6 +17,8 @@ dependencies = [
   "mpi4py>=4",
   # The point coefficients and the nonlinear laws (compiled expressions).
   "numba",
+  # The native helpers' SWIG runtime (_native.py): the SWIG version PyMFEM was built with.
+  "swig==4.5.1",
 ]
 
 [project.urls]
@@ -35,7 +37,7 @@ include = ["pytec3d", "pytec3d.*"]
 
 [tool.setuptools.package-data]
 # the element library (its JSON files) and the model data template
-"pytec3d" = ["element_library/*.json", "resources/*.json"]
+"pytec3d" = ["element_library/*.json", "resources/*.json", "_native.cpp"]
 
 [tool.mypy]
 python_version = "3.12"

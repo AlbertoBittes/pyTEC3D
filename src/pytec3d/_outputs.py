@@ -29,6 +29,7 @@ from ._blocks import Block, BlockLayout
 from ._coefficients import Coefficients
 from ._forms import Forms
 from ._mfem import MfemHelpers, mfem
+from ._spaces import CSR
 from .model import Region
 
 
@@ -211,7 +212,8 @@ class Projection:
         self.starts = q.offsets[:-1]
         #: The volume of each element.
         self.volumes = np.add.reduceat(self.weights, self.starts) if q.size else np.zeros(0)
-        l2_starts = model._topology.layout(self.l2)["elem"][:-1].astype(np.int64)
+        l2_dofs = CSR.of_table(self.l2.GetElementToDofTable())   # (L2: the DOFs of an element are contiguous)
+        l2_starts = np.minimum.reduceat(l2_dofs.indices, l2_dofs.indptr[:-1]) if l2_dofs.n else np.zeros(0, int)
         #: Per element geometry: the points and the L2 DOFs of its elements, the projector of the affine elements
         #: (M_ref^-1 phi^T diag(w_ref): |J| cancels), the curved elements (indices) and, for them, the basis table,
         #: their weights and the inverses of their masses (x = M_e^-1 phi^T diag(W_e) q).

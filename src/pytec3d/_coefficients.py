@@ -18,11 +18,11 @@ The level is decided over all the ranks (``value`` is collective). The values ar
 model is loaded: its materials are fixed); a point value is *dynamic* when it reads an element load or a point override
 (a law): only those are re-evaluated by ``update`` - the coefficients of linear materials are computed once.
 
-Material properties are given in the material's frame (Model.frame: its ``coordinate_system``) and rotated to global
-before the expressions are evaluated (vector R v, tensor R T R^T): ``sigma[:, 2]`` is the global z column. A Cartesian
-frame is one rotation (region values stay region values), a curvilinear one a rotation per element at its centre
-(evaluated once). The element loads (Js, ...) of a material's elements are in its frame too: rotated the same way at
-every update (a coil current in cylindrical components).
+Material properties are given in the elements' frame (selection.set_coordinate_system) and rotated to global before
+the expressions are evaluated (vector R v, tensor R T R^T): ``sigma[:, 2]`` is the global z column. A region in one
+Cartesian frame has one rotation (region values stay region values); a curvilinear frame, or several frames in a region,
+a rotation per element at its centre (evaluated once). The element loads (Js, ...) are in the elements' frame too:
+rotated the same way at every update (a coil current in cylindrical components).
 
 ``Coefficients.mfem(value, transform)`` makes the MFEM coefficient of a linear ``transform`` of the 3D value (the
 projection of the kernel lowering, a batched NumPy function; identity by default): region values become piecewise
@@ -47,6 +47,7 @@ from . import _library
 from ._expressions import Expressions
 from ._jit import JitCache
 from ._mfem import MPI, mfem
+from ._native import Native
 from ._quadrature import Quadrature
 from .coordinate_system import CartesianCoordinateSystem
 from .errors import ExpressionError, ModelError
@@ -129,10 +130,10 @@ class Coefficients:
         self._kept: list[Any] = []
         #: The point overrides: name -> (values at every point, the attributes where they replace the expression).
         self._overrides: dict[str, tuple[np.ndarray, frozenset[int]]] = {}
-        #: The material properties of each region, by attribute (in the material's frame).
+        #: The material properties of each region, by attribute (in the elements' frame).
         self._parameters = {r.attribute: model._region_parameters(r) for r in model._regions}
-        #: The frame of each region's material, by attribute (see :meth:`_frame`).
-        self._frames: dict[int, tuple[str, Any]] = {}
+        #: The frame of each region's elements, by attribute (see :meth:`_frame`).
+        self._frames: dict[int, tuple[str, Any]] = self._region_frames()
         #: The values built, by (element type, text, attributes).
         self._values: dict[tuple, Value] = {}
         #: The matrices of the geometry built, by (element type, text).
@@ -395,8 +396,7 @@ class Coefficients:
         if len(shape) <= 1:   # a number or a vector: one QuadratureFunction
             qf = self._keep(mfem.QuadratureFunction(q.space, shape[0] if shape else 1))
             qfs = [(qf, (slice(None),) + (() if not shape else (slice(None),)))]
-            coeff = (mfem.QuadratureFunctionCoefficient(qf) if not shape
-                     else mfem.VectorQuadratureFunctionCoefficient(qf))
+            coeff = Native.checked(qf)   # (raises when evaluated off the quadrature points)
         else:   # a matrix: a MatrixArrayCoefficient of one scalar QuadratureFunction per entry
             n = shape[0]
             coeff = mfem.MatrixArrayCoefficient(n)
@@ -404,7 +404,7 @@ class Coefficients:
             for i in range(n):
                 for j in range(n):
                     qf = self._keep(mfem.QuadratureFunction(q.space, 1))
-                    coeff.Set(i, j, self._keep(mfem.QuadratureFunctionCoefficient(qf)), False)
+                    coeff.Set(i, j, self._keep(Native.checked(qf)), False)
                     qfs.append((qf, (slice(None), i, j)))
 
         def refresh(d: np.ndarray | None = None) -> None:
@@ -462,7 +462,7 @@ class Coefficients:
             leaf: A constant of the element type, ``lz`` (planar), or a material property.
 
         Returns:
-            The value; a material property rotated from the material's frame to global.
+            The value; a material property rotated from the elements' frame to global.
 
         Raises:
             ModelError: If the symbol is unknown, the material does not define the property, or a vector / tensor
@@ -488,33 +488,43 @@ class Coefficients:
         return raw if rotation is None else self._rotated(raw[None], rotation[None])[0]
 
     def _frame(self, region: Region) -> tuple[str, Any]:
-        """The frame of a region's material, evaluated once.
+        """The frame of a region's elements (see :meth:`_region_frames`)."""
+        return self._frames[region.attribute]
 
-        Args:
-            region: The region.
+    def _region_frames(self) -> dict[int, tuple[str, Any]]:
+        """The frame of each region's elements (their coordinate systems: Model._frames). Collective.
 
         Returns:
-            The kind and the local-to-global rotation: ("constant", None) for the global system, ("constant", R) with R
-            of shape (3, 3) for a Cartesian one, ("elements", R) with R of shape (local elements, 3, 3) for a
-            curvilinear one (the rotation at each element centre, the identity outside the region).
+            By attribute, the kind and the local-to-global rotation: ("constant", None) if every element of the region
+            (over the ranks) is in the global system, ("constant", R) with R of shape (3, 3) if all are in one
+            Cartesian system, else ("elements", R) with R of shape (local elements, 3, 3): the rotation of each
+            element's system at its centre (the identity outside the region).
         """
-        if region.attribute in self._frames:
-            return self._frames[region.attribute]
-        cs = self.model._frame(region)
-        if cs is None:
-            frame = ("constant", None)
-        elif isinstance(cs, CartesianCoordinateSystem):
-            frame = ("constant", np.asarray(cs.local_to_global_cart, dtype=float))
-        else:
-            rotations = np.tile(np.eye(3), (self.model.mesh.GetNE(), 1, 1))
-            rows = np.nonzero(self.model._attributes == region.attribute)[0]
-            if rows.size:
-                centres = self.model._topology.centres("elem")[rows]
-                centres = np.hstack([centres, np.zeros((rows.size, 3 - centres.shape[1]))])
-                rotations[rows] = cs.local_to_global_matrices(centres)
-            frame = ("elements", rotations)
-        self._frames[region.attribute] = frame
-        return frame
+        model = self.model
+        frames, attributes = model._frames, model._attributes
+        local = {r.attribute: np.unique(frames[attributes == r.attribute]).tolist() for r in model._regions}
+        used = {a: sorted(set().union(*(d[a] for d in model.comm.allgather(local)))) for a in local}
+        systems = model._coordinate_systems
+        out: dict[int, tuple[str, Any]] = {}
+        for a, ids in used.items():
+            if ids in ([], [0]):
+                out[a] = ("constant", None)
+            elif len(ids) == 1 and isinstance(systems[ids[0]], CartesianCoordinateSystem):
+                out[a] = ("constant", np.asarray(systems[ids[0]].local_to_global_cart, dtype=float))
+            else:
+                rotations = np.tile(np.eye(3), (model.mesh.GetNE(), 1, 1))
+                centres = model._spaces.element_centres()
+                for k in local[a]:
+                    if k == 0:
+                        continue
+                    cs, rows = systems[k], np.nonzero((attributes == a) & (frames == k))[0]
+                    if isinstance(cs, CartesianCoordinateSystem):
+                        rotations[rows] = np.asarray(cs.local_to_global_cart, dtype=float)
+                    else:
+                        c = np.hstack([centres[rows], np.zeros((len(rows), 3 - centres.shape[1]))])
+                        rotations[rows] = cs.local_to_global_matrices(c)
+                out[a] = ("elements", rotations)
+        return out
 
     def _point_input(self, etype: _library.ElementType, region: Region, leaf: str, idx: np.ndarray | None,
                      elems: np.ndarray) -> Callable[[], np.ndarray]:
@@ -539,7 +549,7 @@ class Coefficients:
             return lambda: np.ascontiguousarray(self._overrides[leaf][0][idx], dtype=float)
         p = etype.parameters[leaf]
         kind, rotation = self._frame(region)
-        if p.source == "element":   # element loads: in the material's frame too, rotated at every update
+        if p.source == "element":   # element loads: in the elements' frame too, rotated at every update
 
             def element_load() -> np.ndarray:
                 values = np.asarray(self.model._element_loads[leaf], dtype=float)[elems]

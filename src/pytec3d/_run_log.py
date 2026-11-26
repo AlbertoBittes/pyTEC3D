@@ -7,7 +7,7 @@ As pyTEC3D 0.5 did (its Python log and its C++ solver tables):
 * at the load: the provenance of the run (``Run``: command, host, versions, checksums of the model files and of the
   script), the formulation (``Analysis``), the mesh (``Mesh``: elements by geometry, distribution over the ranks,
   bounding box), the materials (``Model: materials``) and the unknowns (``Fields``: spaces, true DOFs);
-* per step: ``Step k solved`` (scheme, essential DOFs by block, couplings, step matrix set up or reused, start of
+* per step: ``Step k solved`` (scheme, essential DOFs by block, step matrix set up or reused, start of
   the step, gradient kernel, linear solves, Newton, wall time by phase) and, for Newton, ``Newton iterations``;
 * at the end (Solver.close, or the exit of the interpreter): ``Run summary`` (a row per step) and ``Run totals``, and
   the steps as a CSV file next to the log file.
@@ -27,7 +27,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from ._logging import Log
-from ._mfem import MPI
+from ._mfem import MPI, mfem
 from ._report import Report, Table
 
 #: The log of the solver.
@@ -135,9 +135,15 @@ class RunLog:
         per_rank = comm.allgather(ne)
         attributes = np.bincount(model._attributes, minlength=model._n_attributes + 1)[: model._n_attributes + 1]
         attributes = comm.allreduce(attributes.astype(np.int64))
+        geometries = model._spaces.element_geometries()
+        by_geometry = comm.allreduce(np.bincount(geometries, minlength=mfem.Geometry.NUM_GEOMETRIES).astype(np.int64))
         box = self._bounding_box(mesh, comm)
         sizes = comm.allreduce(np.array([[b.size, len(b.inactive_tdofs)] for b in layout.blocks], dtype=np.int64))
         mesh_order = mesh.GetNodes().FESpace().GetMaxElementOrder() if mesh.GetNodes() is not None else 1
+        local = np.unique(np.stack([model.materials, model._frames], axis=1), axis=0).tolist() if ne else []
+        frames: dict[int, set[int]] = {}   # the frames of each material's elements
+        for m, k in (pair for part in comm.allgather(local) for pair in part):
+            frames.setdefault(m, set()).add(k)
         self.dofs = int(sizes[:, 0].sum()) if len(sizes) else 0
         if not Report.printing():
             LOGGER.info("Model loaded in %.2f s.", seconds)
@@ -172,11 +178,8 @@ class RunLog:
         mesh_table.row(["Dimension", f"{mesh.Dimension()} (space {mesh.SpaceDimension()})"])
         mesh_table.row(["Geometry order", mesh_order])
         mesh_table.row(["Elements", f"{sum(per_rank):,}"])
-        geometries: dict[int, int] = {}
-        for r in model._regions:
-            geometries[r.geometry] = geometries.get(r.geometry, 0) + int(attributes[r.attribute])
-        mesh_table.row(["By geometry", ", ".join(f"{self.GEOMETRIES.get(g, g)} {n:,}"
-                                                 for g, n in sorted(geometries.items()))])
+        mesh_table.row(["By geometry", ", ".join(f"{self.GEOMETRIES.get(g, g)} {int(n):,}"
+                                                 for g, n in enumerate(by_geometry) if n)])
         mesh_table.row(["Non-conforming", "yes" if mesh.Nonconforming() else "no"])
         mesh_table.row(["MPI ranks", comm.Get_size()])
         if comm.Get_size() > 1:
@@ -187,7 +190,7 @@ class RunLog:
             mesh_table.row([axis, f"[{lo:.6g}, {hi:.6g}]"])
 
         materials = Table("Model: materials (MATERIAL ids)")
-        materials.header(["MATERIAL", "Domain", "Elements", "Properties", "Nonlinear law", "Coordinate system"])
+        materials.header(["MATERIAL", "Domain", "Elements", "Properties", "Nonlinear law", "Frames"])
         laws = model.data.get("nonlinear_laws", {})
         rows: dict[int, list[Any]] = {}
         for r in model._regions:
@@ -198,7 +201,7 @@ class RunLog:
             props = model._material(r.material)
             law = laws.get(str(r.material))
             rows[r.material] = [r.material, r.domain, count, self._properties(props),
-                                law.get("type", "-") if law else "-", props.get("coordinate_system", "-")]
+                                law.get("type", "-") if law else "-", self._frames(model, frames.get(r.material, {0}))]
         for row in rows.values():
             materials.row([row[0], row[1], f"{row[2]:,}", *row[3:]])
 
@@ -245,18 +248,25 @@ class RunLog:
         return np.stack([glo, ghi], axis=1)
 
     @staticmethod
+    def _frames(model: Any, indices: set[int]) -> str:
+        """The frames of a material's elements: "global", or the type of each coordinate system (Model._frames)."""
+        names = [("global" if k == 0 else type(model._coordinate_systems[k]).__name__.replace("CoordinateSystem", ""))
+                 for k in sorted(indices)]
+        return ", ".join(names)
+
+    @staticmethod
     def _properties(props: Any) -> str:
         """The material properties as text: ``mur = 1000; rho = 1e-08 I`` (an isotropic tensor: its value times I).
 
         Args:
-            props: The material's properties (domain and coordinate system excluded).
+            props: The material's properties (domain excluded).
 
         Returns:
             The text ("-" for none).
         """
         out = []
         for key, value in props.items():
-            if key in ("domain", "coordinate_system"):
+            if key == "domain":
                 continue
             a = np.asarray(value, dtype=float) if not isinstance(value, str) else None
             if a is None:
@@ -314,7 +324,6 @@ class RunLog:
         table.row(["dt", "-" if report.dt is None else f"{report.dt:.4e}"])
         table.row(["True DOFs", f"{self.dofs:,}"])
         table.row(["Essential DOFs (fixed, inactive)", ", ".join(f"{b} {n:,}" for b, n in report.essential.items())])
-        table.row(["Couplings", report.couplings])
         table.row(["Step matrix", report.matrix])
         if report.dt is not None:
             table.row(["Start", report.start])

@@ -38,7 +38,7 @@ def _local(model, regions):
 
 def _at(model, coeffs, coeff, e, k, shape):
     """An MFEM coefficient at the k-th point of the rule of local element e."""
-    geom = model._regions[model._attributes[e] - 1].geometry
+    geom = model.mesh.GetElementGeometry(e)
     ip = coeffs.quadrature.rule(geom).IntPoint(k)
     T = model.mesh.GetElementTransformation(e)
     T.SetIntPoint(ip)
@@ -90,7 +90,7 @@ def test_varying_coordinate_systems_and_coordinates_are_point_values():
     nu = coeffs.value(etype, "nu", model._regions)
     assert nu.level == "point"
     q = coeffs.quadrature
-    centres = model._topology.centres("elem")
+    centres = model._spaces.element_centres()
     R = CoordinateSystem.from_dict(CYLINDER).local_to_global_matrices(centres)[q.element]
     expected = np.einsum("nij,jk,nlk->nil", R, np.linalg.inv(MU0 * MUR), R)
     assert np.allclose(nu.points, expected)
@@ -101,6 +101,53 @@ def test_varying_coordinate_systems_and_coordinates_are_point_values():
     xm = coeffs.value(etype, "x * mu0", model._regions)
     assert xm.level == "point" and np.allclose(xm.points, q.coordinates[:, 0] * MU0)
     assert np.isclose(_at(model, coeffs, coeffs.mfem(xm), e, 1, ()), q.coordinates[q.offsets[e] + 1, 0] * MU0)
+
+
+def test_frames_of_element_selections():
+    """One material in two frames (the legs and a corner of a square coil): a Cartesian system on the elements at
+    y < 0.5, a cylindrical one on the others - one rotation per element; the other material stays global (a region
+    value). Frames are analysis data: set before loading, refused after, not model data."""
+    from pytec3d import selection as sel
+    from pytec3d.coordinate_system import CoordinateSystem
+    from pytec3d.model import Model
+    model = cartesian_model(3, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=DATA)
+    turned = {"type": "cartesian", "angles": [30.0, 0.0, 0.0]}
+    sel.select_attribute(model, 2)
+    sel.select_position(model, 1, (0.0, 0.5), mode="r")
+    sel.set_coordinate_system(model, turned)
+    sel.select_attribute(model, 2)
+    sel.select_position(model, 1, (0.5, 1.0), mode="r")
+    sel.set_coordinate_system(model, CYLINDER)
+    model._load(6, 1, 1.0)
+    coeffs = Coefficients(model)
+    etype = _library.Library.element_type(6)
+    solid = [r for r in model._regions if r.domain == "SOLID_CONDUCTOR"]
+    air = [r for r in model._regions if r.domain == "NON_CONDUCTING"]
+    assert coeffs.value(etype, "nu", air).level == "region"
+    nu = coeffs.value(etype, "nu", solid)
+    assert nu.level == "point"
+    q = coeffs.quadrature
+    centres = model._spaces.element_centres()
+    R = np.tile(np.eye(3), (model.mesh.GetNE(), 1, 1))
+    low = (model.materials == 2) & (centres[:, 1] < 0.5)
+    high = (model.materials == 2) & (centres[:, 1] > 0.5)
+    R[low] = CoordinateSystem.from_dict(turned).local_to_global_cart
+    R[high] = CoordinateSystem.from_dict(CYLINDER).local_to_global_matrices(centres[high])
+    inside = model.materials[q.element] == 2
+    expected = np.einsum("nij,jk,nlk->nil", R, np.linalg.inv(MU0 * MUR), R)[q.element]
+    assert np.allclose(nu.points[inside], expected[inside])
+    with pytest.raises(ModelError, match="fixed once the model is loaded"):
+        sel.set_coordinate_system(model, CYLINDER)
+    with pytest.raises(ModelError, match="set_coordinate_system"):
+        Model.check_data({"materials": {}, "coordinate_systems": {"1": CYLINDER}})
+    with pytest.raises(ModelError, match="set_coordinate_system"):
+        Model.check_data({"materials": {"1": {"coordinate_system": 1}}})
+
+
+def test_frames_follow_the_refinement():
+    model = cartesian_model(3, 6, data=DATA, frame=CYLINDER)
+    model.refine(nonconforming=False)
+    assert model._frames.size == model.mesh.GetNE() and np.all(model._frames == 1)
 
 
 def test_numbers_in_a_curvilinear_frame():
@@ -120,7 +167,7 @@ def test_element_loads_follow_the_model_arrays():
     conductor = [r for r in model._regions if r.domain == "STRANDED_CONDUCTOR"]
     js = coeffs.value(etype, "Js", conductor)
     c = coeffs.mfem(js)
-    loads = model.array("elem", "Js")
+    loads = model.array("Js")
     loads[:] = np.arange(loads.size, dtype=float).reshape(loads.shape)
     coeffs.update()
     q = coeffs.quadrature
@@ -138,12 +185,12 @@ def test_element_loads_in_the_material_frame():
     model, coeffs, etype = _setup(frame=CYLINDER, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
     conductor = [r for r in model._regions if r.domain == "STRANDED_CONDUCTOR"]
     js = coeffs.value(etype, "Js", conductor)
-    loads = model.array("elem", "Js")
+    loads = model.array("Js")
     loads[:] = [0.0, 2.0, 0.0]
     coeffs.update()
     q = coeffs.quadrature
     inside = np.isin(model._attributes[q.element], [r.attribute for r in conductor])
-    R = CoordinateSystem.from_dict(CYLINDER).local_to_global_matrices(model._topology.centres("elem"))
+    R = CoordinateSystem.from_dict(CYLINDER).local_to_global_matrices(model._spaces.element_centres())
     assert np.allclose(js.points[inside], 2.0 * R[q.element[inside], :, 1])   # 2 e_phi at the element centre
     loads[:] = [0.0, 0.0, 3.0]                                               # a later step: along the axis
     coeffs.update()

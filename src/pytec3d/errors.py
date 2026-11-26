@@ -26,13 +26,13 @@ class LayoutError(PyTEC3DError, ValueError):
     """A model whose fields cannot be laid out in blocks."""
 
 
-class CouplingError(PyTEC3DError, ValueError):
-    """A coupling of DOFs the solver cannot make."""
-
-
 class LoweringError(PyTEC3DError, ValueError):
     """A kernel of the formulation without an MFEM integrator for its operands."""
 
 
 class SolveError(PyTEC3DError, RuntimeError):
     """A system the solver cannot handle, or a solve that did not converge."""
+
+
+class BuildError(PyTEC3DError, RuntimeError):
+    """The native helpers (compiled on first use against MFEM) cannot be compiled or loaded."""

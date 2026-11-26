@@ -41,10 +41,8 @@ def test_log_file_steps_and_csv(tmp_path):
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
     with Solver("Elem0", order=1, log_file=path) as solver:
         model = solver.load_model(cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=data, n=4))
-        sel.select_pos(model, 0, (-1e-9, 1e-9))
-        sel.set_boundary_condition(model, "A_z", 0.0)
-        sel.select_pos(model, 0, (1 - 1e-9, 1 + 1e-9))
-        sel.set_boundary_condition(model, "A_z", 1.0)
+        sel.set_boundary_condition(model, "A_z", 0.0, boundary=4)      # x = 0
+        sel.set_boundary_condition(model, "A_z", 1.0, boundary=2)      # x = 1
         solver.time_step.update(transient_effects=False, time=0.0)
         solver.solve()
         solver.time_step.update(transient_effects=True, time=1.0)

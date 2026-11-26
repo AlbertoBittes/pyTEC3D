@@ -31,7 +31,7 @@ does not need are private.
 | ``pytec3d.coordinate_system`` | the coordinate systems; ``CoordinateSystem.from_dict`` / ``to_dict`` (model data) |
 | ``pytec3d.convert`` | ``MeshConverter.cdb_to_vtu`` / ``to_mfem``; ``python -m pytec3d.convert FILE`` |
 | ``pytec3d.locate`` | ``PointLocator.probe(gf, points)``: any grid function at physical points (GSLIB, parallel) |
-| ``pytec3d.errors`` | every exception: ``PyTEC3DError`` and ``ModelError``, ``LibraryError``, ``ExpressionError``, ``LayoutError``, ``CouplingError``, ``LoweringError``, ``SolveError`` (each also a ``ValueError`` / ``RuntimeError``) |
+| ``pytec3d.errors`` | every exception: ``PyTEC3DError`` and ``ModelError``, ``LibraryError``, ``ExpressionError``, ``LayoutError``, ``LoweringError``, ``SolveError`` (each also a ``ValueError`` / ``RuntimeError``) |
 
 On ``Model`` the members the solver needs are private (``_layout``, ``_regions``, ``_topology``, ``_constraints``,
 ``_loads``, ``_couplings``, ``_selection``, ``_load``, ``_constraint``, ...): the internal modules use them, a user
@@ -101,8 +101,8 @@ before loading.
 
 Decisions (user, 2026-11-25):
 
-- **Material = element attribute, one to one** (as now). The per-geometry split of the integrators' quadrature rules
-  (one ``IntRule`` per MFEM integrator) is postponed: kept as it is until clarified.
+- **Material = element attribute, one to one**, also for materials of several element geometries (2026-11-26: the
+  integrators take the rule of each element's geometry, step 4 "the quadrature split").
 - **Markers are the base of every subdomain**; submeshes are an optional layer built on them (separate physics,
   another discretization, surface fields, outputs per region). A field of a monolithic formulation restricted to a
   region (T, V) uses the restricted true DOFs of the parent space first.
@@ -147,8 +147,54 @@ Roadmap:
    (Js) on the selected elements. **Open points:** circuit loads (CURR, VOLT drives) -> circuit equations (scalar
    block unknowns); AMPS / CSG / VLTG -> MFEM boundary loads (boundary integrators on boundary sets) now that
    boundaries exist; a field fixed in a region (static T = 0 in conductors, prescribed Hs, global instances) -
-   pending, small helper later; the readings (``get_values_at``, ``integrate``) and ``PeriodicBoundary``'s master
-   selection to rebuild on the new selection.
+   pending, small helper later. *Then (2026-11-25):* the readings (``get_values_at``, ``integrate``,
+   ``get_selection_values``: element means) rebuilt on the new selection (``selection.Readings``);
+   ``PeriodicBoundary`` takes the vertex selection; element arrays only (``Model.add_array(name, ...)``: node / edge /
+   face arrays removed, VTU point data dropped by the converter); ``_entities.py`` replaced by ``_spaces.py`` (``CSR``,
+   ``Spaces``: shared spaces, element geometries and centres, element DOFs by MFEM's tables + ``Synchronize``).
+   **Open point (user):** the couplings (``Model.coupling``, the instances of the global fields VOLT / EMF / 2D V)
+   kept as they are for now - instances perhaps on attribute sets (a square coil's parts have their own coordinate
+   systems); current injection: voltage drive = Dirichlet on an electrode set (works), uniform current density =
+   a boundary load (to add), equipotential electrode with a total current = a circuit equation.
+
+   *Then (2026-11-26, user):* **coordinate systems are analysis data**: ``selection.set_coordinate_system(model,
+   cs)`` gives the selected elements a frame (before loading; not model data, not in the model files; the material
+   property ``coordinate_system`` and the section ``coordinate_systems`` refused). A material may have elements in
+   several frames: material = attribute stays one to one. **The DOF couplings are retired** (``Model.coupling``,
+   ``_couplings.py``, the reduction x = P y of the solves, ``CouplingError``): the systems refuse the global fields
+   (VOLT, EMF, the 2D V of circuit-coupled conductors) until their circuit equations exist.
+
+   **Next: the circuit block** (agreed 2026-11-26). One block of global unknowns for all the circuits (coil currents /
+   voltages, massive-conductor voltages, electrode potentials), whatever their number: ``[[K, B], [B^T d/dt, R_c]]``
+   with R_c a small dense matrix (the network: resistances, inductances, connections) and one column of B per
+   instance - a ParLinearForm on the instance's attribute set (a stranded coil: N / S t . w, t from the element
+   frames) or boundary set (an electrode). An instance is an attribute set, not a material (a coil of several
+   materials, two coils of one material). The forms of the global fields (one L2 order-0 value per element) give the
+   columns (B 1_instance). First case: one stranded coil driven by its current (the old CURR test). Equipotential
+   faces become a global unknown with a boundary form; current / voltage drives rows of R_c.
+
+   **Done (2026-11-26, user): the quadrature split.** MFEM 4.10's integrators take one rule
+   (``Integrator::IntRule``, ``fem/integrator.hpp``) and a QuadratureFunction coefficient reads by point index
+   whatever the rule (``fem/coefficient.cpp``): before, a material of several geometries got one attribute per
+   (material, geometry). Rejected: one geometry per material (mixed meshes are needed), the split hidden behind sets
+   (leaks into sets, files, mixed boundaries), a Python director wrapper (a Python call per element), grid-function
+   coefficients (Newton's exact tangent and the exactness at the points lost), precomputed assembly maps (memory).
+   Now: the native helpers (``_native.cpp``, compiled on first use against PyMFEM's MFEM and cached like the numba
+   code: ``_native.py``) wrap any integrator with the rule of each element's geometry (``IntRules.Get(geometry,
+   order)``: the QuadratureSpace's), one integrator per term group with its material marker - identical to the split
+   (difference 0 on tri/quad and tet/hex/wedge meshes, 1-3 ranks), no measurable cost. Every QuadratureFunction
+   coefficient of pytec3d is checked: off its points (a plain integrator) it gives NaN and records the error,
+   raised after the assembly (no C++ exception may cross MFEM / PyMFEM: the process terminates). The quadrature
+   weights of mixed meshes come from the native helpers too (MFEM's ``GetWeights`` takes the first element's rule).
+   Regions are one per material: attribute = material everywhere.
+   Build of the helpers (user): C API (no pybind11: it would still need SWIG's runtime to exchange PyMFEM objects);
+   SWIG's runtime header generated at the first compile (``swig -python -external-runtime``, the ``swig`` package,
+   pinned to PyMFEM's 4.5.1), not kept in the repo. Considered: the same classes as a small MFEM patch (PyMFEM's
+   ``.i`` files include the headers: plain ``mfem.*`` classes, no native module) - kept the native helpers, which work
+   with stock MFEM / PyMFEM builds; per-geometry rules could be proposed to MFEM upstream, then the helpers go.
+
+   **Next:** the circuit block (above); the benchmark drivers (``wt-bench-pymfem``) on the new API (frames by
+   ``set_coordinate_system``, no ``Model.coupling``).
 
    Original plan: markers from sets; essential DOFs of boundary sets (``GetEssentialTrueDofs``, values by
    ``ProjectBdrCoefficient`` / ``Tangent`` / ``Normal``); the DOFs of an element set (fixed in a region: the one
@@ -162,7 +208,11 @@ Roadmap:
 Pitfalls to respect: with interior boundary elements, "every boundary attribute" (``ess_bdr = 1``, a boundary
 integrator without a marker) includes the interfaces - markers always come from named sets
 (``MarkExternalBoundaries`` / ``UnmarkInternalBoundaries`` exist); integrators on boundary *faces*
-(``AddBdrFaceIntegrator``) see one side (``Elem1``) only; markers are kept alive by the caller (MFEM keeps pointers);
+(``AddBdrFaceIntegrator``) **skip** the boundary elements of interior faces (``GetBdrFaceTransformations`` returns
+INVALID for a true interior face) and ``AddInteriorFaceIntegrator`` has no marker - side-dependent interface terms
+need our own face loop (not needed so far); boundary integrators (``AddBoundaryIntegrator`` with a marker) work on
+interior boundary elements (one integral of the trace; normal-dependent loads take the sign of the boundary element's
+normal, outward from the selection it was generated around); markers are kept alive by the caller (MFEM keeps pointers);
 markers have size ``attributes.Max()`` on every rank. Non-conforming refinement with interior boundary elements: to
 be tested.
 
@@ -215,11 +265,15 @@ down (history kept below).
 - Distribution: MFEM's partitioning (GeneratePartitioning, ParMesh with it): the local elements are the serial ones
   of the rank's part, in order; serial grid functions distributed with the same partitioning.
 - No element numbers (the "ID" of the selections) and no COORDINATE_SYSTEM ids.
-- Coordinate systems belong to the materials: a material's property ``coordinate_system`` names a definition of the
-  model data ``coordinate_systems`` (pytec3d.coordinate_system: type, origin, angles / matrix / points). The rotation
-  stays internal (coefficients.py), the mechanics of pyTEC3D 0.5: a Cartesian frame is one rotation (region values),
-  a curvilinear one a rotation per element at its centre (element values, evaluated once). The element loads (Js) of
-  a material's elements are in its frame too (rotated per element at every step: a coil current in cylindrical
+- Coordinate systems are analysis data (2026-11-26; before: a material property ``coordinate_system`` naming a
+  definition of the model data section ``coordinate_systems``, both refused now): ``selection.set_coordinate_system(
+  model, cs)`` gives the selected elements a frame, on the model before it is loaded (the coefficients are built at
+  loading), not in the model files. A material may have elements in several frames (the legs and corners of a square
+  coil): material = attribute stays one to one. The frame index per element is an internal order-0 L2 grid function,
+  carried by the distribution, the periodic copy and the refinements. The rotation stays internal (coefficients.py):
+  a region whose elements are all in one Cartesian frame is one rotation (region values); a curvilinear frame, or
+  several frames in a region, a rotation per element at its centre (element values, evaluated once). The element
+  loads (Js) are in the elements' frame too (rotated per element at every step: a coil current in cylindrical
   components).
   ``element_rotations`` removed.
 - Components: +1 / -1 arrays, selected by > 0 (``cm`` / ``cmsel``).

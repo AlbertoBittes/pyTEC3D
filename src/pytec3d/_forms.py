@@ -32,8 +32,8 @@ VectorFEDomainLFIntegrator (v), VectorFEDomainLFCurlIntegrator (c), VectorFEDoma
 
 The terms falling on the same form, block pair and quantity pair are summed into one coefficient (dropped when it
 vanishes). A block pair is a ParBilinearForm when its blocks share a space, else a ParMixedBilinearForm (trial space,
-test space); its integrators are restricted to their regions, one per element geometry with the rule of the
-coefficients' quadrature.
+test space); one integrator per term group, restricted to its regions, integrated on each element with the rule of
+the coefficients' quadrature for its geometry (_native.py: MFEM's integrators hold one rule).
 
 Assembly. ``matrices(form)``: the HypreParMatrix of each block pair (rows: test true DOFs), assembled once per
 ``update``; ``operator(form)`` / ``apply(form, x)``: an MFEM BlockOperator of them; ``combined({form: weight})``: a
@@ -56,6 +56,7 @@ from . import _library
 from ._blocks import Block, BlockLayout
 from ._coefficients import Coefficients, Value
 from ._mfem import MfemHelpers, mfem
+from ._native import Native
 from .errors import LoweringError
 from .model import Model, Region
 
@@ -378,8 +379,9 @@ class Forms:
         group.regions |= attrs
 
     def _add_integrators(self, key: tuple, group: KernelGroup) -> None:
-        """Add the integrators of a group to its form: one per element geometry of its regions, with the rule of the
-        coefficients' quadrature, restricted to the regions. Nothing if the kernels cancel (or vanish). Collective.
+        """Add the integrator of a group to its form, restricted to its regions, with the rule of the coefficients'
+        quadrature on each element (Native.geometry_rule: the rule of its geometry). Nothing if the kernels cancel (or
+        vanish). Collective.
 
         Args:
             key: (form, test block, trial block, test quantity, trial quantity, dynamic); trial block None: F.
@@ -402,35 +404,32 @@ class Forms:
                 fi, fj = blocks[i].fes, blocks[j].fes
                 target = mfem.ParBilinearForm(fi) if fi is fj else mfem.ParMixedBilinearForm(fj, fi)
                 store[form][(i, j)] = target
-        by_geometry: dict[int, list[int]] = {}
-        for r in self.model._regions:
-            if r.attribute in group.regions:
-                by_geometry.setdefault(r.geometry, []).append(r.attribute)
-        for geometry, attrs in sorted(by_geometry.items()):
-            if group.integrator.startswith("T:"):
-                integ = mfem.TransposeIntegrator(getattr(mfem, group.integrator[2:])(coeff))
-            else:
-                integ = getattr(mfem, group.integrator)(coeff)
-            integ.SetIntRule(self.coefficients.quadrature.rule(geometry))
-            marker = self.model._marker(attrs)
-            target.AddDomainIntegrator(integ, marker)
-            self._kept += [marker, integ]
+        if group.integrator.startswith("T:"):
+            integ = mfem.TransposeIntegrator(getattr(mfem, group.integrator[2:])(coeff))
+        else:
+            integ = getattr(mfem, group.integrator)(coeff)
+        # the rule of each element's geometry: that of the coefficients' QuadratureSpace (one integrator for all)
+        wrapped = Native.geometry_rule(integ, self.coefficients.quadrature.order)
+        marker = self.model._marker(sorted(group.regions))
+        target.AddDomainIntegrator(wrapped, marker)
+        self._kept += [marker, integ, wrapped]
 
     def _assemble(self, form: str) -> None:
         """Assemble a form if needed: F, or the dynamic part of a bilinear form (its static part once). Collective."""
         form = self.resolve(form)
         if self._assembled.get(form):
             return
-        if form == "F":
-            for lf in self.linear.values():
-                lf.Assemble()
-        else:
-            if form not in self._static_matrices:
-                self._static_matrices[form] = {key: self._reassembled(bf).ParallelAssemble()
-                                               for key, bf in self.bilinear[form].items()}
-            for bf in self.dynamic[form].values():
-                self._reassembled(bf)
-            self._matrices.pop(form, None)
+        with Native.assembling():   # (an error of a checked coefficient raised with its text)
+            if form == "F":
+                for lf in self.linear.values():
+                    lf.Assemble()
+            else:
+                if form not in self._static_matrices:
+                    self._static_matrices[form] = {key: self._reassembled(bf).ParallelAssemble()
+                                                   for key, bf in self.bilinear[form].items()}
+                for bf in self.dynamic[form].values():
+                    self._reassembled(bf)
+                self._matrices.pop(form, None)
         self._assembled[form] = True
 
     def _diagonal(self, block: Block) -> Any:

@@ -10,8 +10,8 @@
 * Domains: a field exists on the regions whose domain (their material's) has it in the formulation. The DOFs of its
   space that no element of these regions touches (on any rank) are inactive: fixed to zero like homogeneous Dirichlet
   DOFs (``Block.inactive_tdofs``).
-* Global fields (scalar unknowns per instance, e.g. coil voltages): an L2 field of order 0 on their regions; their
-  instances are couplings of its DOFs (_couplings.py).
+* Global fields (scalar unknowns per instance, e.g. coil voltages): an L2 field of order 0 on their regions (the
+  systems refuse them: their circuit equations are pending).
 """
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ class BlockLayout:
     """The fields of a loaded model and their blocks, in the order of the formulation's fields."""
 
     #: The space family of each collection and the shift of its order from the model order (the exact sequence);
-    #: global fields: L2 of order 0 (None), one value per element, collapsed to one unknown per instance by couplings.
+    #: global fields: L2 of order 0 (None), one value per element (circuit equations pending).
     SPACES: ClassVar[dict[str, tuple[str, int | None]]] = {"H1": ("h1", 0), "ND": ("nd", 0), "RT": ("rt", -1),
                                                            "L2": ("l2", -1), "global": ("l2", None)}
 
@@ -194,16 +194,9 @@ class BlockLayout:
         order = 0 if shift is None else self.order + shift
         if order < (1 if family in ("h1", "nd") else 0):
             raise LayoutError(f"field {f.name}: {f.fec} at the model order {self.order}")
-        topo = self.model._topology
-        fes = topo.space(family, order)
-        elems = np.isin(self.model._attributes, attributes)
-        marker = np.zeros(fes.GetVSize(), dtype=np.int32)
-        marker[topo.closure_dofs(fes, "elem").entries(elems)] = 1
-        if hasattr(fes, "Synchronize"):
-            m = MfemHelpers.int_array(marker)
-            fes.Synchronize(m)
-            marker = np.array(m.GetDataArray(), dtype=np.int32) if m.Size() else marker
-        active = marker != 0
-        ltdof = topo.ldof_to_ltdof(fes)
+        spaces = self.model._spaces
+        fes = spaces.space(family, order)
+        active = spaces.element_dofs(fes, np.isin(self.model._attributes, attributes))
+        ltdof = spaces.ldof_to_ltdof(fes)
         inactive = np.unique(ltdof[(ltdof >= 0) & ~active]).astype(np.int32)
         return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, inactive)

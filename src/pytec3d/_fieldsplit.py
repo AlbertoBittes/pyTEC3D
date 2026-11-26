@@ -3,7 +3,7 @@
 A system of several fields is solved by FGMRES (the couplings of the fields are not symmetric in general; right
 preconditioned: the tolerance on the true residual) with a block diagonal preconditioner by field (``FieldSplit``):
 
-* each field's diagonal block A_ff = S_f^T A S_f is taken from the system's matrix (full, or reduced by the couplings;
+* each field's diagonal block A_ff = S_f^T A S_f is taken from the system's matrix (its
   essential DOFs already eliminated: their identity rows stay) with S_f the injection of the field's DOFs (a hypre
   matrix, hypre's RAP);
 * its preconditioner is that of a single field: AMS (ND; singular when the field has no mass-type term on its
@@ -42,7 +42,7 @@ class FieldSplit(mfem.Solver):
         """Create the preconditioner of a system. Collective.
 
         Args:
-            system: The system (its layout, couplings, forms and current matrix).
+            system: The system (its layout, forms and current matrix).
             weights: The forms of the step's matrix and their weights (``{"K": 1, "C": c_v, ...}``): a field whose
                 diagonal has no mass-type term is singular for AMS.
             A: The matrix to precondition now; default: set by the Krylov solver (``SetOperator``).
@@ -73,17 +73,13 @@ class FieldSplit(mfem.Solver):
             system: The system.
 
         Returns:
-            (field, local start, local end) of each field, in the vector reduced by the couplings if any.
+            (field, local start, local end) of each field.
         """
         layout = system.layout
-        kept = None if system.coupling is None else system.coupling[2]
-        out, start = [], 0
+        out = []
         for name in layout.fields:
             blocks = layout.field_blocks(name)
-            lo, hi = blocks[0].offset, blocks[-1].offset + blocks[-1].size
-            n = hi - lo if kept is None else int(kept[lo:hi].sum())
-            out.append((name, start, start + n))
-            start += n
+            out.append((name, blocks[0].offset, blocks[-1].offset + blocks[-1].size))
         return out
 
     def SetOperator(self, op: Any) -> None:
@@ -156,7 +152,7 @@ class FieldSplit(mfem.Solver):
             return ads
         amg = mfem.HypreBoomerAMG(A)
         amg.SetPrintLevel(0)
-        if len(blocks) > 1 and self.system.coupling is None:
+        if len(blocks) > 1:
             amg.SetSystemsOptions(len(blocks), True)
         return amg
 
