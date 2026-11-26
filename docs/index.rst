@@ -10,7 +10,8 @@ parallel linear algebra (hypre, MUMPS, MPI) are MFEM's.
 * Install the code with :doc:`installation` (conda packages on Linux; Windows through WSL2).
 * The :doc:`user_manual/index` describes the steps of an analysis: the model, selections and attributes, boundary
   conditions and loads, circuits, the solver and its outputs, the model in ParaView.
-* Complete annotated analyses are in :doc:`examples/index`; the Python reference is in :doc:`python_api`.
+* The equations behind the formulations are in :doc:`theory/index`; complete annotated analyses are in
+  :doc:`examples/index`; the Python reference is in :doc:`python_api`.
 
 .. toctree::
    :maxdepth: 2
@@ -18,5 +19,6 @@ parallel linear algebra (hypre, MUMPS, MPI) are MFEM's.
 
    installation
    user_manual/index
+   theory/index
    examples/index
    python_api
