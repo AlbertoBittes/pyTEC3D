@@ -75,6 +75,7 @@ from ._forms import Forms
 from ._laws import Laws
 from ._logging import Log
 from ._mfem import MPI, MfemHelpers, mfem
+from ._native import Native
 from ._quadrature import Quadrature
 from ._time_scheme import TimeScheme
 from .errors import SolveError
@@ -873,7 +874,7 @@ class NonlinearSystem(System):
 
     def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0,
                  newton_rel_tol: float = 1e-10, newton_abs_tol: float = 0.0, newton_max_iter: int = 20,
-                 **kwargs: Any) -> None:
+                 newton_line_search: int = 0, **kwargs: Any) -> None:
         """Create the nonlinear system of a formulation.
 
         Args:
@@ -883,12 +884,16 @@ class NonlinearSystem(System):
             newton_rel_tol: Newton's relative tolerance (to the largest residual of the analysis so far).
             newton_abs_tol: Newton's absolute tolerance.
             newton_max_iter: Newton's maximum number of iterations.
+            newton_line_search: The most halvings of a Newton step (a backtracking line search: the step halved until
+                the residual norm decreases; _native.py); 0: the full steps (MFEM's Newton).
             **kwargs: The other arguments of :class:`System`.
         """
         #: The nonlinear laws of the model data (registered when the model is loaded).
         self.laws: Laws | None = None
         #: Newton's tolerances and maximum number of iterations.
         self.newton_rel_tol, self.newton_abs_tol, self.newton_max_iter = newton_rel_tol, newton_abs_tol, newton_max_iter
+        #: The most halvings of a Newton step (0: none).
+        self.newton_line_search = int(newton_line_search)
         #: The outcome of the last Newton solve.
         self.newton_info: SolveInfo | None = None
         #: The step being solved: its scheme and history (h_v, h_a).
@@ -1089,7 +1094,12 @@ class NonlinearSystem(System):
         x.GetDataArray()[ess] = values
         solver = self.linear_solver(singular=self.singular(scheme), weights=self.weights(scheme, tangent=True))
         residual.watch(solver, report)
-        newton = mfem.NewtonSolver(self.comm)
+        if self.newton_line_search:   # (the trial residuals of the line search: recorded nowhere)
+            trial = _Residual(self, ess)
+            trial.record = False
+            newton = Native.backtracking_newton(self.model.mesh, trial, self.newton_line_search)
+        else:
+            newton = mfem.NewtonSolver(self.comm)
         newton.iterative_mode = True
         newton.SetSolver(solver)
         newton.SetOperator(residual)

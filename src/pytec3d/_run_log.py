@@ -170,6 +170,8 @@ class RunLog:
             analysis.row(["Newton tolerance", f"relative {system.newton_rel_tol:.1e} (to the largest residual), "
                                               f"absolute {system.newton_abs_tol:.1e}, at most "
                                               f"{system.newton_max_iter} iterations"])
+            analysis.row(["Newton line search", f"backtracking, at most {system.newton_line_search} halvings"
+                          if system.newton_line_search else "none (full steps)"])
         analysis.row(["Start of transient steps", "extrapolated" if system.extrapolate else "previous solution"])
         if solver.options:
             analysis.row(["Options", ", ".join(f"{k}={v!r}" for k, v in sorted(solver.options.items()))])

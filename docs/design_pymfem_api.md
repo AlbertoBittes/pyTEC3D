@@ -273,8 +273,17 @@ Roadmap:
    (1-3 ranks). Found: mfem.Vector(array) wraps a contiguous array's memory - the readbacks copy. The cut cases of
    the formulations suite on them (benchmarks bd35541): ring, ring_transport, two_rings (series: one material),
    norris_wire - the suite 29 / 29 within tolerance. norris_wire's steep E-J law: main's Newton halves steps that do
-   not reduce the residual; here (no line search: user, use what exists) its steps start extrapolated, with an eighth
-   of main's time step. **Open:** a Newton line search, if a steep law needs one and smaller steps are too costly.
+   not reduce the residual; here first its steps started extrapolated, with an eighth of main's time step (no line
+   search), then the line search below.
+
+   **Done (2026-11-26, user): a Newton line search.** MFEM's NewtonSolver has no line search, only its hook
+   ComputeScalingFactor (and Eisenstat-Walker inexact Newton, SetAdaptiveLinRtol, unused). _native.cpp BacktrackingNewton overrides the hook:
+   the step halved until the residual norm (global) decreases, at most ``newton_line_search`` halvings (0: MFEM's
+   NewtonSolver, the default), else the scale of the least norm; the trial residuals by a second _Residual (not
+   recorded). The run log lists it. Test: a stiff B-H curve (fewer iterations, the same solution), a mild one (the
+   same iterates; 1-4 ranks). Benchmarks: main's ``require_residual_reduction`` -> 16 halvings (libMesh's minimum
+   step 1e-5); norris_wire back on main's time step without extrapolation - Q / Norris 1.22 (n = 30), 1.11 (100),
+   main's values, at most 13 / 18 iterations.
 
    **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
    _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on

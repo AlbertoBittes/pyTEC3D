@@ -6,6 +6,8 @@ pyTEC3D.
   integrator for the elements of several geometries.
 * ``Native.checked(qf)``: a QuadratureFunction coefficient (scalar, or vector) evaluated off its quadrature points by an
   integrator gives NaN and records the error, instead of reading wrong values.
+* ``Native.backtracking_newton(mesh, trial, halvings)``: MFEM's NewtonSolver with a backtracking line search (the
+  hook ComputeScalingFactor, not reachable from Python: no director on NewtonSolver).
 * ``Native.quadrature_weights(space)``: the physical weights of a QuadratureSpace of any element geometries.
 * ``Native.assembling()``: raises the error recorded during the assemblies inside it (no C++ exception may cross
   MFEM and PyMFEM).
@@ -95,6 +97,23 @@ class Native:
         module = cls.module()
         out = module.checked_coefficient(qf) if qf.GetVDim() == 1 else module.checked_vector_coefficient(qf)
         out._qf = qf
+        return out
+
+    @classmethod
+    def backtracking_newton(cls, mesh: Any, trial: Any, halvings: int) -> Any:
+        """MFEM's NewtonSolver with a backtracking line search: the full step, halved until the residual norm
+        decreases (at most @p halvings times; none decreases it: the step of the smallest residual tried).
+
+        Args:
+            mesh: The ParMesh (its communicator: the norms over the ranks).
+            trial: The operator of the trial residuals (an mfem.Operator: F(x); kept alive by the result).
+            halvings: The most halvings of a step.
+
+        Returns:
+            The solver (an mfem.NewtonSolver).
+        """
+        out = cls.module().backtracking_newton(mesh, trial, int(halvings))
+        out._trial = trial
         return out
 
     @classmethod

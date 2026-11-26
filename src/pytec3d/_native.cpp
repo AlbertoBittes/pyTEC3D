@@ -9,6 +9,9 @@
 //   index, whatever the rule of the integrator: with another rule, it reads wrong values silently. The checked ones
 //   compare each integration point with the point of the same index of their QuadratureSpace; off their points they
 //   give NaN (reading nothing) and record the error, which pytec3d raises after the assembly.
+// * Backtracking Newton: MFEM's NewtonSolver with a line search (its hook ComputeScalingFactor): the full step,
+//   halved until the residual norm decreases (at most a given number of times; none: the step of the smallest
+//   residual tried). The trial residuals are those of a separate operator (pytec3d: one that records nothing).
 // * Quadrature weights: the physical weight of every point of a QuadratureSpace (MFEM's GetWeights takes the rule of
 //   the first element for all: one geometry).
 //
@@ -158,6 +161,39 @@ public:
    }
 };
 
+/// MFEM's NewtonSolver with a backtracking line search on the residual norm.
+class BacktrackingNewton : public mfem::NewtonSolver
+{
+   mfem::Operator *trial;
+   int halvings;
+   mutable mfem::Vector xt, rt;
+
+public:
+   BacktrackingNewton(MPI_Comm comm, mfem::Operator *trial, int halvings)
+      : mfem::NewtonSolver(comm), trial(trial), halvings(halvings) {}
+
+   /// The scale of the correction c: 1, 1/2, 1/4, ... until ||F(x - s c) - b|| < ||F(x) - b||.
+   mfem::real_t ComputeScalingFactor(const mfem::Vector &x, const mfem::Vector &b) const override
+   {
+      const bool have_b = b.Size() == Height();
+      const mfem::real_t norm = Norm(r);   // (r: the residual at x, c: the full correction)
+      xt.SetSize(x.Size());
+      rt.SetSize(r.Size());
+      mfem::real_t scale = 1.0, best_scale = 1.0, best = std::numeric_limits<mfem::real_t>::infinity();
+      for (int k = 0; k <= halvings; k++, scale *= 0.5)
+      {
+         add(x, -scale, c, xt);
+         trial->Mult(xt, rt);
+         if (have_b) { rt -= b; }
+         const mfem::real_t trial_norm = Norm(rt);
+         if (!mfem::IsFinite(trial_norm)) { continue; }
+         if (trial_norm < norm) { return scale; }
+         if (trial_norm < best) { best = trial_norm; best_scale = scale; }
+      }
+      return best_scale;
+   }
+};
+
 // ---- the module's functions ------------------------------------------------------------------------------------------
 
 PyObject *geometry_rule_bilinear(PyObject *, PyObject *args)
@@ -229,6 +265,18 @@ PyObject *quadrature_weights(PyObject *, PyObject *args)
    Py_RETURN_NONE;
 }
 
+PyObject *backtracking_newton(PyObject *, PyObject *args)
+{
+   PyObject *mesh_obj, *trial_obj;
+   int halvings;
+   if (!PyArg_ParseTuple(args, "OOi", &mesh_obj, &trial_obj, &halvings)) { return nullptr; }
+   auto *mesh = static_cast<mfem::ParMesh *>(borrow(mesh_obj, "mfem::ParMesh *"));
+   auto *trial = static_cast<mfem::Operator *>(mesh ? borrow(trial_obj, "mfem::Operator *") : nullptr);
+   if (!trial) { return nullptr; }
+   return give(static_cast<mfem::NewtonSolver *>(new BacktrackingNewton(mesh->GetComm(), trial, halvings)),
+               "mfem::NewtonSolver *");
+}
+
 PyObject *pop_last_error(PyObject *, PyObject *)
 {
    PyObject *out = PyUnicode_FromString(last_error.c_str());
@@ -247,6 +295,9 @@ PyMethodDef methods[] = {
     "checked_vector_coefficient(qf): a vector QuadratureFunction coefficient raising off its quadrature points."},
    {"quadrature_weights", quadrature_weights, METH_VARARGS,
     "quadrature_weights(space, out): the physical weight of every point (rule weight times |J|), any geometries."},
+   {"backtracking_newton", backtracking_newton, METH_VARARGS,
+    "backtracking_newton(pmesh, trial, halvings): a NewtonSolver (on the mesh's communicator) with a backtracking "
+    "line search, its trial residuals by the operator trial."},
    {"pop_last_error", pop_last_error, METH_NOARGS, "The text of the last error inside an assembly (cleared)."},
    {nullptr, nullptr, 0, nullptr}};
 

@@ -60,7 +60,8 @@ class Solver:
     DEFAULT_TIME_STEP: ClassVar[dict[str, Any]] = {"time": 1.0, "transient_effects": True, "theta": 1.0, "beta": 0.25,
                                                    "gamma": 0.5}
     #: The options of the nonlinear analysis only.
-    NEWTON_OPTIONS: ClassVar[tuple[str, ...]] = ("newton_rel_tol", "newton_abs_tol", "newton_max_iter")
+    NEWTON_OPTIONS: ClassVar[tuple[str, ...]] = ("newton_rel_tol", "newton_abs_tol", "newton_max_iter",
+                                                 "newton_line_search")
 
     #: The solvers not closed yet: closed (their run summary) at the exit of the interpreter.
     _open: ClassVar[weakref.WeakSet] = weakref.WeakSet()
@@ -87,7 +88,8 @@ class Solver:
             root_only_output: Silence ``sys.stdout`` on the MPI ranks other than 0 (the prints of the script),
                 until :meth:`close`.
             **options: The options of the solves: ``rel_tol``, ``max_iter``, ``print_level``, ``quadrature_order``,
-                ``extrapolate``; nonlinear: ``newton_rel_tol``, ``newton_abs_tol``, ``newton_max_iter``.
+                ``extrapolate``; nonlinear: ``newton_rel_tol``, ``newton_abs_tol``, ``newton_max_iter``,
+                ``newton_line_search`` (the most halvings of a Newton step, 0: none).
 
         Raises:
             LibraryError: If the formulation is unknown.

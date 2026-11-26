@@ -151,6 +151,31 @@ def test_newton_on_two_materials_in_series():
     assert forms._static_matrices["K"] is static_K
 
 
+def test_newton_line_search():
+    """A stiff curve H = 10 B + 1e6 B^5 (two materials in series, A_z = 0 and 3 on the sides): the full steps overshoot
+    - the backtracking line search (newton_line_search: the step halved until the residual norm decreases) converges
+    in fewer iterations, to the same solution; on the mild curve (A_z = 1) it takes the full steps (the same
+    iterates)."""
+    stiff = {"type": "bh_curve", "B": B_TABLE.tolist(), "H": (10 * B_TABLE + 1e6 * B_TABLE ** 5).tolist()}
+    runs = {}
+    for law in (stiff, None):
+        for halvings in (0, 10):
+            model = _model(law, n=4)
+            fix(model, "A_z", [4], 0.0)
+            fix(model, "A_z", [2], 3.0 if law is stiff else 1.0)
+            system = NonlinearSystem.of(model, newton_rel_tol=1e-10, newton_max_iter=40, newton_line_search=halvings)
+            system.solve()
+            runs[law is stiff, halvings] = (system.newton_info, np.array(system.x.GetDataArray()))
+    for stiff_law in (True, False):
+        (plain, x0), (searched, x1) = runs[stiff_law, 0], runs[stiff_law, 10]
+        assert plain.converged and searched.converged
+        assert _gmax(x1 - x0) <= 1e-6 * _gmax(x0)
+        if stiff_law:
+            assert searched.iterations < plain.iterations
+        else:
+            assert searched.iterations == plain.iterations and _gmax(x1 - x0) == 0.0
+
+
 def _tphi_slab(h_table, b_table, n=6):
     """2D planar T-PHI (Elem4): a conductor (x < 0.5, MATERIAL 2: bh_curve_h, rho) and air, T = (0, h) on the
     conductor's boundary edges, PHI = 0 on the box."""
