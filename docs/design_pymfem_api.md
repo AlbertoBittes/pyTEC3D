@@ -270,8 +270,11 @@ Roadmap:
    ``set_point_load("VLTG", V, material=)`` (the old name), free (induced). Discussed and set aside (user): a cut as
    a surface only (a jump of PHI needs split DOFs or DG interface terms; a coefficient on boundary elements is a
    source, not a cut). Tests: a ring's leg carries I0 (its sign by the side), the Joule power = V I under VLTG
-   (1-3 ranks). Found: mfem.Vector(array) wraps a contiguous array's memory - the readbacks copy. **Next:** the
-   cut cases of the formulations suite (ring, ring_transport, two_rings, norris_wire) on the driver.
+   (1-3 ranks). Found: mfem.Vector(array) wraps a contiguous array's memory - the readbacks copy. The cut cases of
+   the formulations suite on them (benchmarks bd35541): ring, ring_transport, two_rings (series: one material),
+   norris_wire - the suite 29 / 29 within tolerance. norris_wire's steep E-J law: main's Newton halves steps that do
+   not reduce the residual; here (no line search: user, use what exists) its steps start extrapolated, with an eighth
+   of main's time step. **Open:** a Newton line search, if a steep law needs one and smaller steps are too costly.
 
    **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
    _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on
