@@ -337,7 +337,15 @@ be tested.
   for MUMPS 5.8); BLAS through the netlib interface (libblas.so.3, not libopenblas.so.0). Verified: a fresh env from
   the local channel passes tests/ serial and on 2 ranks (181 + 2 GUI skips) and conda/tests/test_install.py.
   CI: .github/workflows/conda.yml (build, integration, publish on v* as main) - not run yet (no push).
-- **Next:** examples and docs (installation, user manual, GUI) on the packages.
+- **Examples** (2026-11-26): the 14 examples of main but the ITER ones (they need the plasma algorithm), on the new
+  API, standalone and commented, serial and 4 ranks checked; model files from main's VTU (tools/convert_examples.py:
+  corners, attribute = MATERIAL). Found on the way: the scalar DOF fields (V, VOLT, EMF, ICUT) are outputs already
+  (one value per element, written and read by get_selection_values); the edge A-V with main's dt = 1e-5 is beyond the
+  iterative solver (sigma / dt 7 orders above nu: dt = 1e-3 in the edge examples; no direct solver on this branch);
+  2D axisymmetric T-phi: n x T = 0 only on the conductor's faces on the air, not on the axis (bulk: 0.56 T trapped, as
+  main); a CUT_LAYER material must be a cut (coil_core: the hole, T fixed, a SOLID_CONDUCTOR). Open (user: postponed):
+  sel.integrate is a volume integral (axisymmetric: 2 pi r) - no area / current helper.
+- **Next:** the user manual pages (model, selections, boundary conditions and loads, circuits, cuts, solver, outputs).
 
 ## Materials, formulation and order (2026-11-23)
 
