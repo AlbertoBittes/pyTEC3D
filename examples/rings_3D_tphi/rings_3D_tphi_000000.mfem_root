@@ -1,0 +1,23 @@
+{
+ "dsets": {
+  "main": {
+   "cycle": 0,
+   "domains": 1,
+   "mesh": {
+    "format": "0",
+    "path": "rings_3D_tphi_000000/mesh.%06d",
+    "tags": {
+     "max_lods": "32",
+     "spatial_dim": "3",
+     "topo_dim": "3"
+    }
+   },
+   "time": 0,
+   "time_step": 0
+  }
+ },
+ "pytec3d": {
+  "data": {},
+  "fields": {}
+ }
+}

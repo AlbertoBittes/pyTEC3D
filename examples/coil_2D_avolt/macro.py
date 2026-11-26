@@ -51,7 +51,7 @@
 # Results (written in ./output)
 # -----------------------------
 #   coil_2D_avolt: the ParaView collection of the steps (A, V, B, H, Jt), and the run log coil_2D_avolt.log (model,
-#   formulation, solver statistics, timings). The currents of the two rings are printed.
+#   formulation, solver statistics, timings). The currents of the two rings and the terminal voltage are printed.
 #
 # How to run:  cd examples/coil_2D_avolt && python macro.py        (in parallel: mpiexec -n 2 python macro.py)
 # Documentation: docs, "User manual" (model, boundary conditions, loads and DOF values, solver) and "Examples".
@@ -117,7 +117,12 @@ for n, (time, drive) in enumerate(steps, start=1):
         sel.select_attribute(solver, material)
         jt = sel.get_selection_values(solver, "Jt", component=2)
         currents[material] = comm.allreduce(jt.sum()) / comm.allreduce(jt.size) * 0.2 * 0.2
+    # the terminal voltage: the scalar unknown V of the conductor, an output field like the others (one value per
+    # element: the conductor's value on its elements - also in the output files)
+    sel.select_attribute(solver, ACTIVE)
+    v = sel.get_selection_values(solver, "V")
+    voltage = comm.allreduce(v.sum()) / comm.allreduce(v.size)
     if comm.rank == 0:
-        print(f"step {n}, t = {time:g} s: current of the active ring {currents[ACTIVE]:.6g} A, "
-              f"of the passive ring {currents[PASSIVE]:.6g} A")
+        print(f"step {n}, t = {time:g} s: active ring {currents[ACTIVE]:.6g} A, V = {voltage:.6g} V; "
+              f"passive ring {currents[PASSIVE]:.6g} A")
 solver.close()
