@@ -1,7 +1,19 @@
 User manual
 ===========
 
+The steps of an analysis, in the order a macro takes them. The complete analyses of :doc:`../examples/index` show them
+together.
+
 .. toctree::
    :maxdepth: 1
 
+   workflow
+   model
+   selection
+   conditions_and_loads
+   circuits_and_cuts
+   frames_and_periodicity
+   solver
+   outputs
    gui
+   element_library

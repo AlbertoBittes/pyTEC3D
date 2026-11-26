@@ -113,3 +113,4 @@ examples_mfem/output/
 src/pytec3d/_pytec3d_native*
 # the generated API pages of the documentation (sphinx autosummary)
 docs/_autosummary/
+docs/user_manual/element_library.rst

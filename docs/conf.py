@@ -11,6 +11,11 @@ version = release
 
 # the package from the sources, for autodoc
 sys.path.insert(0, os.path.abspath("../src"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import element_library_page  # noqa: E402
+
+element_library_page.write()   # user_manual/element_library.rst, from the JSON element library
 
 extensions = [
     "sphinx.ext.autodoc",
