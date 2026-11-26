@@ -392,6 +392,8 @@ class Model:
         self._layout_cache: Any = None
         #: The boundary conditions (_boundary_conditions.BoundaryConditions), created when the model is loaded.
         self._boundary_conditions: Any = None
+        #: The boundary fluxes (_boundary_loads.BoundaryLoads), created when the model is loaded.
+        self._boundary_loads: Any = None
         #: The frame of each local element, its index in :attr:`_coordinate_systems`: an order-0 L2 grid function
         #: (carried by the distribution and the refinements; not registered: not in the model files).
         self._frame_field = self._spaces.gridfunction(self._spaces.space("l2", 0, 1))
@@ -473,7 +475,9 @@ class Model:
                     and not self.has_array(name):
                 self.add_array(name, ncomp=3 ** p.rank)
         from ._boundary_conditions import BoundaryConditions
+        from ._boundary_loads import BoundaryLoads
         self._boundary_conditions = BoundaryConditions(self)
+        self._boundary_loads = BoundaryLoads(self)
 
     def _require_loaded(self) -> Loaded:
         """What the solver fixed on the model. Raises ModelError if the model is not loaded."""

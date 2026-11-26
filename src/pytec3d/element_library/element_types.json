@@ -37,6 +37,9 @@
                 "coil_vv": {"value": "symmetry * kvv", "domain": ["STRANDED_COIL"]},
                 "coil_ee": {"value": "-kvv", "domain": ["STRANDED_COIL"]}
             },
+            "boundary_fluxes": {
+                "K_s": {"field": "A", "sign": 1, "description": "surface current density on the boundary or an interface (A/m, a vector: its out-of-plane component z): H x n on an outer boundary, n x (H2 - H1) on an interface"}
+            },
             "dof_fields": {
                 "A": {"fec": "H1", "components": ["z"]},
                 "V": {"scalar": true, "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
@@ -179,6 +182,10 @@
                 "coil_vv": {"value": "symmetry * kvv", "domain": ["STRANDED_COIL"]},
                 "coil_ee": {"value": "-kvv", "domain": ["STRANDED_COIL"]}
             },
+            "boundary_fluxes": {
+                "J_in": {"field": "V", "sign": 1, "description": "current density entering the conductor through the boundary (A/m^2): sigma (grad V + dA/dt) . n = -J . n"},
+                "K_s": {"field": "A", "sign": 1, "description": "surface current density on the boundary or an interface (A/m, a vector: its tangential part): H x n on an outer boundary, n x (H2 - H1) on an interface"}
+            },
             "dof_fields": {
                 "A": {"fec": "H1"},
                 "V": {"fec": "H1", "domain": ["SOLID_CONDUCTOR"]},
@@ -318,6 +325,9 @@
                 "rho_t[][]": {"value": "rho", "domain": ["SOLID_CONDUCTOR"]},
                 "b_m[]": {"value": "mu0 * M", "domain": ["HARD_MAGNETIC"]}
             },
+            "boundary_fluxes": {
+                "B_in": {"field": "PHI", "sign": 1, "description": "magnetic flux density entering through the boundary (T): mu (grad PHI - T) . n = -B . n"}
+            },
             "dof_fields": {
                 "PHI": {"fec": "H1"},
                 "T": {"fec": "ND", "domain": ["SOLID_CONDUCTOR", "CUT_LAYER"]}
@@ -359,6 +369,9 @@
                 "mu[][]": "mu0 * mur",
                 "mu_t[][]": "mu",
                 "b_m[]": {"value": "mu0 * M", "domain": ["HARD_MAGNETIC"]}
+            },
+            "boundary_fluxes": {
+                "B_in": {"field": "PHI", "sign": 1, "description": "magnetic flux density entering through the boundary (T): mu (grad PHI - Hs) . n = -B . n"}
             },
             "dof_fields": {
                 "PHI": {"fec": "H1"},

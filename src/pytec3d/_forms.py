@@ -309,6 +309,9 @@ class Forms:
                 blk.prolongation.MultTranspose(t, y)
                 t = y
             data[blk.offset:blk.offset + blk.size] = t.GetDataArray()
+        for i, t in self.model._boundary_loads.vectors():   # the boundary fluxes (natural conditions)
+            blk = self.layout.blocks[i]
+            data[blk.offset:blk.offset + blk.size] += t.GetDataArray()
         return b
 
     def _reduced(self, key: tuple[int, int], A: Any) -> Any:
@@ -443,7 +446,7 @@ class Forms:
         form = self.resolve(form)
         if self._assembled.get(form):
             return
-        with Native.assembling():   # (an error of a checked coefficient raised with its text)
+        with Native.assembling(self.model.comm):   # (an error of a checked coefficient: raised on every rank)
             if form == "F":
                 for lf in self.linear.values():
                     lf.Assemble()

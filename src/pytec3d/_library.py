@@ -29,6 +29,12 @@ after ``inherits`` is resolved section by section) - declares:
   is ``test . coeff . trial`` (``test . coeff`` for ``F``); ``coeff`` is any expression (``"1"`` by default);
 * ``output_fields``: per domain, sums of ``coefficient @ operand`` (tensor), ``coefficient * operand``, operands or
   coefficients alone; ``"0"`` where the field vanishes;
+* ``boundary_fluxes``: the natural boundary fluxes the analysis may impose (``set_boundary_flux``), by physical name:
+  ``{"J_in": {"field": "V", "sign": 1, "description": ...}}`` - the flux g enters the right-hand side of the field's
+  test functions as ``sign * int_boundary g . trace(w)`` (times ``dl`` in 2D, as the kernels), the sign making g the
+  physical quantity of the name (a current density entering a conductor). By the field's space: H1 scalar (g scalar,
+  ``w``), H1 vector (g a vector, its component per block), ND (g a vector, the tangential trace: a surface current),
+  RT (g scalar, the normal trace ``w . n``: oriented by the boundary elements);
 * ``law_inputs``: an output field as the nonlinear laws read it, redefined on some domains (the same syntax, by domain
   only; the output field elsewhere): the reversible flux density B - mu0 M of a magnet (B = B_rev(H) + mu0 M, M the
   remanent magnetization), the argument of its reluctivity law, not B itself.
@@ -455,6 +461,23 @@ class LawBinding:
     coefficients: dict[str, bool]
 
 
+@dataclass(frozen=True)
+class BoundaryFlux:
+    """A natural boundary flux of a formulation (``boundary_fluxes``): ``sign * int_boundary g . trace(w)`` on a
+    field."""
+
+    #: Its physical name (``J_in``).
+    name: str
+    #: The DOF field whose test functions it loads.
+    field: str
+    #: +1 or -1: makes g the physical quantity of the name.
+    sign: int
+    #: What it is (units, direction).
+    description: str
+    #: The rank of g: 0 (H1 scalar, RT: the normal trace) or 1 (H1 vector, ND: the tangential trace).
+    rank: int = 0
+
+
 @dataclass
 class ElementType:
     """A formulation of the library (see the module documentation)."""
@@ -489,6 +512,8 @@ class ElementType:
     output_fields: dict[str, OutputField] = field(default_factory=dict)
     #: The fields the nonlinear laws read where they differ from the output fields (``law_inputs``).
     law_inputs: dict[str, OutputField] = field(default_factory=dict)
+    #: The natural boundary fluxes, by name (``boundary_fluxes``).
+    boundary_fluxes: dict[str, BoundaryFlux] = field(default_factory=dict)
     #: Dummy values of the symbols (constants, parameters, expressions, geometry): the ranks of new expressions.
     samples: dict[str, Any] = field(default_factory=dict, repr=False)
     #: The expanded operands, by operand (see :meth:`parts`).
@@ -673,6 +698,7 @@ class Parser:
         self._parameters()
         self._expressions()
         self._dof_fields()
+        self._boundary_fluxes()
         self._kernels()
         self._terms()
         self._outputs()
@@ -881,6 +907,28 @@ class Parser:
             if not doms:
                 raise LibraryError(f"{where}: no supported domain")
             self.t.dof_fields[fname] = DofField(fname, rank, fec, components, doms)
+
+    def _boundary_fluxes(self) -> None:
+        """The natural boundary fluxes: on H1 (scalar or vector), ND or RT DOF fields."""
+        for name, spec in self.d.get("boundary_fluxes", {}).items():
+            spec = spec or {}
+            where = f"{self.where}: boundary flux '{name}'"
+            unknown = set(spec) - {"field", "sign", "description"}
+            if unknown:
+                raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
+            f = self.t.dof_fields.get(spec.get("field"))
+            if f is None:
+                raise LibraryError(f"{where}: field {spec.get('field')!r} is not a DOF field of the type")
+            if f.fec not in ("H1", "ND", "RT"):
+                raise LibraryError(f"{where}: on H1, ND or RT fields (an {f.fec} field has no boundary trace)")
+            if f.fec == "H1" and f.rank > 1:
+                raise LibraryError(f"{where}: on scalar or vector H1 fields")
+            sign = spec.get("sign", 1)
+            if sign not in (1, -1):
+                raise LibraryError(f"{where}: sign 1 or -1")
+            rank = 1 if f.fec == "ND" or (f.fec == "H1" and f.rank == 1) else 0
+            self.t.boundary_fluxes[name] = BoundaryFlux(name, f.name, int(sign), str(spec.get("description", "")),
+                                                        rank)
 
     def _components(self, rank: int, given: list[str] | None, where: str) -> tuple[str, ...]:
         """The active components of an H1 / L2 field: those given (checked), or all of them by default."""

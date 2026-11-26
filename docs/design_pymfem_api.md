@@ -205,6 +205,29 @@ Roadmap:
    the instances (a coil's current or voltage, a conductor's current) - the rows of the circuit block (R_c), with
    the network connections later.
 
+   **Done (2026-11-26, user): natural boundary conditions and boundary elements on vertices.**
+   ``set_boundary_flux(model, flux, value, boundary, total=False)``: the formulation declares its fluxes in the
+   element library (``boundary_fluxes``: physical name, field, sign - ``J_in`` on V of Elem6-11, the current density
+   entering a conductor; ``B_in`` on PHI of Elem4/5/12/13, the flux density entering); ``sign * int g w dS`` (times dl
+   in 2D) by MFEM's ``BoundaryLFIntegrator`` on the attribute marker (interior boundary elements included), added to
+   F; densities (numbers, vectorized functions: Recorder), totals spread uniformly (g = total / int dl dS);
+   _boundary_loads.py. Every trace: H1 scalar (``BoundaryLFIntegrator``), H1 vector (a component per block), ND
+   (the tangential trace: ``VectorFEDomainLFIntegrator`` on the boundary trace elements, no normal needed), RT (the
+   normal trace: ``VectorFEBoundaryFluxLFIntegrator``, oriented by the boundary elements). ``K_s`` (surface current
+   density, H x n outside, n x (H2 - H1) on an interface) on A of Elem0-3 (its z component) and Elem6-11 (nodal and
+   edge A). Exact tests: V = j rho (1 - x) (density and total), PHI = b / mu (1 - y) planar (dl = lz) and
+   axisymmetric (total over the disc), A = B0 z e_x (nodal) and B = B0 e_y (edge) from K_s on a face, A_z = -B0 x
+   (2D), the tent A_z of a current sheet on an interior interface generated from its vertices, an RT div-div solve
+   with only the normal flux (u = x, 2D and 3D). Found on the way: MFEM leaves the unused coordinates of an
+   integration point unset (z in 2D): the checked coefficients compare those of the element's dimension only;
+   ``Native.assembling(comm)`` raises on every rank when one recorded an error (a one-rank error hung the others).
+   A zero eliminated right-hand side now gives the zero solution without a solve (no target to reach).
+   ``generate_boundary(model, attribute, location="vertex", outward_from=...)``: the faces whose vertices are all
+   selected, oriented outward from the elements of ``outward_from`` (user: the only orientation), each checked to lie
+   on their surface (exactly one side), else an error naming a face. Motivation (user): pick a surface in a CAD tool,
+   select its vertices, generate its boundary elements, then conditions and fluxes on it - the way to a mature,
+   commercially competitive workflow. 0.23 s for 900 faces on 27k hexahedra (face -> vertex tables, vectorized).
+
    **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
    _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on
    2 ranks. (3) ``Model`` as a hub of private state: 45 uses of ``model._regions / _layout / _spaces /

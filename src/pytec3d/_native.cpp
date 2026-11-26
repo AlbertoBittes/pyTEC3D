@@ -102,12 +102,19 @@ bool check_point(const mfem::QuadratureSpaceBase &space, const mfem::ElementTran
    const int e = space.GetEntityIndex(T);
    if (e < 0) { return true; }
    const mfem::IntegrationRule &ir = space.GetIntRule(e);
-   const bool ok = ip.index >= 0 && ip.index < ir.GetNPoints() && ir.IntPoint(ip.index).x == ip.x
-                   && ir.IntPoint(ip.index).y == ip.y && ir.IntPoint(ip.index).z == ip.z;
+   // (the coordinates of the element's dimension only: MFEM leaves the others of a point unset, e.g. z in 2D)
+   const int dim = mfem::Geometry::Dimension[T.GetGeometryType()];
+   bool ok = ip.index >= 0 && ip.index < ir.GetNPoints();
+   if (ok)
+   {
+      const mfem::IntegrationPoint &q = ir.IntPoint(ip.index);
+      ok = q.x == ip.x && (dim < 2 || q.y == ip.y) && (dim < 3 || q.z == ip.z);
+   }
    if (!ok && last_error.empty())
    {
       last_error = "a QuadratureFunction coefficient evaluated off its quadrature points (element "
-                   + std::to_string(e) + ", geometry " + std::to_string(T.GetGeometryType())
+                   + std::to_string(e) + ", geometry " + std::to_string(T.GetGeometryType()) + ", point "
+                   + std::to_string(ip.index) + " of a rule of " + std::to_string(ir.GetNPoints()) + " points)"
                    + "): the integrator does not use the rule of the coefficient's QuadratureSpace (pytec3d wraps "
                      "its integrators with the rule of each element's geometry)";
    }

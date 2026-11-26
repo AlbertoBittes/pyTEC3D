@@ -41,7 +41,7 @@ from typing import Any, ClassVar
 
 from ._jit import JitCache
 from ._logging import Log
-from ._mfem import mfem
+from ._mfem import MPI, mfem
 from .errors import BuildError, SolveError
 
 #: The log of the native helpers.
@@ -113,18 +113,24 @@ class Native:
 
     @classmethod
     @contextlib.contextmanager
-    def assembling(cls) -> Iterator[None]:
+    def assembling(cls, comm: Any = None) -> Iterator[None]:
         """Raise, after the assemblies inside the block, the error a checked coefficient recorded (evaluated off its
-        quadrature points: it gave NaN).
+        quadrature points: it gave NaN). Collective with a communicator: every rank raises if one recorded an error
+        (else the others would wait in their next collective call).
+
+        Args:
+            comm: The communicator of the assemblies; None: this process only.
 
         Raises:
-            SolveError: The recorded error.
+            SolveError: The recorded error (or that of another rank).
         """
         cls.error()   # (an earlier error, outside a block: dropped)
         yield
         text = cls.error()
-        if text:
-            raise SolveError(text)
+        failed = bool(text) if comm is None else bool(comm.allreduce(int(bool(text)), op=MPI.MAX))
+        if failed:
+            raise SolveError(text or "an assembly failed on another rank (a QuadratureFunction coefficient evaluated "
+                             "off its quadrature points)")
 
     @classmethod
     def error(cls) -> str:

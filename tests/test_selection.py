@@ -326,6 +326,53 @@ def test_generate_boundary_on_a_curved_mesh():
     assert _outward(model, sel.selected(model, "boundary"), model.materials == 2).all()
 
 
+def _bdr_vertices(mesh, boundary):
+    """The vertex lists (in order) of some boundary elements."""
+    return [tuple(mesh.GetBdrElementVertices(int(be))) for be in boundary]
+
+
+@pytest.mark.parametrize("dim, element, interface, exterior", [
+    (2, mfem.Element.QUADRILATERAL, 4, 4),
+    (2, mfem.Element.TRIANGLE, 4, 4),
+    (3, mfem.Element.HEXAHEDRON, 16, 16),
+    (3, mfem.Element.TETRAHEDRON, 32, 32),
+])
+def test_generate_boundary_on_vertices(dim, element, interface, exterior):
+    """The faces on the selected vertices of the interface x = 0.5, outward from material 2: the same boundary
+    elements, vertex order included, as those generated around material 2; on the exterior x = 0 relabelled; the
+    faces of the plane x = 0.75 (material 1 on both sides) and a thick selection refused."""
+    by_vertices, by_elements = _model(dim, element=element), _model(dim, element=element)
+    sel.select_position(by_vertices, 0, (0.5 - 1e-9, 0.5 + 1e-9), location="vertex")
+    sel.generate_boundary(by_vertices, 10, location="vertex", outward_from=2)
+    sel.select_attribute(by_elements, 2)
+    sel.generate_boundary(by_elements, 10, other="interior")
+    for model in (by_vertices, by_elements):
+        assert _total(model, "boundary") == interface
+    a, b = (sel.selected(m, "boundary") for m in (by_vertices, by_elements))
+    assert np.array_equal(a, b)
+    assert _bdr_vertices(by_vertices.mesh, a) == _bdr_vertices(by_elements.mesh, b)
+    assert _outward(by_vertices, a, by_vertices.materials == 2).all()
+    model = by_vertices
+    nbe = model.mesh.GetNBE()
+    sel.select_position(model, 0, (-1e-9, 1e-9), location="vertex")        # the exterior x = 0 (material 2)
+    sel.generate_boundary(model, 11, location="vertex", outward_from=2)
+    assert model.mesh.GetNBE() == nbe and _total(model, "boundary") == exterior
+    assert _outward(model, sel.selected(model, "boundary"), model.materials == 2).all()
+    sel.select_position(model, 0, (0.75 - 1e-9, 0.75 + 1e-9), location="vertex")
+    with pytest.raises(ModelError, match="not on the surface"):
+        sel.generate_boundary(model, 12, location="vertex", outward_from=2)
+    sel.select_position(model, 0, (0.25 - 1e-9, 0.5 + 1e-9), location="vertex")   # thick: faces inside material 2
+    with pytest.raises(ModelError, match="not on the surface"):
+        sel.generate_boundary(model, 12, location="vertex", outward_from=2)
+    sel.select_position(model, 0, (0.1, 0.2), location="vertex")                    # no vertex there
+    with pytest.raises(ModelError, match="no face"):
+        sel.generate_boundary(model, 12, location="vertex", outward_from=2)
+    with pytest.raises(ValueError, match="outward_from"):
+        sel.generate_boundary(model, 12, location="vertex")
+    with pytest.raises(ValueError, match="outward_from"):
+        sel.generate_boundary(model, 12, outward_from=2)
+
+
 def test_generate_boundary_errors():
     model = _model(2, n=2)
     sel.select_all(model)

@@ -599,12 +599,20 @@ class LinearSystem(System):
         # zero: MFEM's relative test would refer to the smaller initial residual. Its norm: the preconditioned one for
         # CG (MFEM's CG tests sqrt(r . B r)), the true one for FGMRES (right preconditioned)
         with report.timed("linear solve"):
-            step.solver.iterative_mode = True
-            step.solver.SetRelTol(0.0)
-            step.solver.SetAbsTol(self.rel_tol * self._reference_norm(step.solver, b, step.ess_list))
-            step.solver.Mult(b, x)
-        s = step.solver
-        self.info = SolveInfo(bool(s.GetConverged()), int(s.GetNumIterations()), float(s.GetFinalNorm()))
+            reference = self._reference_norm(step.solver, b, step.ess_list)
+            s = step.solver
+            if reference == 0.0:   # no load on the free rows: the solution is zero there (no target to reach)
+                free = np.ones(x.Size(), dtype=bool)
+                if step.ess_list.Size():
+                    free[np.asarray(step.ess_list.GetDataArray(), dtype=np.int64)] = False
+                x.GetDataArray()[free] = 0.0
+                self.info = SolveInfo(True, 0, 0.0)
+            else:
+                s.iterative_mode = True
+                s.SetRelTol(0.0)
+                s.SetAbsTol(self.rel_tol * reference)
+                s.Mult(b, x)
+                self.info = SolveInfo(bool(s.GetConverged()), int(s.GetNumIterations()), float(s.GetFinalNorm()))
         report.linear_solves, report.linear_iterations = 1, self.info.iterations
         report.linear_norm, report.converged = self.info.final_norm, self.info.converged
         if not self.info.converged:

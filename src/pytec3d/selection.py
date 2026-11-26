@@ -44,11 +44,15 @@ work on loaded (distributed) models too: each rank selects among its own entitie
 
 On the loaded model (level 2): ``set_boundary_condition`` fixes a field on **boundary attributes** - a boundary
 attribute set by name, or attribute numbers - by MFEM's essential DOFs and boundary projections (not on the
-selection: a condition holds on whole attributes); ``set_load`` sets an element load (Js) on the selected elements::
+selection: a condition holds on whole attributes); ``set_boundary_flux`` imposes a natural flux of the formulation
+there (``J_in``: a current density entering a conductor, or a total current; ``B_in``); ``set_load`` sets an element
+load (Js) on the selected elements. Boundary elements can be generated on selected vertices too (``generate_boundary(
+..., location="vertex", outward_from=...)``: the faces of a surface whose vertices were picked)::
 
     solver.load_model(model)
     sel.set_boundary_condition(model, "A", 0.0, boundary="box")
     sel.set_boundary_condition(model, "PHI", lambda x: -h0 * x[:, 2], boundary=[1, 2])
+    sel.set_boundary_flux(model, "J_in", 1e3, boundary="electrode", total=True)    # 1 kA entering
     sel.select_attribute_set(model, "coil")
     sel.set_load(model, "Js", [0.0, 0.0, 1e6])
 """
@@ -391,17 +395,31 @@ class Selection:
         faces = np.flatnonzero(face_bdr >= 0)
         bdr_face = np.full(nbe, -1, dtype=np.int64)
         bdr_face[face_bdr[faces]] = faces
-        edges = CSR.of_table(mesh.GetEdgeVertexTable()).indices.reshape(-1, 2)   # two vertices per edge
         bdr = np.flatnonzero(bdr_face >= 0)
+        of_faces = self.face_vertices(bdr_face[bdr])
+        return CSR.of_pairs(bdr[of_faces.rows], of_faces.indices, nbe)
+
+    def face_vertices(self, faces: np.ndarray) -> CSR:
+        """The vertices of some faces (2D: the edges' two; 3D: those of the face's edges), by MFEM's tables,
+        vectorized.
+
+        Args:
+            faces: The face indices.
+
+        Returns:
+            One row per given face, its vertices increasing.
+        """
+        mesh = self.mesh
+        faces = np.asarray(faces, dtype=np.int64)
+        edges = CSR.of_table(mesh.GetEdgeVertexTable()).indices.reshape(-1, 2)   # two vertices per edge
+        rows = np.arange(len(faces))
         if mesh.Dimension() == 2:   # the faces are the edges
-            rows, entries = np.repeat(bdr, 2), edges[bdr_face[bdr]].reshape(-1)
-        else:                       # the vertices of the edges of the faces, each once per boundary element
-            face_edges = CSR.of_table(mesh.GetFaceEdgeTable())
-            n = face_edges.sizes[bdr_face[bdr]]
-            ends = edges[face_edges.indices[CSR.ranges(face_edges.indptr[bdr_face[bdr]], n)]]
-            keys = np.unique(np.repeat(np.repeat(bdr, n), 2) * mesh.GetNV() + ends.reshape(-1))
-            rows, entries = keys // mesh.GetNV(), keys % mesh.GetNV()
-        return CSR.of_pairs(rows, entries, nbe)
+            return CSR.of_pairs(np.repeat(rows, 2), np.sort(edges[faces], axis=1).reshape(-1), len(faces))
+        face_edges = CSR.of_table(mesh.GetFaceEdgeTable())   # the vertices of the edges of the face, each once
+        n = face_edges.sizes[faces]
+        ends = edges[face_edges.indices[CSR.ranges(face_edges.indptr[faces], n)]]
+        keys = np.unique(np.repeat(np.repeat(rows, n), 2) * mesh.GetNV() + ends.reshape(-1))
+        return CSR.of_pairs(keys // mesh.GetNV(), keys % mesh.GetNV(), len(faces))
 
     def _vertex_positions(self) -> np.ndarray:
         """The positions of the local vertices (see :meth:`positions`)."""
@@ -491,8 +509,54 @@ class BoundaryGenerator:
         Returns:
             The boundary elements on those faces, increasing.
         """
-        mesh = self.mesh
         faces, flip = self.faces(other)
+        return self.generate_on(attribute, faces, flip)
+
+    def faces_on_vertices(self, outward_from: Any) -> tuple[np.ndarray, np.ndarray]:
+        """The faces whose vertices are all selected, oriented outward from the elements of some attributes.
+
+        Each must lie on the surface of those elements: exactly one of its elements (one on the exterior) has one
+        of the attributes - checked.
+
+        Args:
+            outward_from: Attribute values (see :func:`select_attribute`) of the elements the faces point away from.
+
+        Returns:
+            The faces, and for each whether that element is its Elem2 (its vertices to be reversed).
+
+        Raises:
+            ModelError: If no face has all its vertices selected, or a face is not on the surface of those elements.
+        """
+        selection, mesh = self.selection, self.mesh
+        vertices = selection.face_vertices(np.arange(mesh.GetNumFaces()))
+        faces = np.flatnonzero(vertices.all(selection.masks["vertex"]))
+        if not faces.size:
+            raise ModelError("no face has all its vertices selected (location='vertex')")
+        materials = selection.model.materials
+        side1 = Selection.matches(materials[self.elem1[faces]], outward_from)
+        e2 = self.elem2[faces]
+        side2 = (e2 >= 0) & Selection.matches(materials[np.maximum(e2, 0)], outward_from)
+        bad = faces[side1 == side2]
+        if bad.size:
+            positions = selection.positions("vertex")
+            first = selection.face_vertices(bad[:1]).indices
+            raise ModelError(f"{bad.size} of the {faces.size} faces on the selected vertices are not on the surface of "
+                             f"the elements of attributes {outward_from!r} (none or both of their elements are): e.g. "
+                             f"the face at {np.round(positions[first].mean(axis=0), 6).tolist()}")
+        return faces, side2
+
+    def generate_on(self, attribute: int, faces: np.ndarray, flip: np.ndarray) -> np.ndarray:
+        """Generate (or relabel) the boundary elements on some faces (see :meth:`generate`).
+
+        Args:
+            attribute: The boundary attribute.
+            faces: The faces.
+            flip: For each, whether its vertices are reversed (the side it points away from is its Elem2).
+
+        Returns:
+            The boundary elements on those faces, increasing.
+        """
+        mesh = self.mesh
         face_bdr = np.asarray(mesh.GetFaceToBdrElMap().ToList(), dtype=np.int64) if len(faces) else faces
         existing = face_bdr[faces] if len(faces) else faces
         n0 = mesh.GetNBE()
@@ -817,6 +881,30 @@ def set_coordinate_system(model: Any, coordinate_system: Any = None) -> None:
     selection.model._set_frame(selection.masks["elem"], coordinate_system)
 
 
+def set_boundary_flux(model: Any, flux: str, value: Any, boundary: Any, total: bool = False) -> None:
+    """Impose a natural boundary flux of the formulation on boundary attributes (a set name or attribute numbers).
+
+    The formulation declares its fluxes (the element library's ``boundary_fluxes``: ``J_in`` the current density
+    entering a conductor through V, ``B_in`` the flux density entering through PHI): the flux loads the right-hand side
+    of its field, ``int g w dS`` with the library's sign (times dl in 2D). Interior boundary elements (generated
+    interfaces) included. Analysis data, may change between the steps; not saved.
+
+    Args:
+        model: The loaded model (or its solver).
+        flux: The flux's name.
+        value: A density (a number, or a vectorized function of the coordinates (n, sdim) -> n); with ``total=True``
+            a number, the total over the attributes spread uniformly (a current in A); None frees the attributes.
+        boundary: A boundary attribute set name, a boundary attribute, or a list of either.
+        total: The value is a total.
+
+    Raises:
+        ModelError: If the model is not loaded, the formulation has no such flux, or the attributes are unknown.
+    """
+    target = Selection.of(model).model
+    target._require_loaded()
+    target._boundary_loads.set(flux, value, boundary, total)
+
+
 def set_load(model: Any, name: str, value: Any, component: int | None = None) -> None:
     """Set an element load of the formulation (``element_loads``, e.g. Js) or another element array of the model on
     the selected elements.
@@ -850,28 +938,48 @@ def set_load(model: Any, name: str, value: Any, component: int | None = None) ->
                          f"element)") from None
 
 
-def generate_boundary(model: Any, attribute: int, other: Any = None) -> None:
-    """Generate boundary elements on the faces around the selected elements, before the model is loaded.
+def generate_boundary(model: Any, attribute: int, other: Any = None, location: str = "elem",
+                      outward_from: Any = None) -> None:
+    """Generate boundary elements on faces, before the model is loaded: around the selected elements, or on the
+    selected vertices.
 
-    The faces of exactly one selected element (faces in 3D, edges in 2D), on the exterior of the mesh or between the
-    selection and the other elements: a face without a boundary element gets one, a face with one keeps it,
-    relabelled. All are oriented outward from the selection. They become the boundary selection.
+    ``location="elem"``: the faces of exactly one selected element (faces in 3D, edges in 2D), on the exterior of the
+    mesh or between the selection and the other elements, oriented outward from the selection. ``location="vertex"``:
+    the faces whose vertices are all selected (e.g. the vertices of a surface picked by position), oriented outward
+    from the elements of the attributes ``outward_from`` - each face must lie on their surface (exactly one of its
+    elements has one of them), else an error. All the faces of a thick selection of vertices qualify: select the
+    vertices of the surface. A face without a boundary element gets one, a face with one keeps it, relabelled. They
+    become the boundary selection.
 
     Args:
         model: The model.
         attribute: Their boundary attribute (an integer >= 1).
-        other: The faces kept: None (all), "exterior" (on the exterior of the mesh), "interior" (between the
-            selection and the other elements), or attribute values (as :func:`select_attribute`) of the elements on
-            the other side.
+        other: ``location="elem"``: the faces kept - None (all), "exterior" (on the exterior of the mesh), "interior"
+            (between the selection and the other elements), or attribute values (as :func:`select_attribute`) of the
+            elements on the other side.
+        location: "elem" (around the selected elements) or "vertex" (on the selected vertices).
+        outward_from: ``location="vertex"``: attribute values of the elements the faces point away from (required).
 
     Raises:
-        ModelError: If the model is loaded, its mesh is non-conforming, or the attribute is invalid.
-        ValueError: If ``other`` is an unknown string.
+        ModelError: If the model is loaded, its mesh is non-conforming, the attribute is invalid, no face has all its
+            vertices selected, or a face on the selected vertices is not on the surface of ``outward_from``.
+        ValueError: If ``other`` is an unknown string, the location is unknown, or the arguments do not fit it.
     """
     if int(attribute) != attribute or attribute < 1:
         raise ModelError(f"boundary attributes are integers >= 1, not {attribute!r}")
     selection = Selection.of(model)
-    boundary = BoundaryGenerator(selection).generate(int(attribute), other)
+    generator = BoundaryGenerator(selection)
+    if location == "elem":
+        if outward_from is not None:
+            raise ValueError("outward_from is for location='vertex' (around elements: outward from the selection)")
+        boundary = generator.generate(int(attribute), other)
+    elif location == "vertex":
+        if other is not None or outward_from is None:
+            raise ValueError("location='vertex' takes outward_from (the attributes the faces point away from), not "
+                             "other")
+        boundary = generator.generate_on(int(attribute), *generator.faces_on_vertices(outward_from))
+    else:
+        raise ValueError(f"location is 'elem' or 'vertex', not {location!r}")
     mask = np.zeros(selection.count("boundary"), dtype=bool)
     mask[boundary] = True
     selection.apply(mask, "s", "boundary")
