@@ -333,12 +333,16 @@
                 "rho_t[][]": {"value": "rho", "domain": ["SOLID_CONDUCTOR"]},
                 "b_m[]": {"value": "mu0 * M", "domain": ["HARD_MAGNETIC"]}
             },
+            "point_loads": {
+                "VLTG": {"field": "ICUT", "sign": 1, "description": "voltage around the loop of a cut (V, an instance: material=)"}
+            },
             "boundary_fluxes": {
                 "B_in": {"field": "PHI", "sign": 1, "description": "magnetic flux density entering through the boundary (T): mu (grad PHI - T) . n = -B . n"}
             },
             "dof_fields": {
                 "PHI": {"fec": "H1"},
-                "T": {"fec": "ND", "domain": ["SOLID_CONDUCTOR", "CUT_LAYER"]}
+                "T": {"fec": "ND", "domain": ["SOLID_CONDUCTOR", "CUT_LAYER"]},
+                "ICUT": {"scalar": true, "domain": ["CUT_LAYER"], "carrier": "T"}
             },
             "dof_kernels": {
                 "K": [{"trial": "curl(T)", "coeff": "rho", "test": "curl(T)", "domain": ["SOLID_CONDUCTOR"]},

@@ -16,13 +16,17 @@
   (``FieldLayout.prolongation``: element -> its material's unknown, 0 / 1): the block matrices P_t^T A P_u, the
   right-hand side P^T b, the field x = P y. The unknowns are owned by the first rank, in increasing material order
   (``FieldLayout.instances``).
+* Carried scalar DOFs (``"carrier"``: ICUT, the current of a cut layer, carried by T): in the layer T = I grad(zeta)
+  only (``_carrier``: MFEM's discrete gradient of zeta, 1 on the cut's side); T's DOFs there are inactive, its own
+  ones those of the conductors; the forms move the carrier's contributions to the scalar (P^T A P, _forms.py) and
+  the carrier's values are T' + P I (``Block.space_true_dofs``).
 * The circuit (pytec3d.circuit, given to the model before loading): one more block ``CIRCUIT``, after the fields - its
   unknowns (node potentials, branch currents) on the first rank; no space (fec "circuit").
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import numpy as np
@@ -54,6 +58,11 @@ class FieldLayout:
     #: Scalar DOFs: the prolongation P (HypreParMatrix: the space's true DOFs x the instances) - the space's
     #: values of the unknowns; None otherwise.
     prolongation: Any = None
+    #: Carried scalar DOFs (a cut's current): the carrier field's name and its DOFs of each instance (HypreParMatrix:
+    #: the carrier's true DOFs x the instances, P = G zeta); None otherwise.
+    carried: tuple[str, Any] | None = None
+    #: A carrier field (T): the blocks of the scalar DOFs it carries (filled by the layout).
+    carriers: list[Any] = field(default_factory=list)
 
     @property
     def scalar(self) -> bool:
@@ -94,7 +103,8 @@ class Block:
         return self.field.prolongation
 
     def space_true_dofs(self, vector: Any) -> Any:
-        """The true DOFs of the block's space from a block vector (scalar DOFs: P y).
+        """The true DOFs of the block's space from a block vector (scalar DOFs: P y; a carrier: its own DOFs plus
+        those of the scalar DOFs it carries, T = T' + P_cut I).
 
         Args:
             vector: A block vector of the layout.
@@ -102,13 +112,18 @@ class Block:
         Returns:
             An mfem.Vector of the space's true size (a copy).
         """
-        data = np.asarray(vector.GetDataArray())[self.offset:self.offset + self.size]
-        y = mfem.Vector(np.ascontiguousarray(data))
-        if self.prolongation is None:
-            return y
-        x = mfem.Vector(self.fes.GetTrueVSize())
-        self.prolongation.Mult(y, x)
-        return x
+        # (a copy: mfem.Vector wraps a contiguous array's memory - the readback must not write into the vector)
+        y = mfem.Vector(np.array(np.asarray(vector.GetDataArray())[self.offset:self.offset + self.size]))
+        if self.prolongation is not None:
+            x = mfem.Vector(self.fes.GetTrueVSize())
+            self.prolongation.Mult(y, x)
+            return x
+        for carried in self.field.carriers:   # (T = T' + P I of each cut)
+            current = np.asarray(vector.GetDataArray())[carried.offset:carried.offset + carried.size]
+            part = mfem.Vector(self.fes.GetTrueVSize())
+            carried.field.carried[1].Mult(mfem.Vector(np.ascontiguousarray(current)), part)
+            y += part
+        return y
 
     def gridfunction(self, vector: Any) -> Any:
         """A grid function of the block from a block vector (its local DOFs from the true DOFs; a new one)."""
@@ -143,17 +158,27 @@ class BlockLayout:
         #: The blocks, in order.
         self.blocks: list[Block] = []
         offset = 0
-        for name, f in model.element_type.dof_fields.items():
-            attrs = tuple(sorted(r.attribute for r in model._regions if r.domain in f.domains))
+        dof_fields = model.element_type.dof_fields
+        regions = {name: tuple(sorted(r.attribute for r in model._regions if r.domain in f.domains))
+                   for name, f in dof_fields.items()}
+        #: The carried scalar DOFs present, by name: their carrier's DOFs of each instance (made with the carrier).
+        self._carried: dict[str, Any] = {}
+        for name, f in dof_fields.items():
+            attrs = regions[name]
             if not attrs:
                 continue
-            field = self._field(f, attrs)
+            carried = [c for c, g in dof_fields.items() if g.carrier == name and regions[c]]
+            field = (self._carrier(f, attrs, {c: regions[c] for c in carried}) if carried else
+                     self._field(f, attrs))
             self.fields[name] = field
             size = field.fes.GetTrueVSize() if field.prolongation is None else field.prolongation.Width()
             for comp in f.components or ("",):
                 block_name = f"{name}_{comp}" if comp else name
-                self.blocks.append(Block(len(self.blocks), block_name, field, comp, offset, size))
+                block = Block(len(self.blocks), block_name, field, comp, offset, size)
+                self.blocks.append(block)
                 offset += size
+                if field.carried is not None:   # (its carrier reads it back: T = T' + P I)
+                    self.fields[field.carried[0]].carriers.append(block)
         if getattr(model, "_circuit", None) is not None:   # the circuit's unknowns, on the first rank
             from .circuit import CircuitBlock
             #: The circuit's unknowns (None without a circuit).
@@ -255,11 +280,99 @@ class BlockLayout:
         active = spaces.element_dofs(fes, np.isin(self.model._attributes, attributes))
         if f.scalar:   # one unknown per instance (material): no inactive unknown
             P = self._prolongation(fes, attributes)
+            carried = (f.carrier, self._carried[f.name]) if f.carrier is not None else None
             return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, np.zeros(0, dtype=np.int32),
-                               attributes, P)
+                               attributes, P, carried)
         ltdof = spaces.ldof_to_ltdof(fes)
         inactive = np.unique(ltdof[(ltdof >= 0) & ~active]).astype(np.int32)
         return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, inactive)
+
+    def carried_pairs(self) -> list[tuple[int, int, Any]]:
+        """The carried scalar DOFs: (carrier block index, scalar block index, the carrier's DOFs of each instance)."""
+        out = []
+        for f in self.fields.values():
+            if f.carried is not None:
+                carrier = self.field_blocks(f.carried[0])[0]
+                out.append((carrier.index, self.field_blocks(f.name)[0].index, f.carried[1]))
+        return out
+
+    def _carrier(self, f: Any, attributes: tuple[int, ...], carried: dict[str, tuple[int, ...]]) -> FieldLayout:
+        """The layout of a field carrying scalar DOFs on some of its regions (T carrying the current of each cut
+        layer). Collective.
+
+        In a carried region (a cut layer) the field is only its carried part: T = I grad(zeta), zeta the H1 function 1
+        on the vertices (DOFs) of the layer's side - the boundary set of the cut (Model._cuts) - and 0 elsewhere; its
+        discrete gradient (MFEM's GradientInterpolator, H1 -> ND of the field's order) restricted to the layer's DOFs:
+        the edges crossing the layer +-1 (their orientation), those in its faces 0. Those DOFs are carried (inactive in
+        the field), the other DOFs of the layer too (zero); the field's own DOFs are those of its other regions.
+
+        Args:
+            f: The library DofField (ND).
+            attributes: Its regions.
+            carried: The carried scalar fields and their regions (the layers).
+
+        Returns:
+            The field's layout (its carried and layer DOFs inactive); the carried DOFs of each scalar field in
+            ``_carried``.
+
+        Raises:
+            LayoutError: If a cut has no side (Model._cuts) or its side touches no DOF of its layer.
+        """
+        model, spaces = self.model, self.model._spaces
+        layers = sorted({a for r in carried.values() for a in r})
+        own = self._field(f, tuple(a for a in attributes if a not in layers))   # (its DOFs off the layers)
+        fes = own.fes
+        h1 = spaces.space("h1", fes.GetMaxElementOrder() if fes.GetNE() else self.order)
+        grad = mfem.ParDiscreteLinearOperator(h1, fes)
+        grad.AddDomainInterpolator(mfem.GradientInterpolator())
+        grad.Assemble()
+        grad.Finalize()
+        G = grad.ParallelAssemble()
+        ltdof = spaces.ldof_to_ltdof(fes)
+        n = fes.GetTrueVSize()
+        carried_mask = np.zeros(n, dtype=bool)
+        layer_mask = np.zeros(n, dtype=bool)
+        cuts = getattr(model, "_cuts", {}) or {}
+        for name, layer_attributes in carried.items():
+            columns = []
+            for material in layer_attributes:
+                if material not in cuts:
+                    raise LayoutError(f"cut layer material {material}: no side (selection.set_cut, before loading)")
+                marker = model._boundary_conditions.marker(model._boundary_conditions.attributes(cuts[material]))
+                ess = mfem.intArray()
+                h1.GetEssentialTrueDofs(marker, ess)
+                zeta = mfem.Vector(h1.GetTrueVSize())
+                zeta.Assign(0.0)
+                if ess.Size():
+                    zeta.GetDataArray()[np.asarray(ess.GetDataArray())] = 1.0
+                g = mfem.Vector(n)
+                G.Mult(zeta, g)
+                in_layer = spaces.element_dofs(fes, model._attributes == material)
+                inside = np.zeros(n, dtype=bool)
+                inside[ltdof[in_layer & (ltdof >= 0)]] = True
+                values = np.where(inside, np.asarray(g.GetDataArray()), 0.0)
+                values[np.abs(values) < 1e-12] = 0.0
+                if not model.comm.allreduce(int(np.count_nonzero(values))):
+                    raise LayoutError(f"cut layer material {material}: its side {cuts[material]!r} touches no DOF of "
+                                      f"the layer")
+                columns.append(values)
+                carried_mask |= values != 0.0
+                layer_mask |= inside
+            self._carried[name] = self._columns(np.stack(columns, axis=1))
+        # the layers' DOFs: carried, or zero (T = I grad(zeta) there); those shared with the field's own regions
+        # (the conductor's surface) stay its own unless carried
+        own_active = np.zeros(n, dtype=bool)
+        own_active[ltdof[own.active & (ltdof >= 0)]] = True
+        inactive = np.flatnonzero(~own_active | carried_mask).astype(np.int32)
+        return FieldLayout(f.name, f.fec, f.components, attributes, fes, own.active, inactive)
+
+    def _columns(self, values: np.ndarray) -> Any:
+        """A HypreParMatrix of some columns (one per instance, owned by the first rank) of local true DOF values."""
+        model = self.model
+        rows, cols = np.nonzero(values)
+        row_ptr = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=len(values)))]).astype(np.int32)
+        owned = values.shape[1] if model.comm.Get_rank() == 0 else 0
+        return MfemHelpers.hypre_csr(model.comm, row_ptr, cols.astype(np.int64), values[rows, cols], owned)
 
     def _prolongation(self, fes: Any, instances: tuple[int, ...]) -> Any:
         """The prolongation of scalar DOFs: each element of an instance (a material) takes its unknown. Collective.

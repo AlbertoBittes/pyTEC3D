@@ -910,6 +910,28 @@ def set_boundary_flux(model: Any, flux: str, value: Any, boundary: Any, total: b
     target._boundary_loads.set(flux, value, boundary, total)
 
 
+def set_cut(model: Any, material: int, side: Any) -> None:
+    """Declare a cut, before the model is loaded: a cut layer (a material of the CUT_LAYER domain, a layer of elements
+    spanning a hole of a conductor) and its side - the boundary elements on one of its faces (a boundary attribute
+    set name, or attributes). The cut's current (``ICUT``, one unknown per cut layer material: cuts of one material
+    are in series) is carried by T in the layer, T = ICUT grad(zeta), zeta 1 on the side and 0 on the other face:
+    positive from the other face to the side across the layer. Drives: ``set_dof_value(model, "ICUT", I,
+    material=...)`` (a current), ``set_point_load(model, "VLTG", V, material=...)`` (the voltage around the loop);
+    free otherwise (an induced current).
+
+    Args:
+        model: The serial model.
+        material: The cut layer's material.
+        side: A boundary attribute set name, a boundary attribute, or a list of either.
+
+    Raises:
+        ModelError: If the model is loaded.
+    """
+    target = Selection.of(model).model
+    target._unloaded("the cuts")
+    target._cuts[int(material)] = side
+
+
 def set_point_load(model: Any, name: str, value: Any, material: Any = None) -> None:
     """Set a load concentrated on DOFs: on an H1 field at the selected vertices, on scalar DOFs at an instance.
 

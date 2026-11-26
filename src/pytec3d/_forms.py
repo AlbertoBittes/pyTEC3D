@@ -209,7 +209,7 @@ class Forms:
                    for q in self.quantities.get(self.resolve(form), {}).get((block, block), ()))
 
     def has(self, form: str) -> bool:
-        """Whether a form has any kernel (or circuit stamp) on the model."""
+        """Whether a form has any kernel (or circuit stamp) on the model (the carried scalar DOFs: their carrier's)."""
         if form == "F":
             return bool(self.linear) or self.layout.circuit is not None
         form = self.resolve(form)
@@ -233,6 +233,8 @@ class Forms:
                 D = self._reduced(key, bf.ParallelAssemble())
                 mats[key] = D if key not in mats else mfem.ParAdd(mats[key], D)
             for key, D in self._circuit_matrices(form).items():   # the circuit's stamps (constant)
+                mats[key] = D if key not in mats else mfem.ParAdd(mats[key], D)
+            for key, D in self._carried_matrices(mats).items():  # the carried scalar DOFs (cut currents)
                 mats[key] = D if key not in mats else mfem.ParAdd(mats[key], D)
             self._matrices[form] = mats
         return self._matrices[form]
@@ -316,12 +318,42 @@ class Forms:
         for i, t in [*self.model._boundary_loads.vectors(), *self.model._point_loads.vectors()]:
             blk = self.layout.blocks[i]   # (the boundary fluxes, the point loads)
             data[blk.offset:blk.offset + blk.size] += t.GetDataArray()
+        for carrier, scalar, P in self.layout.carried_pairs():   # the carried scalar DOFs: P^T F of the carrier
+            c, k = self.layout.blocks[carrier], self.layout.blocks[scalar]
+            y = mfem.Vector(k.size)
+            P.MultTranspose(mfem.Vector(np.ascontiguousarray(data[c.offset:c.offset + c.size])), y)
+            data[k.offset:k.offset + k.size] += y.GetDataArray()
         circuit = self.layout.circuit
         if circuit is not None:   # the circuit's sources (their values now)
             blk = self.layout.block(circuit.NAME)
             if blk.size:
                 data[blk.offset:blk.offset + blk.size] += circuit.rhs()
         return b
+
+    def _carried_matrices(self, mats: dict[tuple[int, int], Any]) -> dict[tuple[int, int], Any]:
+        """The blocks of the carried scalar DOFs from those of their carrier: x_carrier = x' + P y gives the scalar's
+        rows P^T A, its columns A P, its diagonal P^T A P (one carried field per carrier). Collective.
+
+        Args:
+            mats: The block matrices of a form.
+
+        Returns:
+            The scalar DOFs' blocks to add.
+        """
+        out: dict[tuple[int, int], Any] = {}
+
+        def add(key: tuple[int, int], D: Any) -> None:
+            out[key] = D if key not in out else mfem.ParAdd(out[key], D)
+        for carrier, scalar, P in self.layout.carried_pairs():
+            Pt = P.Transpose()
+            for (i, j), A in mats.items():
+                if i == carrier:
+                    add((scalar, j), mfem.ParMult(Pt, A, True))
+                if j == carrier:
+                    add((i, scalar), mfem.ParMult(A, P, True))
+                if i == carrier and j == carrier:
+                    add((scalar, scalar), mfem.ParMult(mfem.ParMult(Pt, A, True), P, True))
+        return out
 
     def _circuit_matrices(self, form: str) -> dict[tuple[int, int], Any]:
         """The circuit's stamps of a form, by block pair (HypreParMatrix: the rows of the first rank), made once.

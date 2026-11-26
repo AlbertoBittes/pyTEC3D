@@ -259,6 +259,20 @@ Roadmap:
    else an error). **Next:** migrate the benchmark drivers (wt-bench-pymfem) and validate; then the cut layers on
    scalar DOFs.
 
+   **Done (2026-11-26, user): cut layers.** The cut's current ``ICUT``: a scalar DOF of the CUT_LAYER materials
+   (one per cut layer material - cuts of one material in series), carried by T (library: ``"carrier": "T"``). In the
+   layer T = I grad(zeta): zeta the H1 function 1 on the cut's side (``selection.set_cut(model, material, side)``,
+   before loading: a boundary set on one face of the layer) and 0 elsewhere, P = G zeta (MFEM's discrete gradient,
+   H1 -> ND of T's order) restricted to the layer's DOFs - the edges crossing the layer +-1, those in its faces 0, the
+   conductor's surface edges in the layer included (main's collapsed DOF). The layer's T DOFs are inactive (T there
+   is I grad(zeta) only), T's own DOFs those of the conductors; the forms move T's contributions to ICUT (P^T A,
+   A P, P^T A P, P^T F); T = T' + P I in every readback. Drives: ``set_dof_value("ICUT", I0, material=)``,
+   ``set_point_load("VLTG", V, material=)`` (the old name), free (induced). Discussed and set aside (user): a cut as
+   a surface only (a jump of PHI needs split DOFs or DG interface terms; a coefficient on boundary elements is a
+   source, not a cut). Tests: a ring's leg carries I0 (its sign by the side), the Joule power = V I under VLTG
+   (1-3 ranks). Found: mfem.Vector(array) wraps a contiguous array's memory - the readbacks copy. **Next:** the
+   cut cases of the formulations suite (ring, ring_transport, two_rings, norris_wire) on the driver.
+
    **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
    _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on
    2 ranks. (3) ``Model`` as a hub of private state: 45 uses of ``model._regions / _layout / _spaces /

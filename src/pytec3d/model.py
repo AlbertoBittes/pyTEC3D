@@ -109,6 +109,9 @@ class Model:
         self._files: Path | None = None
         #: The circuit (pytec3d.circuit.Circuit.attach), given before loading; None: none.
         self._circuit: Any = None
+        #: The cuts (selection.set_cut, before loading): per cut layer material, its side - a boundary attribute set
+        #: name or boundary attributes (where zeta = 1: the current's positive direction crosses the layer to it).
+        self._cuts: dict[int, Any] = {}
         #: The coordinate systems of the element frames (selection.set_coordinate_system), by frame index: 0 is the
         #: global system (None). Analysis data: not in the model files.
         self._coordinate_systems: list[Any] = [None]

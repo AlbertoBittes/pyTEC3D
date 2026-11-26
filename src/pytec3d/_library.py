@@ -19,7 +19,8 @@ after ``inherits`` is resolved section by section) - declares:
   ``fec``: ``H1`` / ``L2`` (scalar families: one scalar block per active component, ``components`` - all the
   components of the mesh dimension by default), ``ND`` / ``RT`` (vector fields); or the flag ``"scalar": true`` (no
   ``fec``): one scalar unknown per instance - a material of its domains - not a field on the mesh (a coil's voltage,
-  a conductor's potential, later a cut layer's current);
+  a conductor's potential); with ``"carrier": <an ND field>`` the scalar is carried by that field's DOFs on its
+  domain (a cut layer's current ICUT: T = I grad(zeta) in the layer, _blocks.py);
 * ``parameters`` (the properties of the materials, per region) and ``element_loads`` (element arrays);
 * ``constants`` and ``expressions``: NumPy expressions of constants, parameters, loads, other expressions, ``np``,
   ``pi``, ``I`` (3x3 identity) and the coordinates ``x``, ``y``, ``z`` (plus ``lz`` / ``r`` by geometry). Their rank
@@ -294,6 +295,9 @@ class DofField:
     components: tuple[str, ...]
     #: The domains where it exists.
     domains: frozenset[str]
+    #: Scalar DOFs carried by the DOFs of another field on their domains (``"carrier"``: a cut's current, carried by
+    #: T); None otherwise.
+    carrier: str | None = None
 
     @property
     def scalar(self) -> bool:
@@ -895,7 +899,7 @@ class Parser:
                 raise LibraryError(f"{where}: not a field of fields.json")
             if fname in self.values or fname in self.t.parameters or fname in self.t.expressions:
                 raise LibraryError(f"{where}: the name is also a parameter / expression of the type")
-            unknown = set(spec) - {"fec", "components", "domain", "scalar"}
+            unknown = set(spec) - {"fec", "components", "domain", "scalar", "carrier"}
             if unknown:
                 raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
             fec, rank = spec.get("fec"), ranks[fname]
@@ -920,7 +924,16 @@ class Parser:
             doms = self._domain_set(spec, self.all, where) & self.t.supported_domains
             if not doms:
                 raise LibraryError(f"{where}: no supported domain")
-            self.t.dof_fields[fname] = DofField(fname, rank, fec, components, doms)
+            carrier = spec.get("carrier")
+            if carrier is not None:
+                if fec != "scalar":
+                    raise LibraryError(f"{where}: a carrier carries scalar DOFs only")
+                c = self.t.dof_fields.get(carrier)
+                if c is None or c.fec != "ND":
+                    raise LibraryError(f"{where}: the carrier {carrier!r} is an ND field of the type, declared before")
+                if not doms <= c.domains:
+                    raise LibraryError(f"{where}: its domains are domains of its carrier {carrier}")
+            self.t.dof_fields[fname] = DofField(fname, rank, fec, components, doms, carrier)
 
     def _boundary_fluxes(self) -> None:
         """The natural boundary fluxes: on H1 (scalar or vector), ND or RT DOF fields."""

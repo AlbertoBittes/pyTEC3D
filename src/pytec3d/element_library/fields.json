@@ -3,6 +3,7 @@
     "V": "scalar",
     "VOLT": "scalar",
     "EMF": "scalar",
+    "ICUT": "scalar",
     "B": "vector",
     "H": "vector",
     "Jt": "vector",
