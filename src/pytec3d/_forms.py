@@ -310,14 +310,14 @@ class Forms:
         for i, lf in self.linear.items():
             blk = self.layout.blocks[i]
             t = lf.ParallelAssemble()
-            if blk.prolongation is not None:   # scalar DOFs: P^T b
+            if blk.prolongation is not None:   # scalar DOFs, a reduced field: P^T b
                 y = mfem.Vector(blk.size)
                 blk.prolongation.MultTranspose(t, y)
                 t = y
             data[blk.offset:blk.offset + blk.size] = t.GetDataArray()
         for i, t in [*self.model._boundary_loads.vectors(), *self.model._point_loads.vectors()]:
-            blk = self.layout.blocks[i]   # (the boundary fluxes, the point loads)
-            data[blk.offset:blk.offset + blk.size] += t.GetDataArray()
+            blk = self.layout.blocks[i]   # (the boundary fluxes, the point loads: the space's true DOFs)
+            data[blk.offset:blk.offset + blk.size] += blk.restrict(t)
         for carrier, scalar, P in self.layout.carried_pairs():   # the carried scalar DOFs: P^T F of the carrier
             c, k = self.layout.blocks[carrier], self.layout.blocks[scalar]
             y = mfem.Vector(k.size)
@@ -405,8 +405,8 @@ class Forms:
         return out
 
     def _reduced(self, key: tuple[int, int], A: Any) -> Any:
-        """A block matrix on the layout's unknowns: P_t^T A P_u for the scalar DOF blocks (their prolongations),
-        else A. Collective.
+        """A block matrix on the layout's unknowns: P_t^T A P_u for the blocks with a prolongation (scalar DOFs, reduced
+        fields), else A. Collective.
 
         Args:
             key: (test block, trial block).

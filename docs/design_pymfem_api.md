@@ -491,7 +491,14 @@ Roadmap (not done):
 - Linear rel_tol 1e-8 by default: 11-12 iterations instead of 15-16 (B equal to 1e-9).
 - ParallelAssemble (P^T A P of the forms, hypre RAP): ~2 s (N = 60) / ~6 s (N = 80) on 8 ranks, once per run (each
   Newton iterate for the dynamic part): MFEM's other assembly levels, hypre's RAP options.
-- V restricted to its conductors (its L2 / H1 space on the whole mesh: 96 % inactive DOFs; memory, vector work).
+- V restricted to its conductors: **done (2026-12-01, user)**. An H1 / L2 field keeps only its active true DOFs as
+  unknowns, x = P y with P the 0 / 1 prolongation (_blocks.py ``FieldLayout.unknowns``; the machinery of the scalar
+  DOFs: P^T A P, P^T b, readback by ``Block.space_true_dofs``); loads and essential DOFs given on the space are
+  restricted (``Block.restrict`` / ``restrict_dofs``); the gradient kernel's coupled V vectors through P^T. ND / RT
+  fields keep their whole space (AMS / ADS need it). No submesh. Box case N = 60 (Elem8, 5 transient steps; V 226,981
+  -> 10,309 unknowns): serial 55.0 -> 48.8 s (first step 27.7 -> 21.7 s, the later ones unchanged: A's AMS
+  dominates), 8 ranks 15.9 -> 14.9 s, peak memory 6.2 -> 5.0 GB; the same B and iterations; the 14 examples'
+  outputs identical (single precision).
 - Output files: done - MFEM rebuilt with zlib (conda zlib): ParaView binary 32-bit, zlib level 1 by default
   (Writer precision / compression): 46.5 MB, 2.4 s per step on N = 60 (was 362 MB, 3.45 s; main ~94 MB, 3.9 s). The
   size comes from the discontinuous output fields (every element writes its own points), not from high order.

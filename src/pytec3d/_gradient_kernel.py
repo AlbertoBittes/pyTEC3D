@@ -146,12 +146,14 @@ class GradientKernel:
         layout = system.layout
         for name, field in layout.fields.items():
             blocks = layout.field_blocks(name)
-            if field.fec != "H1" or len(blocks) != 1 or blocks[0].size != h1.GetTrueVSize():
+            if field.fec != "H1" or len(blocks) != 1 or blocks[0].fes.GetTrueVSize() != h1.GetTrueVSize():
                 continue
             if blocks[0].fes.GetMaxElementOrder() != h1.GetMaxElementOrder():
                 continue
             b = blocks[0]
-            SV = MfemHelpers.injection(comm, n, b.offset, b.offset + b.size)
+            SV = MfemHelpers.injection(comm, n, b.offset, b.offset + b.size)   # system x V's unknowns
+            if b.prolongation is not None:   # (a reduced V: its unknowns from the H1 true DOFs, P^T)
+                SV = mfem.ParMult(SV, b.prolongation.Transpose(), True)
             AS = mfem.ParMult(A, SV)
             ww, uw = mfem.Vector(), mfem.Vector()
             mfem.ParMult(AS.Transpose(), AS).GetDiag(ww)

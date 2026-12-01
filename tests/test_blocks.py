@@ -1,9 +1,10 @@
 """The block layout of the DOF fields (pytec3d._blocks) on small Cartesian meshes."""
 
+import numpy as np
 import pytest
 from fem_models import cartesian_model as _model
 
-from pytec3d._mfem import MPI
+from pytec3d._mfem import MPI, mfem
 from pytec3d.errors import LayoutError, ModelError
 
 
@@ -13,10 +14,18 @@ def _global(layout):
     return [(b.name, total(b.size), total(len(b.inactive_tdofs))) for b in layout.blocks]
 
 
-def test_h1_components_share_a_space_and_restricted_fields_have_inactive_dofs():
+def test_h1_components_share_a_space_and_restricted_fields_keep_their_active_dofs():
     layout = _model(3, 6)._layout
-    # V exists on the conductor half (x < 0.5) only: the 9 vertices of the plane x = 1 are inactive
-    assert _global(layout) == [("A_x", 27, 0), ("A_y", 27, 0), ("A_z", 27, 0), ("V", 27, 9)]
+    # V exists on the conductor half (x < 0.5) only: the 9 vertices of the plane x = 1 are inactive, not unknowns
+    assert _global(layout) == [("A_x", 27, 0), ("A_y", 27, 0), ("A_z", 27, 0), ("V", 18, 0)]
+    v = layout.block("V")
+    assert MPI.COMM_WORLD.allreduce(v.removed) == 9 and v.fes.GlobalTrueVSize() == 27
+    assert v.prolongation.NNZ() == 18                      # (0 / 1: each unknown, one true DOF of the space)
+    full = np.arange(v.fes.GetTrueVSize(), dtype=float)    # restrict, then prolong: the active DOFs back, 0 elsewhere
+    x = mfem.Vector(v.fes.GetTrueVSize())
+    v.prolongation.Mult(mfem.Vector(np.ascontiguousarray(v.restrict(full))), x)
+    assert np.array_equal(np.asarray(x.GetDataArray()), np.where(v.field.unknowns >= 0, full, 0.0))
+    assert layout.block("A_x").prolongation is None
     assert [b.offset for b in layout.blocks] == [0, layout.blocks[0].size, 2 * layout.blocks[0].size,
                                                  3 * layout.blocks[0].size]
     assert layout.block("A_x").fes is layout.block("A_z").fes
@@ -25,9 +34,9 @@ def test_h1_components_share_a_space_and_restricted_fields_have_inactive_dofs():
 
 def test_nd_and_planar_fields():
     layout = _model(3, 8, order=2)._layout
-    assert _global(layout) == [("A", 300, 0), ("V", 125, 50)]
+    assert _global(layout) == [("A", 300, 0), ("V", 75, 0)]   # (V: the 75 of its 125 DOFs on the conductor)
     layout = _model(2, 4)._layout
-    # T (ND_1) on the 7 edges of the conductor's 2 cells, of 12
+    # T (ND_1) on the 7 edges of the conductor's 2 cells, of 12: an ND field keeps its space (AMS), 5 inactive
     assert _global(layout) == [("PHI", 9, 0), ("T", 12, 5)]
 
 

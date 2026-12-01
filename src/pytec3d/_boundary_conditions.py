@@ -109,8 +109,9 @@ class BoundaryConditions:
             if c.evaluated is None or c.evaluated[0] is not layout:
                 c.evaluated = (layout, *self.evaluate(c, layout))
             block = layout.block(c.block)
-            dofs.append(block.offset + c.evaluated[1].astype(np.int64))
-            values.append(c.evaluated[2])
+            tdofs, vals = block.restrict_dofs(c.evaluated[1], c.evaluated[2])   # (a reduced field: its unknowns)
+            dofs.append(block.offset + tdofs.astype(np.int64))
+            values.append(vals)
         return dofs, values
 
     def evaluate(self, condition: Condition, layout: Any) -> tuple[np.ndarray, np.ndarray]:

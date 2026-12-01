@@ -8,8 +8,13 @@
   component (``A_z``, ``S_xy``), ND / RT fields one block; a block is sized by the true DOFs of its space on this rank
   and placed at ``offsets`` - those of MFEM's BlockOperator / BlockVector.
 * Domains: a field exists on the regions whose domain (their material's) has it in the formulation. The DOFs of its
-  space that no element of these regions touches (on any rank) are inactive: fixed to zero like homogeneous Dirichlet
-  DOFs (``Block.inactive_tdofs``).
+  space that no element of these regions touches (on any rank) are inactive. An H1 / L2 field keeps only its active
+  DOFs as unknowns (V on the conductors, not on the whole mesh): its space's true DOFs are x = P y with P the 0 / 1
+  prolongation of the active ones (``FieldLayout.unknowns``: the index of each true DOF among them) - its blocks are
+  P^T A P, its right-hand sides P^T b, as the scalar DOFs below; loads and essential DOFs given in the space's numbering
+  are restricted to the unknowns (``Block.restrict``, ``Block.restrict_dofs``). An ND / RT field keeps its whole space
+  (hypre's AMS / ADS build their auxiliary spaces from it): its inactive DOFs are fixed to zero like homogeneous
+  Dirichlet DOFs (``Block.inactive_tdofs``).
 * Scalar DOFs (the library flag ``"scalar": true``: VOLT, EMF of stranded coils, V of circuit-coupled conductors): one
   unknown per instance, an instance being a material of the field's domain (each coil its own material). The forms
   are assembled on the L2 space of order 0 (one value per element) and reduced by the prolongation P
@@ -51,18 +56,22 @@ class FieldLayout:
     fes: Any
     #: Per local DOF of the space: touched by an element of the field's regions, on any rank.
     active: np.ndarray
-    #: The local true DOFs that are not active (int32, increasing): fixed to zero.
+    #: The inactive unknowns, local true DOFs (int32, increasing): fixed to zero (ND / RT fields; empty when the
+    #: inactive DOFs are not unknowns).
     inactive_tdofs: np.ndarray
     #: Scalar DOFs: the instances (the materials, increasing), one unknown each; empty otherwise.
     instances: tuple[int, ...] = ()
-    #: Scalar DOFs: the prolongation P (HypreParMatrix: the space's true DOFs x the instances) - the space's
-    #: values of the unknowns; None otherwise.
+    #: The prolongation P (HypreParMatrix: the space's true DOFs x the unknowns) - the space's values of the
+    #: unknowns: scalar DOFs (the instances), a reduced H1 / L2 field (its active DOFs); None otherwise.
     prolongation: Any = None
     #: Carried scalar DOFs (a cut's current): the carrier field's name and its DOFs of each instance (HypreParMatrix:
     #: the carrier's true DOFs x the instances, P = G zeta); None otherwise.
     carried: tuple[str, Any] | None = None
     #: A carrier field (T): the blocks of the scalar DOFs it carries (filled by the layout).
     carriers: list[Any] = field(default_factory=list)
+    #: A reduced H1 / L2 field: per local true DOF of the space, its local unknown (-1: inactive, not an unknown);
+    #: None: the unknowns are the space's true DOFs (or the instances of scalar DOFs).
+    unknowns: np.ndarray | None = None
 
     @property
     def scalar(self) -> bool:
@@ -99,8 +108,46 @@ class Block:
 
     @property
     def prolongation(self) -> Any:
-        """The prolongation of a scalar DOF block (its space's true DOFs x its unknowns), else None."""
+        """The prolongation of the block's unknowns into its space's true DOFs (scalar DOFs, a reduced field), else
+        None."""
         return self.field.prolongation
+
+    @property
+    def removed(self) -> int:
+        """The local true DOFs of the block's space that are not unknowns (a reduced field's inactive DOFs)."""
+        unknowns = self.field.unknowns
+        return 0 if unknowns is None else int(np.count_nonzero(unknowns < 0))
+
+    def restrict(self, values: Any) -> np.ndarray:
+        """Values of the space's true DOFs (an mfem.Vector or an array) on the block's unknowns: those of the active
+        DOFs of a reduced field (P^T of the 0 / 1 prolongation), else the values themselves.
+
+        Args:
+            values: One value per local true DOF of the space.
+
+        Returns:
+            The block's values (an array).
+        """
+        data = np.asarray(values.GetDataArray() if hasattr(values, "GetDataArray") else values)
+        unknowns = self.field.unknowns
+        return data if unknowns is None else data[unknowns >= 0]
+
+    def restrict_dofs(self, tdofs: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Local true DOFs of the space and their values as the block's unknowns (those of inactive DOFs dropped).
+
+        Args:
+            tdofs: Local true DOFs of the space.
+            values: Their values.
+
+        Returns:
+            The block's local unknowns (in the block's numbering) and their values.
+        """
+        unknowns = self.field.unknowns
+        if unknowns is None:
+            return tdofs, values
+        u = unknowns[np.asarray(tdofs, dtype=np.int64)]
+        keep = u >= 0
+        return u[keep], np.asarray(values)[keep]
 
     def space_true_dofs(self, vector: Any) -> Any:
         """The true DOFs of the block's space from a block vector (scalar DOFs: P y; a carrier: its own DOFs plus
@@ -285,7 +332,19 @@ class BlockLayout:
                                attributes, P, carried)
         ltdof = spaces.ldof_to_ltdof(fes)
         inactive = np.unique(ltdof[(ltdof >= 0) & ~active]).astype(np.int32)
-        return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, inactive)
+        if f.fec not in ("H1", "L2") or not self.model.comm.allreduce(len(inactive)):
+            return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, inactive)
+        # (H1 / L2: the active true DOFs are the unknowns, x = P y)
+        n = fes.GetTrueVSize()
+        kept = np.ones(n, dtype=bool)
+        kept[inactive] = False
+        unknowns = np.where(kept, np.cumsum(kept) - 1, -1).astype(np.int64)
+        owned = int(kept.sum())
+        first = self.model.comm.scan(owned) - owned
+        row_ptr = np.concatenate([[0], np.cumsum(kept)]).astype(np.int32)
+        P = MfemHelpers.hypre_csr(self.model.comm, row_ptr, first + unknowns[kept], np.ones(owned), owned)
+        return FieldLayout(f.name, f.fec, f.components, attributes, fes, active, np.zeros(0, dtype=np.int32),
+                           prolongation=P, unknowns=unknowns)
 
     def carried_pairs(self) -> list[tuple[int, int, Any]]:
         """The carried scalar DOFs: (carrier block index, scalar block index, the carrier's DOFs of each instance)."""

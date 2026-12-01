@@ -39,8 +39,15 @@ Spaces and blocks
 The fields use MFEM's exact sequence at the model order :math:`p`: H1 :math:`_p` (scalar potentials, nodal vector
 potentials), ND :math:`_p` (edge fields: A, T, Hs), RT :math:`_{p-1}`, L2 :math:`_{p-1}`; one parallel space per
 collection, shared by the fields on it. ``_blocks.py`` lays out the unknowns: one block per field (per component of an
-H1 vector field), sized by its true DOFs on each rank. A field exists on the regions whose domain has it; the DOFs no
-element of these regions touches are inactive (fixed to zero).
+H1 vector field), sized by its unknowns on each rank. A field exists on the regions whose domain has it; the DOFs no
+element of these regions touches are inactive.
+
+* **Fields on some regions** (V on the conductors): an H1 or L2 field keeps its active DOFs only as unknowns, its
+  space's true DOFs :math:`x = \mathsf{P}\,y` with :math:`\mathsf{P}` the 0 / 1 prolongation of the active ones (the
+  blocks :math:`\mathsf{P}^T A\,\mathsf{P}`, the right-hand side :math:`\mathsf{P}^T b`; loads and essential DOFs
+  given on the space are restricted to the unknowns). The system then carries no unknown outside the field's regions
+  (V of the 3D A-V formulations: a few percent of its space). An ND or RT field keeps its whole space - hypre's AMS and
+  ADS build their auxiliary spaces from it - with its inactive DOFs fixed to zero.
 
 * **Scalar unknowns** (VOLT, EMF, a 2D conductor's V, a cut's ICUT): one unknown per instance, a material. Their
   kernels are assembled on the L2 space of order 0 (one value per element) and reduced by the prolongation
@@ -59,7 +66,7 @@ Constraints
 
 The essential DOFs are those of the boundary conditions (``GetEssentialTrueDofs`` of the attributes; values projected
 on the boundary by MFEM's ``ProjectBdrCoefficient`` / tangential / normal projections), the DOF values (vertices,
-element closures, instances) and the inactive DOFs. They are eliminated from the step matrix (rows and columns, the
+element closures, instances) and the inactive DOFs of the ND / RT fields. They are eliminated from the step matrix (rows and columns, the
 diagonal kept), their values moved to the right-hand side. Periodicity is topological (MFEM's periodic mesh): the
 identified DOFs are one DOF, no constraint.
 

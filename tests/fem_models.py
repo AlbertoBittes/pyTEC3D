@@ -103,7 +103,7 @@ def project(forms, fields):
         else:
             axis = forms.model.loaded.axis if forms.model.element_type.axisymmetric and dim == 3 else None
             gf.ProjectCoefficient(_Scalar(lambda p, f=f, c=b.component, a=axis: _component(f(p), c, p, a)))
-        data[b.offset:b.offset + b.size] = gf.GetTrueDofs().GetDataArray()
+        data[b.offset:b.offset + b.size] = b.restrict(gf.GetTrueDofs())   # (a reduced field: its unknowns)
     return x
 
 

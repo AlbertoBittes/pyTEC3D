@@ -141,7 +141,7 @@ class PointLoads:
                 k = BoundaryConditions.component_index(block.component) if spec.rank else 0
                 tdofs = spaces.ldof_to_ltdof(block.fes)[vertices]   # (scalar H1 space: vertex v is local DOF v)
                 owned = tdofs >= 0                                   # (a shared vertex: on its owner only)
-                t = out.setdefault(block.index, np.zeros(block.size))
+                t = out.setdefault(block.index, np.zeros(block.fes.GetTrueVSize()))   # (the space's true DOFs)
                 np.add.at(t, tdofs[owned], spec.sign * values[owned, k])
         for (name, material), value in self.at_instances.items():
             spec = loads[name]
@@ -313,7 +313,9 @@ class DofValues:
             if lay is not layout:
                 raise ModelError(f"set_dof_value({name}): fixed on vertices or elements of the mesh before a "
                                  f"refinement - set it again")
-            dofs.append(layout.block(name).offset + tdofs.astype(np.int64))
+            block = layout.block(name)
+            unknowns, values = block.restrict_dofs(tdofs, values)   # (a reduced field: its unknowns)
+            dofs.append(block.offset + unknowns.astype(np.int64))
             vals.append(values)
         if not dofs:
             return np.zeros(0, dtype=np.int64), np.zeros(0)

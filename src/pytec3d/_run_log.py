@@ -238,7 +238,8 @@ class RunLog:
         geometries = model._spaces.element_geometries()
         by_geometry = comm.allreduce(np.bincount(geometries, minlength=mfem.Geometry.NUM_GEOMETRIES).astype(np.int64))
         box = self._bounding_box(mesh, comm)
-        sizes = comm.allreduce(np.array([[b.size, len(b.inactive_tdofs)] for b in layout.blocks], dtype=np.int64))
+        sizes = comm.allreduce(np.array([[b.size, len(b.inactive_tdofs) + b.removed] for b in layout.blocks],
+                                        dtype=np.int64))
         mesh_order = mesh.GetNodes().FESpace().GetMaxElementOrder() if mesh.GetNodes() is not None else 1
         local = np.unique(np.stack([model.materials, model._frames], axis=1), axis=0).tolist() if ne else []
         frames: dict[int, set[int]] = {}   # the frames of each material's elements
