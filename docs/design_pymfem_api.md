@@ -28,13 +28,13 @@ does not need are private.
 | ``pytec3d.model`` | ``Model``: ``read``, ``write``, ``check_data``, ``data``, ``mesh``, ``comm``, ``materials`` / ``set_materials``, ``add_array`` / ``array`` / ``has_array``, ``coupling``, ``refine``; read-only ``loaded``, ``element_type``, ``order``, ``lz``, ``distributed`` |
 | ``pytec3d.selection`` | the selection commands (``select``, ``select_pos``, ``select_ext``, ``nsle``, ``cm`` / ``cmsel``, ...), the values (``set_material``, ``set_boundary_condition``, ``set_load``) and the readings (``get_values``, ``get_selection_values``, ``get_values_at``, ``integrate``): module functions, as in the analyses |
 | ``pytec3d.periodic`` | ``PeriodicBoundary(model, dx, dy, dz, coordinate_system)`` |
-| ``pytec3d.circuit`` | ``Circuit``: ``coil(material, nodes)``, ``resistor`` / ``inductor`` / ``capacitor`` / ``voltage_source`` / ``current_source``, ``set_source``, ``attach(model)`` (before loading), ``values(solver)`` |
+| ``pytec3d.circuit`` | ``Circuit``: ``coil(material, nodes)``, ``resistor`` / ``inductor`` / ``capacitor`` / ``voltage_source`` / ``current_source``, ``set_source``, ``attach(model)`` (before loading), ``values(system)`` |
 | ``pytec3d.coordinate_system`` | the coordinate systems; ``CoordinateSystem.from_dict`` / ``to_dict`` (model data) |
 | ``pytec3d.convert`` | ``MeshConverter.cdb_to_vtu`` / ``to_mfem``; ``python -m pytec3d.convert FILE`` |
 | ``pytec3d.locate`` | ``PointLocator.probe(gf, points)``: any grid function at physical points (GSLIB, parallel) |
 | ``pytec3d.errors`` | every exception: ``PyTEC3DError`` and ``ModelError``, ``LibraryError``, ``ExpressionError``, ``LayoutError``, ``LoweringError``, ``SolveError`` (each also a ``ValueError`` / ``RuntimeError``) |
 
-On ``Model`` the members the solver needs are private (``_layout``, ``_regions``, ``_topology``, ``_constraints``,
+On ``Model`` the members the system needs are private (``_layout``, ``_regions``, ``_topology``, ``_constraints``,
 ``_loads``, ``_couplings``, ``_selection``, ``_load``, ``_constraint``, ...): the internal modules use them, a user
 does not. The DOF couplings are set by the analysis after loading, ``model.coupling(name, elements)`` (by elements
 only); ``dof_couplings`` is no model data any more.
@@ -49,7 +49,6 @@ From the analysis down to MFEM:
 | ``_newton.py`` | ``Residual``, ``OutputRates`` | Newton's residual operator (records the iterates); the rates of law outputs kept from step to step |
 | ``_time_scheme.py`` | ``TimeScheme`` | v, a as linear functions of u (theta method, Newmark) |
 | ``_fieldsplit.py`` | ``FieldSplit`` | the block-diagonal preconditioner by field of mixed systems (AMS / ADS / BoomerAMG / dense) |
-| ``_couplings.py`` | ``Coupling`` | coupled DOF sets and their prolongation P (global fields: one unknown per instance) |
 | ``_forms.py`` | ``Forms``, ``KernelGroup`` | the library's terms lowered to MFEM integrators per block pair; assembly, combined step matrices |
 | ``_coefficients.py`` | ``Coefficients``, ``Value`` | the kernel coefficients: region values (NumPy) or point values (numba), as MFEM coefficients |
 | ``_laws.py`` | ``Laws``, ``LawSelection`` | the nonlinear laws: point overrides of the coefficients, evaluated from the output fields |
@@ -60,8 +59,11 @@ From the analysis down to MFEM:
 | ``_logging.py`` | ``Log`` | the ``pytec3d`` logger of pyTEC3D 0.5: rank 0 only, solver-style timestamps, colors, level from the environment, warning / error counts. Collective figures are computed on every rank before a call; ``Log.enabled`` guards collective diagnostics (the level is the same on all ranks) |
 | ``_quadrature.py`` | ``Quadrature`` | the quadrature points of the model (rules per geometry, coordinates, weights) |
 | ``_blocks.py`` | ``BlockLayout``, ``Block``, ``FieldLayout`` | the unknowns: one space per collection, one block per field / component, inactive DOFs |
-| ``_constraint.py`` | ``Constraint`` | fixed / loaded DOFs of one block (values + MFEM marker) |
-| ``_entities.py`` | ``Topology``, ``CSR`` | mesh entities as masks, connectivity tables, DOF layouts, reductions over the ranks |
+| ``_boundary_conditions.py`` | ``BoundaryConditions``, ``Condition``, ``Recorder`` | essential conditions on boundary attributes (MFEM's essential DOFs and boundary projections) |
+| ``_boundary_loads.py`` | ``BoundaryLoads``, ``Load`` | natural boundary fluxes of the formulation on boundary attributes |
+| ``_dof_loads.py`` | ``PointLoads``, ``DofValues`` | loads and fixed values on DOFs: at vertices, at instances of scalar DOFs, in elements |
+| ``_spaces.py`` | ``Spaces``, ``CSR`` | the shared finite element spaces, MFEM's tables as arrays, element geometries and centres |
+| ``_native.py`` | ``Native`` | the native helpers (_native.cpp): geometry-rule integrators, checked coefficients, backtracking Newton, quadrature weights |
 | ``_library.py`` | ``Library``, ``ElementType``, ``Parser``, the dataclasses (``DofField``, ``Term``, ...) | the JSON element library parsed and expanded |
 | ``_expressions.py`` | ``Expressions``, ``KernelHelpers`` | evaluating the library's expressions (NumPy) and their numba sources |
 | ``_jit.py`` | ``JitCache`` | numba modules compiled once per machine (disk cache) |
@@ -70,15 +72,18 @@ From the analysis down to MFEM:
 
 ### How an analysis runs through them
 
-1. ``Model.read`` (``ModelFiles.read``) gives a serial ``Model`` (its ``Topology``, regions, arrays); the setup -
+1. ``Model.read`` (``ModelFiles.read``) gives a serial ``Model`` (its ``Spaces``, regions, arrays); the setup -
    materials, selections, ``PeriodicBoundary`` - works on it.
-2. ``Solver.load_model`` makes a ``LinearSystem`` / ``NonlinearSystem`` and loads the model (``Model._load``): it is
-   distributed, frozen, its ``BlockLayout`` built; then ``Quadrature`` -> ``Coefficients`` (and the ``Laws``
+2. ``LinearSystem`` / ``NonlinearSystem(formulation, order)``, then ``load_model`` loads the model (``Model._load``):
+   it is distributed, frozen, its ``BlockLayout`` built; then ``Quadrature`` -> ``Coefficients`` (and the ``Laws``
    overriding them) -> ``Forms`` (the library's ``ElementType.terms`` as integrators).
-3. The selections set ``Constraint`` values (boundary conditions, DOF loads), element arrays (Js) and couplings.
-4. ``Solver.solve``: the ``TimeScheme`` of the step, the forms combined and eliminated, reduced by the couplings'
-   prolongation, solved by CG / FGMRES with hypre preconditioners (``FieldSplit``) or by Newton; the state advanced.
-5. ``Solver.write_output`` (``Writer``) and the readings of ``selection`` evaluate the output fields (``Outputs``,
+3. The selections set boundary conditions and fluxes, DOF loads and values (``_boundary_conditions``,
+   ``_boundary_loads``, ``_dof_loads``) and element arrays (Js).
+4. ``System.solve`` (the step ``time_step``; ``_solve(dt)`` of the subclass): the ``TimeScheme`` of the step, the
+   forms combined and eliminated (the scalar DOFs reduced by their prolongation, _blocks.py), solved by CG / FGMRES
+   with hypre preconditioners (``FieldSplit``) or by Newton (``_newton.Residual``); the state advanced; ``RunLog``
+   records the step.
+5. ``System.write_output`` (``Writer``) and the readings of ``selection`` evaluate the output fields (``Outputs``,
    ``Projection``, ``locate.PointLocator``).
 
 ## Analysis setup on attributes: roadmap (2026-11-25)
@@ -287,10 +292,12 @@ Roadmap:
    main's values, at most 13 / 18 iterations.
 
    **Open points: code review (2026-11-26).** (1) mypy not clean: 63 errors (union-attr 22, arg-type 11; a third in
-   _system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on
+   system.py), configured but not run - fix, then gate it with ruff. (2) No CI: ruff, mypy, pytest serial and on
    2 ranks. (3) ``Model`` as a hub of private state: 45 uses of ``model._regions / _layout / _spaces /
    _attributes / ...`` outside model.py - a small explicit loaded-model API (with the circuit block). (4) Large
-   modules: _system.py (systems + GradientKernel: the kernel cleaning on its own), selection.py (selections +
+   modules: done for the systems (2026-12-01: ``Solver`` merged into the public ``pytec3d.system``; GradientKernel
+   -> _gradient_kernel.py, Newton's residual and output rates -> _newton.py, the step records -> _run_log.py), open:
+   selection.py (selections +
    BoundaryGenerator + readings: a readings module), _library.py (large but cohesive). (5) PyMFEM is untyped:
    ``Any`` everywhere at the boundary - type aliases (``ParMesh = Any``, ...) to document intent. (6) Keep-alive of
    PyMFEM objects spread (``_kept`` lists, ``_keep``, attributes on proxies): one helper. (7) Leftovers: version

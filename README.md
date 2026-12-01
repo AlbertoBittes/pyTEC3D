@@ -16,7 +16,7 @@ documentation are being ported here (`examples/`, `docs/`).
   conditions and fluxes, point loads, DOF values, loads, frames, probes, integrals), circuits (`circuit.py`),
   periodic boundaries (`periodic.py`), coordinate systems (`coordinate_system.py`), probes
   (`locate.py`), mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals are private modules
-  (`_system.py`, `_forms.py`, `_library.py`, ...: see `docs/design_pymfem_api.md`, "Python package structure").
+  (`_forms.py`, `_newton.py`, `_library.py`, ...: see `docs/design_pymfem_api.md`, "Python package structure").
 - `src/pytec3d/element_library/`: the JSON element library: domains, fields, element types (the formulations),
   nonlinear laws.
 - `src/pytec3d/resources/model_data.json`: the model data template.
@@ -24,7 +24,7 @@ documentation are being ported here (`examples/`, `docs/`).
 - `tools/build_mfem.sh`: MFEM and PyMFEM from source; `tools/set_version.py`: the version copies;
   `tools/convert_examples.py`: the model files of the examples.
 - `examples/`: annotated analyses; `docs/`: the documentation (Sphinx).
-- `tests/`: the tests of the solver (`pytest`, also under `mpirun -np N`).
+- `tests/`: the tests of the package (`pytest`, also under `mpirun -np N`).
 - `pyTEC3D_APDL_benchmarks/`: the MAPDL benchmarks (submodule).
 - `docs/design_pymfem_api.md`: the design of the transition and its decisions.
 
