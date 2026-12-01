@@ -179,6 +179,7 @@ IFS=';' read -r -a pythons <<< "${PYTHONS}"
 for python in "${pythons[@]}"; do
   [ -n "${python}" ] || continue
   python="$(cygpath -u "${python}")"
+  [ -f "${python}" ] || { echo "ERROR: PYTHONS: '${python}' is not a python.exe."; exit 1; }
   tag="$("${python}" -c 'import sys; print(f"{sys.version_info[0]}{sys.version_info[1]}")' | tr -d '\r')"
   swig="$(swig_of "${python}")"
   stage="${STAGE_DIR}/py${tag}"

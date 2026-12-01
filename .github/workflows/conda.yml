@@ -107,7 +107,8 @@ jobs:
           foreach ($v in $env:PYTHON_VERSIONS.Split(",")) {
             $name = "py" + $v.Replace(".", "")
             micromamba create -y -n $name -c conda-forge "python=$v" "numpy>=2" "mpi4py>=4,<5" msmpi "swig==4.5.1"
-            $pythons += (micromamba run -n $name python -c "import sys; print(sys.executable)").Trim()
+            # (not from `micromamba run`: msmpi's activation prints a warning about the system-wide MS-MPI to stdout)
+            $pythons += Join-Path $env:MAMBA_ROOT_PREFIX "envs\$name\python.exe"
           }
           "PYTHONS=$($pythons -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
