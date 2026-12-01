@@ -44,7 +44,7 @@ from mpi4py import MPI
 
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import NonlinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, BULK = 1, 2
@@ -85,37 +85,37 @@ sel.generate_boundary(model, BULK_SURFACE, other=AIR)   # (its faces on the air 
 #                                                         T_z is free - the axis is no surface of the conductor)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. The solver: Elem5, Newton with an absolute tolerance
+# 2. The system: Elem5, Newton with an absolute tolerance
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem5", order=1, nonlinear=True, newton_abs_tol=1e-10, newton_rel_tol=1e-30, newton_max_iter=100)
-solver.load_model(model)
-comm = solver.model.comm
+system = NonlinearSystem("Elem5", order=1, newton_abs_tol=1e-10, newton_rel_tol=1e-30, newton_max_iter=100)
+system.load_model(model)
+comm = system.model.comm
 
 
 def gauges(static: bool) -> None:
     """Static: T = 0 on every edge of the bulk, PHI free inside. Transient: T free inside, n x T = 0 on the surface,
     PHI = 0 inside."""
-    sel.select_attribute(solver, BULK)
-    sel.set_dof_value(solver, "T", 0.0 if static else None, location="elem")
-    sel.set_boundary_condition(solver, "T", 0.0, boundary=BULK_SURFACE)
-    sel.select_attribute(solver, BULK_SURFACE, location="boundary")
-    sel.select_attribute(solver, BULK)
-    sel.nsle(solver)
-    sel.nslb(solver, mode="u")
-    sel.set_dof_value(solver, "PHI", None if static else 0.0, location="vertex")
+    sel.select_attribute(system, BULK)
+    sel.set_dof_value(system, "T", 0.0 if static else None, location="elem")
+    sel.set_boundary_condition(system, "T", 0.0, boundary=BULK_SURFACE)
+    sel.select_attribute(system, BULK_SURFACE, location="boundary")
+    sel.select_attribute(system, BULK)
+    sel.nsle(system)
+    sel.nslb(system, mode="u")
+    sel.set_dof_value(system, "PHI", None if static else 0.0, location="vertex")
 
 
 def solve(t: float, ba: float, static: bool = False) -> None:
     gauges(static)
-    sel.set_boundary_condition(solver, "PHI", lambda p: -ba / MU0 * p[:, 1], boundary=BOX)
-    solver.time_step.update(time=t, transient_effects=not static)
-    solver.solve()
-    solver.write_output(os.path.join("output", "bulk_2D_tphi_axisym"))
-    bz = sel.get_values_at(solver, "B", PROBE)[0, 1]
-    sel.select_attribute(solver, BULK)
-    jt = sel.get_selection_values(solver, "Jt", component=2)
+    sel.set_boundary_condition(system, "PHI", lambda p: -ba / MU0 * p[:, 1], boundary=BOX)
+    system.time_step.update(time=t, transient_effects=not static)
+    system.solve()
+    system.write_output(os.path.join("output", "bulk_2D_tphi_axisym"))
+    bz = sel.get_values_at(system, "B", PROBE)[0, 1]
+    sel.select_attribute(system, BULK)
+    jt = sel.get_selection_values(system, "Jt", component=2)
     j_max = comm.allreduce(float(np.abs(jt).max(initial=0.0)), op=MPI.MAX)
-    iterations = solver.system.newton_info.iterations
+    iterations = system.newton_info.iterations
     if comm.rank == 0:
         print(f"t = {t:6.1f} s: Ba = {ba:5.2f} T, B_z(probe) = {bz:6.3f} T, max |J| / Jc0 = {j_max / JC0:5.3f}, "
               f"Newton iterations {iterations}")
@@ -124,9 +124,9 @@ def solve(t: float, ba: float, static: bool = False) -> None:
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. Field cooling: the static step at Ba, then the ramp down and the hold (backward Euler)
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step["theta"] = 1.0
+system.time_step["theta"] = 1.0
 solve(T_START, BA, static=True)
 times = np.concatenate((np.arange(2.0, T_RAMP + 1e-9, 2.0), T_RAMP + np.cumsum(np.geomspace(2.0, 40.0, 12))))
 for t in times:
     solve(T_START + float(t), BA * max(1.0 - t / T_RAMP, 0.0))
-solver.close()
+system.close()

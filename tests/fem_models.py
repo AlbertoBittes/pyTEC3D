@@ -129,3 +129,12 @@ def form_value(A, x, y):
     Ax = mfem.Vector(A.Height())
     A.Mult(x, Ax)
     return true_dot(y, Ax)
+
+
+def step(system, dt=None):
+    """Solve a static step (dt None: at the current time) or a transient step of dt, by the system's time_step."""
+    if dt is None:
+        system.time_step.update(transient_effects=False, time=system.time)
+    else:
+        system.time_step.update(transient_effects=True, time=system.time + dt)
+    return system.solve()

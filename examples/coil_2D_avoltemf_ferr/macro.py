@@ -7,7 +7,7 @@
 # The stranded-coil analysis of coil_2D_avoltemf (read that macro first) with an iron frame around the two rings. The
 # coil inductance now depends on the saturation of the iron, and every step is solved with Newton's method. It shows:
 #   * a new material given to a selection of elements (set_attribute: the elements' attribute is their material);
-#   * a nonlinear law of the model data (nonlinear_laws: a B-H curve on the iron's material) and a nonlinear solver;
+#   * a nonlinear law of the model data (nonlinear_laws: a B-H curve on the iron's material) and a nonlinear system;
 #   * backward Euler (theta = 1), the most damped choice of the theta method.
 #
 # Geometry and mesh: as coil_2D_avoltemf (axisymmetric about y, 800 quadrilaterals; coil 23 at r = 0.5 m, z = -0.5 m;
@@ -26,7 +26,7 @@ import os
 
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import NonlinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COIL, PASSIVE, AIR, IRON = 23, 24, 21, 26
@@ -65,36 +65,36 @@ model.data = Model.check_data({"nonlinear_laws": {str(IRON): {"type": "bh_curve"
 }})
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. The solver (nonlinear: Newton's method at each step, to 1e-8 of the largest residual) and the boundary condition
+# 2. The system (nonlinear: Newton's method at each step, to 1e-8 of the largest residual) and the boundary condition
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem1", order=2, out_of_plane_length=1.0, nonlinear=True, newton_rel_tol=1e-8)
-solver.load_model(model)
-sel.set_boundary_condition(solver, "A", 0.0, boundary=1)
+system = NonlinearSystem("Elem1", order=2, out_of_plane_length=1.0, newton_rel_tol=1e-8)
+system.load_model(model)
+sel.set_boundary_condition(system, "A", 0.0, boundary=1)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The time history: current driven (CURR, VOLT free), then voltage driven (VOLT fixed, CURR removed)
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step.update(theta=1.0, transient_effects=True)
-comm = solver.model.comm
+system.time_step.update(theta=1.0, transient_effects=True)
+comm = system.model.comm
 
 
 def mean(name: str, material: int) -> float:
     """The mean over the elements of a material of an output field (one value per element; summed over the ranks)."""
-    sel.select_attribute(solver, material)
-    values = sel.get_selection_values(solver, name, component=2 if name == "Jt" else None)
+    sel.select_attribute(system, material)
+    values = sel.get_selection_values(system, name, component=2 if name == "Jt" else None)
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
 for n, (time, drive) in enumerate([(1e-5, {"CURR": 100.0}), (2e-5, {"VOLT": 1e4})], start=1):
-    solver.time_step["time"] = time
+    system.time_step["time"] = time
     if "CURR" in drive:
-        sel.set_point_load(solver, "CURR", drive["CURR"], material=COIL)
-        sel.set_dof_value(solver, "VOLT", None, material=COIL)
+        sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)
+        sel.set_dof_value(system, "VOLT", None, material=COIL)
     else:
-        sel.set_point_load(solver, "CURR", None, material=COIL)
-        sel.set_dof_value(solver, "VOLT", drive["VOLT"], material=COIL)
-    solver.solve()
-    solver.write_output(os.path.join("output", "coil_2D_avoltemf_ferr"))
+        sel.set_point_load(system, "CURR", None, material=COIL)
+        sel.set_dof_value(system, "VOLT", drive["VOLT"], material=COIL)
+    system.solve()
+    system.write_output(os.path.join("output", "coil_2D_avoltemf_ferr"))
     # the coil current from its current density, J = N I / S (uniform: its mean), and the passive ring's current
     # (the mean of Jt times the area; z = -phi: a current along +phi is negative)
     coil_current = mean("Jt", COIL) * 0.04 / 1000.0
@@ -103,4 +103,4 @@ for n, (time, drive) in enumerate([(1e-5, {"CURR": 100.0}), (2e-5, {"VOLT": 1e4}
     if comm.rank == 0:
         print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, VOLT = {volt:.6g} V, "
               f"EMF = {emf:.6g} V; passive ring {passive_current:.6g} A")
-solver.close()
+system.close()

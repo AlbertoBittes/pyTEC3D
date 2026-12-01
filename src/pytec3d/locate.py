@@ -5,7 +5,7 @@ MFEM / PyMFEM built with GSLIB).
 
     from pytec3d.locate import PointLocator
 
-    values = PointLocator.probe(solver.system.gridfunction("A_z"), [[0.1, 0.2, 0.0], [0.5, 0.5, 0.0]])
+    values = PointLocator.probe(system.gridfunction("A_z"), [[0.1, 0.2, 0.0], [0.5, 0.5, 0.0]])
 
 The fields of an analysis by name (DOF fields, blocks, output fields, in 3D components) are read at points by
 ``selection.get_values_at``, which uses it.

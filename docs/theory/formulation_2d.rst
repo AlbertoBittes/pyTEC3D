@@ -18,7 +18,7 @@ A 2D cell stands for a 3D body of out-of-plane length
    \qquad
    L = 2\pi r\, t \ \ (\text{axisymmetric}),
 
-with :math:`t` the solver's ``out_of_plane_length`` (default 1: a 1 m slice, or the full :math:`360^\circ` ring;
+with :math:`t` the system's ``out_of_plane_length`` (default 1: a 1 m slice, or the full :math:`360^\circ` ring;
 another value models a fraction of the ring). Every volume integral of the weak form is computed as
 :math:`\int_{\Omega^\text{3D}}f\,dV=\int_\Omega f\,L\,dS`: the quadrature weights of the 2D cells are multiplied by
 :math:`L`, so loads and results (currents, energies, forces) refer to the 3D body.

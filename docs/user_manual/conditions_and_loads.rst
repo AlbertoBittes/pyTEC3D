@@ -1,7 +1,7 @@
 Boundary conditions, fluxes, loads and DOF values
 =================================================
 
-The analysis data, set on the loaded model (or its solver). It may change between the steps, and is not saved with the
+The analysis data, set on the loaded model (or its system). It may change between the steps, and is not saved with the
 model. Later settings replace earlier ones; ``None`` removes a setting.
 
 Boundary conditions
@@ -16,8 +16,8 @@ attribute, or a list), with MFEM's essential DOFs at any order:
 
 .. code-block:: python
 
-   sel.set_boundary_condition(solver, "A", 0.0, boundary="box")
-   sel.set_boundary_condition(solver, "PHI", lambda p: -h0 * p[:, 2], boundary=[1, 2])
+   sel.set_boundary_condition(system, "A", 0.0, boundary="box")
+   sel.set_boundary_condition(system, "PHI", lambda p: -h0 * p[:, 2], boundary=[1, 2])
 
 Natural boundary fluxes
 -----------------------
@@ -35,8 +35,8 @@ selected elements: one value, or one per selected element in increasing order. L
 
 .. code-block:: python
 
-   sel.select_attribute(solver, 3)
-   sel.set_load(solver, "Js", ni * j_unit)        # one vector per element of the coil
+   sel.select_attribute(system, 3)
+   sel.set_load(system, "Js", ni * j_unit)        # one vector per element of the coil
 
 Point loads
 -----------
@@ -62,10 +62,10 @@ conditions:
 
 .. code-block:: python
 
-   sel.set_point_load(solver, "CURR", 100.0, material=23)      # current driven
-   sel.set_dof_value(solver, "VOLT", None, material=23)
+   sel.set_point_load(system, "CURR", 100.0, material=23)      # current driven
+   sel.set_dof_value(system, "VOLT", None, material=23)
    ...
-   sel.set_point_load(solver, "CURR", None, material=23)       # voltage driven
-   sel.set_dof_value(solver, "VOLT", 1e4, material=23)
+   sel.set_point_load(system, "CURR", None, material=23)       # voltage driven
+   sel.set_dof_value(system, "VOLT", 1e4, material=23)
 
 Prefer boundary conditions on attributes to DOF values: they hold at any order.

@@ -8,7 +8,7 @@ No nodal or centroidal averaging:
   discontinuous space of the model order: their values at the quadrature points integrated against the L2 basis with
   the quadrature's rules and the inverse element masses, element by element (_outputs.Projection, NumPy).
 
-``Writer.write()`` saves a cycle (default: the next one) at the system's time (``Solver.write_output``).
+``Writer.write()`` saves a cycle (default: the next one) at the system's time (``System.write_output``).
 
 * ``paraview``: ``mfem.ParaViewDataCollection`` (VTU of high-order Lagrange cells: ``<directory>/<name>/<name>.pvd``
   and a ``Cycle<n>`` directory per cycle; binary, 32-bit floats by default, zlib level 1 - MFEM built with zlib; each
@@ -20,11 +20,13 @@ No nodal or centroidal averaging:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from ._mfem import mfem
 from ._outputs import Outputs, Projection
-from ._system import System
+
+if TYPE_CHECKING:
+    from .system import System
 
 
 class Writer:
@@ -126,7 +128,7 @@ class Writer:
         self.update()
         self.cycle = self.cycle + 1 if cycle is None else int(cycle)
         self.dc.SetCycle(self.cycle)
-        self.dc.SetTime(float(self.system.t))
+        self.dc.SetTime(float(self.system.time))
         self.dc.Save()
 
     def _space(self, fes: Any, vdim: int) -> Any:

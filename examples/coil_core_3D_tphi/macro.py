@@ -49,7 +49,7 @@ from mpi4py import MPI
 
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, WINDING, CORE, HOLE = 1, 2, 3, 4
@@ -100,46 +100,46 @@ sel.select_attribute(model, CORE)
 sel.generate_boundary(model, CORE_SURFACE)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. The solver and the gauges: core n x T = 0, PHI = 0 at its interior vertices; PHI = 0 at a corner of the box
+# 2. The system and the gauges: core n x T = 0, PHI = 0 at its interior vertices; PHI = 0 at a corner of the box
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem12", order=1)
-solver.load_model(model)
-comm = solver.model.comm
-sel.set_boundary_condition(solver, "T", 0.0, boundary=CORE_SURFACE)
-sel.select_attribute(solver, CORE_SURFACE, location="boundary")
-sel.select_attribute(solver, CORE)
-sel.nsle(solver)
-sel.nslb(solver, mode="u")
-sel.set_dof_value(solver, "PHI", 0.0, location="vertex")
+system = LinearSystem("Elem12", order=1)
+system.load_model(model)
+comm = system.model.comm
+sel.set_boundary_condition(system, "T", 0.0, boundary=CORE_SURFACE)
+sel.select_attribute(system, CORE_SURFACE, location="boundary")
+sel.select_attribute(system, CORE)
+sel.nsle(system)
+sel.nslb(system, mode="u")
+sel.set_dof_value(system, "PHI", 0.0, location="vertex")
 corner = np.array([-2.0, -2.0, -1.5])
-sel.select_where(solver, lambda p: np.linalg.norm(p - corner, axis=1) < 1e-6, location="vertex")
-sel.set_dof_value(solver, "PHI", 0.0, location="vertex")
+sel.select_where(system, lambda p: np.linalg.norm(p - corner, axis=1) < 1e-6, location="vertex")
+sel.set_dof_value(system, "PHI", 0.0, location="vertex")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The time history: at each step T = I(t) T0' on every edge of the winding and of the rest of the hole
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step.update(theta=1.0, transient_effects=True)
-centres = sel.positions(solver, "elem")
-coil = np.isin(solver.model.materials, (WINDING, HOLE))
+system.time_step.update(theta=1.0, transient_effects=True)
+centres = sel.positions(system, "elem")
+coil = np.isin(system.model.materials, (WINDING, HOLE))
 for n in range(1, STEPS + 1):
     t = n * DT
     current = min(t / T_RAMP, 1.0)                     # I(t) / I_max
-    solver.time_step["time"] = t
-    sel.select_mask(solver, coil)
-    sel.set_dof_value(solver, "T", lambda p, i=current: i * t0_out_of_core(p), location="elem")
-    solver.solve()
-    solver.write_output(os.path.join("output", "coil_core_3D_tphi"))
-    bz = sel.get_values_at(solver, "B", np.zeros((1, 3)))[0, 2]
-    sel.select_attribute(solver, CORE)
-    jt = np.linalg.norm(sel.get_selection_values(solver, "Jt"), axis=1)
+    system.time_step["time"] = t
+    sel.select_mask(system, coil)
+    sel.set_dof_value(system, "T", lambda p, i=current: i * t0_out_of_core(p), location="elem")
+    system.solve()
+    system.write_output(os.path.join("output", "coil_core_3D_tphi"))
+    bz = sel.get_values_at(system, "B", np.zeros((1, 3)))[0, 2]
+    sel.select_attribute(system, CORE)
+    jt = np.linalg.norm(sel.get_selection_values(system, "Jt"), axis=1)
     j_max = comm.allreduce(float(jt.max(initial=0.0)), op=MPI.MAX)
     # the inductance per turn squared, L / N^2 = int T0 . B dV / (I NI) (T0 at the full current NI; element means:
     # T0 is linear on each cube, B its mean; equal cubes)
-    sel.select_mask(solver, coil)
-    b = sel.get_selection_values(solver, "B")
-    psi = comm.allreduce(float(np.einsum("ij,ij->", t0(centres[sel.selected(solver)]), b)))
+    sel.select_mask(system, coil)
+    b = sel.get_selection_values(system, "B")
+    psi = comm.allreduce(float(np.einsum("ij,ij->", t0(centres[sel.selected(system)]), b)))
     inductance = psi * CELL**3 / (current * NI**2)
     if comm.rank == 0:
         print(f"step {n:2d}, t = {t:.2f} s: I = {current * NI:9.0f} A-turns, B_z(0) = {bz:.4f} T, "
               f"max |J| in the core = {j_max:.4g} A/m^2, L / N^2 = {inductance:.4g} H")
-solver.close()
+system.close()

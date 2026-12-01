@@ -46,7 +46,7 @@ import numpy as np
 
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import NonlinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, WIRE, CUT = 1, 2, 3
@@ -101,22 +101,22 @@ sel.select_attribute(model, WIRE)
 sel.generate_boundary(model, WIRE_SURFACE)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 3. The solver: Newton with an absolute tolerance (the relative one off) and the line search
+# 3. The system: Newton with an absolute tolerance (the relative one off) and the line search
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem4", order=1, nonlinear=True, newton_abs_tol=1e-9, newton_rel_tol=1e-30, newton_max_iter=100,
+system = NonlinearSystem("Elem4", order=1, newton_abs_tol=1e-9, newton_rel_tol=1e-30, newton_max_iter=100,
                 newton_line_search=16)
-solver.load_model(model)
-comm = solver.model.comm
+system.load_model(model)
+comm = system.model.comm
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The gauges of the wire: n x T = 0 on its surface, PHI = 0 at its interior vertices
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(solver, "T", 0.0, boundary=WIRE_SURFACE)
-sel.select_attribute(solver, WIRE_SURFACE, location="boundary")
-sel.select_attribute(solver, WIRE)
-sel.nsle(solver)
-sel.nslb(solver, mode="u")
-sel.set_dof_value(solver, "PHI", 0.0, location="vertex")
+sel.set_boundary_condition(system, "T", 0.0, boundary=WIRE_SURFACE)
+sel.select_attribute(system, WIRE_SURFACE, location="boundary")
+sel.select_attribute(system, WIRE)
+sel.nsle(system)
+sel.nslb(system, mode="u")
+sel.set_dof_value(system, "PHI", 0.0, location="vertex")
 
 
 def theta(p: np.ndarray) -> np.ndarray:
@@ -129,23 +129,23 @@ def theta(p: np.ndarray) -> np.ndarray:
 # 5. The time history: at each step the transport current ICUT = I(t) and the box potential -I theta / (2 pi);
 #    the loss E . J integrated over the model
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step.update(theta=1.0, transient_effects=True)
+system.time_step.update(theta=1.0, transient_effects=True)
 dt, steps = PERIOD / PER_CYCLE, PER_CYCLE + PER_CYCLE // 4
 loss = []
 for n in range(1, steps + 1):
     t = n * dt
     i_t = current(t)
-    solver.time_step["time"] = t
-    sel.set_dof_value(solver, "ICUT", i_t, material=CUT)
-    sel.set_boundary_condition(solver, "PHI", lambda p, i=i_t: -i * theta(p) / (2.0 * np.pi), boundary=BOX)
-    solver.solve()
+    system.time_step["time"] = t
+    sel.set_dof_value(system, "ICUT", i_t, material=CUT)
+    sel.set_boundary_condition(system, "PHI", lambda p, i=i_t: -i * theta(p) / (2.0 * np.pi), boundary=BOX)
+    system.solve()
     if n % 10 == 0:
-        solver.write_output(os.path.join("output", "wire_2D_tphi"))
-    sel.select_all(solver)
-    loss.append(sel.integrate(solver, lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), ("E", "Jt")) * dt)
-    sel.select_attribute(solver, WIRE)
-    net = sel.integrate(solver, "Jt", component=2)            # (planar, lz = 1: the integral over the section)
-    iterations = solver.system.newton_info.iterations
+        system.write_output(os.path.join("output", "wire_2D_tphi"))
+    sel.select_all(system)
+    loss.append(sel.integrate(system, lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), ("E", "Jt")) * dt)
+    sel.select_attribute(system, WIRE)
+    net = sel.integrate(system, "Jt", component=2)            # (planar, lz = 1: the integral over the section)
+    iterations = system.newton_info.iterations
     if comm.rank == 0 and n % 10 == 0:
         print(f"step {n:3d}, t = {t:5.1f} s: I = {net:10.2f} A (imposed {i_t:10.2f}), {iterations} Newton iterations")
 
@@ -153,4 +153,4 @@ q = float(np.sum(loss[PER_CYCLE // 4:PER_CYCLE // 4 + PER_CYCLE]))
 norris = MU0 * IC**2 / np.pi * ((1 - F) * np.log(1 - F) + (2 - F) * F / 2)
 if comm.rank == 0:
     print(f"loss per cycle {q:.4g} J/m, Norris {norris:.4g} J/m: ratio {q / norris:.3f}")
-solver.close()
+system.close()

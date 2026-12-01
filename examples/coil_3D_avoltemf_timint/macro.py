@@ -29,7 +29,7 @@ from pytec3d import selection as sel
 from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.model import Model
 from pytec3d.periodic import PeriodicBoundary
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COIL, PASSIVE, AIR = 23, 24, 21
@@ -71,50 +71,50 @@ sel.nsle(model)
 ground = min(map(tuple, sel.positions(model, "vertex")[sel.selected(model, "vertex")]))
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 4. The solver: Elem10, A in cylindrical components about the y axis, the electric unknowns time-integrated
+# 4. The system: Elem10, A in cylindrical components about the y axis, the electric unknowns time-integrated
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem10", order=1, axis=CYL)
-solver.load_model(model)
+system = LinearSystem("Elem10", order=1, axis=CYL)
+system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 5. The conditions: A = 0 on the far faces; on the axis A_r = A_phi = 0 (DOF values at its vertices); V = 0 at the
 #    grounding vertex
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(solver, "A", 0.0, boundary=FAR)
-sel.select_position(solver, 0, (-TOL, TOL), coordinate_system=CYL, location="vertex")
+sel.set_boundary_condition(system, "A", 0.0, boundary=FAR)
+sel.select_position(system, 0, (-TOL, TOL), coordinate_system=CYL, location="vertex")
 for component in ("r", "phi"):
-    sel.set_dof_value(solver, "A", 0.0, location="vertex", component=component)
-sel.select_where(solver, lambda p: np.linalg.norm(p - np.array(ground), axis=1) < TOL, location="vertex")
-sel.set_dof_value(solver, "V", 0.0, location="vertex")
+    sel.set_dof_value(system, "A", 0.0, location="vertex", component=component)
+sel.select_where(system, lambda p: np.linalg.norm(p - np.array(ground), axis=1) < TOL, location="vertex")
+sel.set_dof_value(system, "V", 0.0, location="vertex")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 6. The time history (backward Euler): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step.update(theta=1.0, transient_effects=True)
-comm = solver.model.comm
+system.time_step.update(theta=1.0, transient_effects=True)
+comm = system.model.comm
 
 
 def mean(name: str, material: int, component=None) -> float:
     """The mean over the elements of a material of an output field (summed over the ranks)."""
-    sel.select_attribute(solver, material)
-    values = sel.get_selection_values(solver, name, component=component)
+    sel.select_attribute(system, material)
+    values = sel.get_selection_values(system, name, component=component)
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
 for n, (time, drive) in enumerate([(1e-5, {"CURR": 100.0}), (2e-5, {"VOLT": 1e4})], start=1):
-    solver.time_step["time"] = time
+    system.time_step["time"] = time
     if "CURR" in drive:
-        sel.set_point_load(solver, "CURR", drive["CURR"], material=COIL)
-        sel.set_dof_value(solver, "VOLT", None, material=COIL)
+        sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)
+        sel.set_dof_value(system, "VOLT", None, material=COIL)
     else:
-        sel.set_point_load(solver, "CURR", None, material=COIL)
-        sel.set_dof_value(solver, "VOLT", drive["VOLT"], material=COIL)
-    solver.solve()
-    solver.write_output(os.path.join("output", "coil_3D_avoltemf_timint"))
+        sel.set_point_load(system, "CURR", None, material=COIL)
+        sel.set_dof_value(system, "VOLT", drive["VOLT"], material=COIL)
+    system.solve()
+    system.write_output(os.path.join("output", "coil_3D_avoltemf_timint"))
     # |J| = N I / S in the coil (its element means: a little off 100 A on the faceted elements of the ring)
     coil_current = mean("Jt", COIL, "magnitude") * 0.04 / 2000.0
     volt, emf = mean("VOLT", COIL), mean("EMF", COIL)   # (collective: on every rank)
     if comm.rank == 0:
         print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, int VOLT = {volt:.6g} V s, "
               f"Psi = {emf:.6g} Wb")
-solver.close()
+system.close()

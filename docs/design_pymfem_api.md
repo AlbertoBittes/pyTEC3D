@@ -23,7 +23,7 @@ does not need are private.
 
 | Module | What the user does with it |
 |---|---|
-| ``pytec3d.solver`` | ``Solver(formulation, order, ..., log_file, root_only_output)``: ``load_model``, ``time_step``, ``solve``, ``time``, ``write_output``, ``write_model``, ``close`` (context manager; the run summary), ``steps``, ``log_file``; ``Solver.system`` for expert use (forms, matrices, layout, state) |
+| ``pytec3d.system`` | ``LinearSystem`` / ``NonlinearSystem(formulation, order, ..., log_file, root_only_output)`` (base ``System``): ``load_model``, ``time_step``, ``solve``, ``time``, ``write_output``, ``write_model``, ``close`` (context manager; the run summary), ``steps``, ``log_file``; expert use: forms, matrices, layout, state (2026-12-01: the former ``Solver`` merged into the system, user) |
 | ``pytec3d`` | ``set_log_level`` (also ``PYTEC3D_LOG_LEVEL``; the log file ``PYTEC3D_LOG_FILE``) |
 | ``pytec3d.model`` | ``Model``: ``read``, ``write``, ``check_data``, ``data``, ``mesh``, ``comm``, ``materials`` / ``set_materials``, ``add_array`` / ``array`` / ``has_array``, ``coupling``, ``refine``; read-only ``loaded``, ``element_type``, ``order``, ``lz``, ``distributed`` |
 | ``pytec3d.selection`` | the selection commands (``select``, ``select_pos``, ``select_ext``, ``nsle``, ``cm`` / ``cmsel``, ...), the values (``set_material``, ``set_boundary_condition``, ``set_load``) and the readings (``get_values``, ``get_selection_values``, ``get_values_at``, ``integrate``): module functions, as in the analyses |
@@ -45,7 +45,8 @@ From the analysis down to MFEM:
 
 | Module | Objects | Role |
 |---|---|---|
-| ``_system.py`` | ``System``, ``LinearSystem``, ``NonlinearSystem``, ``GradientKernel``, ``SolveInfo`` | the discrete system of a model: state x, v, a, t; essential DOFs, elimination, couplings' reduction, Krylov / Newton solves, gradient-kernel cleaning |
+| ``_gradient_kernel.py`` | ``GradientKernel`` | the discrete gradients in the kernel of a step matrix; right-hand sides made consistent with them |
+| ``_newton.py`` | ``Residual``, ``OutputRates`` | Newton's residual operator (records the iterates); the rates of law outputs kept from step to step |
 | ``_time_scheme.py`` | ``TimeScheme`` | v, a as linear functions of u (theta method, Newmark) |
 | ``_fieldsplit.py`` | ``FieldSplit`` | the block-diagonal preconditioner by field of mixed systems (AMS / ADS / BoomerAMG / dense) |
 | ``_couplings.py`` | ``Coupling`` | coupled DOF sets and their prolongation P (global fields: one unknown per instance) |
@@ -54,7 +55,7 @@ From the analysis down to MFEM:
 | ``_laws.py`` | ``Laws``, ``LawSelection`` | the nonlinear laws: point overrides of the coefficients, evaluated from the output fields |
 | ``_outputs.py`` | ``Outputs``, ``Projection`` | output fields at the quadrature points; element means and L2 projections |
 | ``_output.py`` | ``Writer`` | ParaView / VisIt data collections of the results |
-| ``_run_log.py`` | ``RunLog`` | the log of an analysis: log file, load summary (provenance, analysis, mesh, materials, fields), a table per step (``StepReport`` of the system: phases, matrix reuse, start, kernel, Newton iterates), run summary + steps CSV |
+| ``_run_log.py`` | ``RunLog``, ``StepReport``, ``SolveInfo`` | the log of an analysis: log file, load summary (provenance, analysis, mesh, materials, fields), a table per step (``StepReport`` of the system: phases, matrix reuse, start, kernel, Newton iterates), run summary + steps CSV |
 | ``_report.py`` | ``Table``, ``Report`` | the text tables of pyTEC3D 0.5 and the provenance of a run, printed on rank 0 and into the log file |
 | ``_logging.py`` | ``Log`` | the ``pytec3d`` logger of pyTEC3D 0.5: rank 0 only, solver-style timestamps, colors, level from the environment, warning / error counts. Collective figures are computed on every rank before a call; ``Log.enabled`` guards collective diagnostics (the level is the same on all ranks) |
 | ``_quadrature.py`` | ``Quadrature`` | the quadrature points of the model (rules per geometry, coordinates, weights) |

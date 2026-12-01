@@ -178,7 +178,7 @@ def test_position_predicate_and_mask():
     mask[::3] = True
     sel.select_mask(model, mask)
     assert np.array_equal(sel.selected(model), np.flatnonzero(mask))
-    sel.select_mask(SimpleNamespace(model=model), ~mask, mode="a")    # a solver: its model
+    sel.select_mask(SimpleNamespace(model=model), ~mask, mode="a")    # a system: its model
     assert sel.selection_mask(model).all()
     v = sel.positions(model, "vertex")
     sel.select_where(model, lambda x: np.abs(x[:, 2]) < 1e-9, location="vertex")   # the vertices at z = 0

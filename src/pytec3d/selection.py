@@ -40,7 +40,7 @@ The attributes, the boundary elements, the sets and the element frames (``set_co
 of the selected elements' material properties and loads; analysis data, not saved) are set on the serial model, before
 it is loaded; the selections
 work on loaded (distributed) models too: each rank selects among its own entities, the functions are collective
-(every rank calls them; the vertices shared by ranks are kept consistent). The functions take the model or its solver.
+(every rank calls them; the vertices shared by ranks are kept consistent). The functions take the model or its system.
 
 On the loaded model (level 2): ``set_boundary_condition`` fixes a field on **boundary attributes** - a boundary
 attribute set by name, or attribute numbers - by MFEM's essential DOFs and boundary projections (not on the
@@ -52,7 +52,7 @@ puts a load on DOFs - at the selected vertices of an H1 field (``AMPS`` into V),
 vertices too (``generate_boundary(..., location="vertex", outward_from=...)``: the faces of a surface whose vertices
 were picked)::
 
-    solver.load_model(model)
+    system.load_model(model)
     sel.set_boundary_condition(model, "A", 0.0, boundary="box")
     sel.set_boundary_condition(model, "PHI", lambda x: -h0 * x[:, 2], boundary=[1, 2])
     sel.set_boundary_flux(model, "J_in", 1e3, boundary="electrode", total=True)    # 1 kA entering
@@ -114,10 +114,10 @@ class Selection:
 
     @classmethod
     def of(cls, obj: Any) -> Selection:
-        """The selection of a model (or of the model of a solver), created on first use or after the mesh changed.
+        """The selection of a model (or of the model of a system), created on first use or after the mesh changed.
 
         Args:
-            obj: A Model or a Solver.
+            obj: A Model or a System.
 
         Returns:
             The selection kept on the model.
@@ -598,7 +598,7 @@ def select_attribute(model: Any, value: Any, mode: str = "s", location: str = "e
     """Select the elements by their attribute (the material), or the boundary elements by theirs.
 
     Args:
-        model: The model (or its solver).
+        model: The model (or its system).
         value: One attribute, a range (low, high) (inclusive), or a list / set / array of attributes.
         mode: The selection mode: "s" replace, "a" add, "r" reselect within, "u" remove.
         location: "elem" or "boundary".
@@ -611,7 +611,7 @@ def select_attribute_set(model: Any, name: str, mode: str = "s", location: str =
     """Select the elements (boundary elements) of a named attribute set (boundary attribute set).
 
     Args:
-        model: The model (or its solver).
+        model: The model (or its system).
         name: The set.
         mode: The selection mode.
         location: "elem" or "boundary".
@@ -631,7 +631,7 @@ def select_position(model: Any, axis: int, value: Any, mode: str = "s", coordina
     """Select the entities by one coordinate of their position (the centroid of an element or boundary element).
 
     Args:
-        model: The model (or its solver).
+        model: The model (or its system).
         axis: The coordinate: 0, 1 or 2 (of the coordinate system: x y z, r theta z, r theta phi; angles in degrees).
         value: Usually a range (low, high) (inclusive); one value or a set of values as :func:`select_attribute`.
         mode: The selection mode.
@@ -656,7 +656,7 @@ def select_where(model: Any, predicate: Callable[[np.ndarray], np.ndarray], mode
     """Select the entities whose position satisfies a predicate.
 
     Args:
-        model: The model (or its solver).
+        model: The model (or its system).
         predicate: A function of the positions, shape (entities, space dimension), giving one boolean per entity.
         mode: The selection mode.
         location: "elem", "boundary" or "vertex".
@@ -671,7 +671,7 @@ def select_mask(model: Any, mask: Any, mode: str = "s", location: str = "elem") 
     """Select the entities of a mask (one boolean per local entity: any logic of the script).
 
     Args:
-        model: The model (or its solver).
+        model: The model (or its system).
         mask: One boolean per local entity of the location.
         mode: The selection mode.
         location: "elem", "boundary" or "vertex".
@@ -851,7 +851,7 @@ def set_boundary_condition(model: Any, field: str, value: Any = 0.0, boundary: A
     MFEM's boundary projections; conditions set later win on shared DOFs. Collective.
 
     Args:
-        model: The loaded model (or its solver).
+        model: The loaded model (or its system).
         field: A DOF field (``A``) or one of its blocks (``A_z``).
         value: A number, a 3D vector (a component block takes its component; ND / RT fields the tangential / normal
             trace), a function of the coordinates (n, sdim) -> n values or (n, 3) vectors, or None (free).
@@ -895,7 +895,7 @@ def set_boundary_flux(model: Any, flux: str, value: Any, boundary: Any, total: b
     interfaces) included. Analysis data, may change between the steps; not saved.
 
     Args:
-        model: The loaded model (or its solver).
+        model: The loaded model (or its system).
         flux: The flux's name.
         value: A density (a number, or a vectorized function of the coordinates (n, sdim) -> n); with ``total=True``
             a number, the total over the attributes spread uniformly (a current in A); None frees the attributes.
@@ -942,7 +942,7 @@ def set_point_load(model: Any, name: str, value: Any, material: Any = None) -> N
     steps; not saved.
 
     Args:
-        model: The loaded model (or its solver).
+        model: The loaded model (or its system).
         name: The load.
         value: H1 field: one value (a 3D vector for a vector field) or one per selected vertex (increasing order);
             scalar DOFs: a number; None removes the load.
@@ -975,7 +975,7 @@ def set_dof_value(model: Any, field: str, value: Any, material: Any = None, loca
     The vertices and elements are those of the mesh when the DOFs are fixed: fix them again after a refinement.
 
     Args:
-        model: The loaded model (or its solver).
+        model: The loaded model (or its system).
         field: The field (or a component block, ``A_z``).
         value: A number (a vector for ND / RT fields, or a vector field's components), one per selected vertex
             (``vertex``), a function of the coordinates or a grid function of the field's space - the field by its
@@ -999,7 +999,7 @@ def set_load(model: Any, name: str, value: Any, component: int | None = None) ->
     the selected elements.
 
     Args:
-        model: The model (or its solver).
+        model: The model (or its system).
         name: The load or the array.
         value: One value (vector), or one per selected element (in increasing order).
         component: One component of a vector load; None: all.
@@ -1075,7 +1075,7 @@ def generate_boundary(model: Any, attribute: int, other: Any = None, location: s
 
 
 class Readings:
-    """The values of a solver's solution and output fields read by the selections: at the quadrature points, as
+    """The values of a system's solution and output fields read by the selections: at the quadrature points, as
     element means, at physical points, integrated over the selected elements. Made once per system."""
 
     #: The cylindrical component labels (the vector H1 fields of axisymmetric 3D formulations).
@@ -1085,7 +1085,7 @@ class Readings:
         """Create the readings of a system (its output fields and projections). Collective.
 
         Args:
-            system: The system of a solver (its loaded model).
+            system: The system (its loaded model).
         """
         from ._outputs import Outputs, Projection
         #: The system.
@@ -1097,14 +1097,14 @@ class Readings:
 
     @classmethod
     def of(cls, obj: Any) -> Readings:
-        """The readings of a solver (or of a system), made on first use.
+        """The readings of a system, made on first use.
 
         Raises:
             ModelError: If the object has no system (a model: read its arrays).
         """
-        system = obj.system if hasattr(obj, "load_model") and hasattr(obj, "system") else obj
+        system = obj
         if not hasattr(system, "forms"):
-            raise ModelError("the solution and the output fields are read from a solver (Solver.load_model first)")
+            raise ModelError("the solution and the output fields are read from a system (System.load_model first)")
         if system._readings is None:
             system._readings = cls(system)
         return system._readings
@@ -1254,11 +1254,11 @@ class Readings:
 
 def get_selection_values(obj: Any, name: str, component: int | str | None = None) -> np.ndarray:
     """The values of the selected elements (a copy, in increasing order): MATERIAL, an element array of the model, or
-    - with a solver - the element means of its solution (a DOF field: 3D vectors; one block) or of an output field
-    (B, H, E, Jt, ...). Collective with a solver.
+    - with a system - the element means of its solution (a DOF field: 3D vectors; one block) or of an output field
+    (B, H, E, Jt, ...). Collective with a system.
 
     Args:
-        obj: The model or its solver.
+        obj: The model or its system.
         name: MATERIAL, an element array, a DOF field or block, or an output field.
         component: One component of a vector, "magnitude", or None (all).
 
@@ -1266,7 +1266,7 @@ def get_selection_values(obj: Any, name: str, component: int | str | None = None
         One row per selected element.
 
     Raises:
-        ModelError: If a model has no such array (the fields are read from a solver).
+        ModelError: If a model has no such array (the fields are read from a system).
     """
     selection = Selection.of(obj)
     model = selection.model
@@ -1276,7 +1276,7 @@ def get_selection_values(obj: Any, name: str, component: int | str | None = None
     if model.has_array(name):
         values = model.array(name)
     elif isinstance(obj, Model):
-        raise ModelError(f"no element array {name!r} (a field: read it from the solver)")
+        raise ModelError(f"no element array {name!r} (a field: read it from the system)")
     else:
         values = Readings.of(obj).element_means(name)
     values = values[elements]
@@ -1288,11 +1288,11 @@ def get_selection_values(obj: Any, name: str, component: int | str | None = None
 
 
 def get_values_at(obj: Any, name: str, points: Any, component: int | str | None = None) -> np.ndarray:
-    """The values of a solver's solution field or block, or of an output field, at physical points (GSLIB; any rank
+    """The values of a system's solution field or block, or of an output field, at physical points (GSLIB; any rank
     may give any points). Collective.
 
     Args:
-        obj: The solver.
+        obj: The system.
         name: A DOF field or block, or an output field.
         points: Shape (n, 3) (or the space dimension's columns).
         component: One component of a vector, "magnitude", or None (all).
@@ -1310,11 +1310,11 @@ def get_values_at(obj: Any, name: str, points: Any, component: int | str | None 
 
 def integrate(obj: Any, quantity: str | Callable[[dict[str, np.ndarray]], np.ndarray], fields: tuple[str, ...] = (),
               component: int | None = None) -> Any:
-    """The integral over the selected elements of a solver's solution field or block or output field, or of a
+    """The integral over the selected elements of a system's solution field or block or output field, or of a
     function of fields (e.g. the loss density ``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``). Collective.
 
     Args:
-        obj: The solver.
+        obj: The system.
         quantity: A field, block or output field name, or a function of the point values of ``fields`` (by name)
             giving one value or vector per point.
         fields: The fields a function reads.

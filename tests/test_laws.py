@@ -2,13 +2,13 @@
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, fix, project
+from fem_models import cartesian_model, fix, project, step
 
 from pytec3d._coefficients import Coefficients
 from pytec3d._laws import Laws, LawSelection
 from pytec3d._mfem import MPI
-from pytec3d._system import NonlinearSystem
 from pytec3d.errors import ModelError
+from pytec3d.system import NonlinearSystem
 
 pytest.importorskip("numba")
 
@@ -128,7 +128,7 @@ def test_newton_on_two_materials_in_series():
     fix(model, "A_z", [4], 0.0)
     fix(model, "A_z", [2], 1.0)
     system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
-    system.solve()
+    step(system)
     lo, hi = 0.0, 2.0
     for _ in range(200):   # bisection on the interpolated curve
         mid = 0.5 * (lo + hi)
@@ -164,7 +164,7 @@ def test_newton_line_search():
             fix(model, "A_z", [4], 0.0)
             fix(model, "A_z", [2], 3.0 if law is stiff else 1.0)
             system = NonlinearSystem.of(model, newton_rel_tol=1e-10, newton_max_iter=40, newton_line_search=halvings)
-            system.solve()
+            step(system)
             runs[law is stiff, halvings] = (system.newton_info, np.array(system.x.GetDataArray()))
     for stiff_law in (True, False):
         (plain, x0), (searched, x1) = runs[stiff_law, 0], runs[stiff_law, 10]
@@ -191,16 +191,16 @@ def test_rate_of_the_law_output():
     b = 1.8 * np.tanh(h / 2e4) + MU0 * h          # saturating
     model = _tphi_slab(h, b)
     system = NonlinearSystem.of(model, newton_rel_tol=1e-12)
-    assert system.output_rates == ("C",)
+    assert system.output_rates.forms == ("C",)
     fix(model, "PHI", [1, 2, 3, 4], 0.0)
     dt, iterations = 0.01, []
-    for step in range(1, 4):
-        value = 2e4 * step
+    for k in range(1, 4):
+        value = 2e4 * k
         fix(model, "T", [1, 2, 3, 4], lambda p, v=value: np.array([0.0, v, 0.0]))
         states = [system.layout.vector() for _ in range(3)]
         for w, s in zip(states, (system.x, system.v, system.a)):
             w.GetDataArray()[:] = s.GetDataArray()
-        system.solve(dt)
+        step(system, dt)
         iterations.append(system.newton_info.iterations)
     assert max(iterations) <= 6
     # the last step's equation K(u) u + (Q(u) - Q(u_n)) / dt = 0 on the free rows, Q from the law at each state
@@ -229,7 +229,7 @@ def _gmax(a):
 
 def test_no_output_rate_without_a_law_in_c():
     """bh_curve of A_z (Elem0): nu is in K only - the C form keeps the secant times the rate."""
-    assert NonlinearSystem.of(_model()).output_rates == ()
+    assert NonlinearSystem.of(_model()).output_rates.forms == ()
 
 
 def test_magnet_law_input_is_the_reversible_flux_density():

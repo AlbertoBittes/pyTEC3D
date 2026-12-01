@@ -13,7 +13,7 @@ together.
    conditions_and_loads
    circuits_and_cuts
    frames_and_periodicity
-   solver
+   system
    outputs
    gui
    element_library

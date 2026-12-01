@@ -147,7 +147,7 @@ system as one block. Its equations, with the rows of the instances:
   :math:`-L\,di/dt=0` (inductor).
 
 The circuit's stamps go into K and C, its sources into the right-hand side; the scalar unknowns and the circuit are
-one dense block of the field split of the linear solver.
+one dense block of the field split of the linear system.
 
 .. _theory-circuit-conductor:
 

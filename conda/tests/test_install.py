@@ -15,7 +15,7 @@ from mpi4py import MPI
 from pytec3d import selection as sel
 from pytec3d._native import Native
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 NU = 1.0 / (4e-7 * np.pi)
 
@@ -25,17 +25,17 @@ def main() -> int:
     mesh = mfem.Mesh.MakeCartesian2D(4, 4, mfem.Element.QUADRILATERAL, True, 1.0, 1.0)
     data = {"materials": {"1": {"domain": "STRANDED_CONDUCTOR", "mur": 1.0}}}
     model = Model(mesh, data)
-    solver = Solver("Elem0", order=2)
-    solver.load_model(model)
-    sel.set_boundary_condition(solver, "A_z", 0.0, boundary=[2, 4])   # x = 1, x = 0
-    solver.time_step["transient_effects"] = False
+    system = LinearSystem("Elem0", order=2)
+    system.load_model(model)
+    sel.set_boundary_condition(system, "A_z", 0.0, boundary=[2, 4])   # x = 1, x = 0
+    system.time_step["transient_effects"] = False
     points = np.array([[0.25, 0.3], [0.5, 0.5], [0.9, 0.7]])
     exact = points[:, 0] * (1.0 - points[:, 0])
     for factor in (1.0, 2.0):
-        sel.select_all(solver)
-        sel.set_load(solver, "Js", 2.0 * NU * factor, component=2)
-        solver.solve()
-        values = sel.get_values_at(solver, "A", points)[:, 2]
+        sel.select_all(system)
+        sel.set_load(system, "Js", 2.0 * NU * factor, component=2)
+        system.solve()
+        values = sel.get_values_at(system, "A", points)[:, 2]
         if not np.allclose(values, factor * exact, rtol=1e-8, atol=1e-12):
             print(f"FAILED: A_z {values} != {factor * exact}", file=sys.stderr)
             return 1
@@ -43,7 +43,7 @@ def main() -> int:
     if comm.rank == 0:
         print(f"pyTEC3D install test passed on {comm.size} rank(s); native helpers "
               f"{'prebuilt' if prebuilt else 'compiled on first use'}")
-    solver.close()
+    system.close()
     return 0
 
 

@@ -86,7 +86,7 @@ first and the last point along the first and the last segment; :math:`h'(B)` is 
 * a monotone table (:math:`H` increasing with :math:`B`) keeps :math:`\nu_t` positive definite and the Newton
   iteration well posed.
 
-The solver reports at every step the largest :math:`|B|` reached in each nonlinear material, with a warning when it is
+The system reports at every step the largest :math:`|B|` reached in each nonlinear material, with a warning when it is
 beyond the last point of the table.
 
 .. _theory-element-cs:

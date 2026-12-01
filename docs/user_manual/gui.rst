@@ -26,7 +26,7 @@ Working in the Python shell
 
 .. code-block:: python
 
-   from pytec3d.gui import *              # show, update, pick + Model, Solver, sel (pytec3d.selection), np
+   from pytec3d.gui import *              # show, update, pick + Model, the systems, sel (pytec3d.selection), np
    model = Model.read("coil_000000.mfem_root")
    show(model)                            # the sources "Mesh" (the elements) and "Boundary" (hidden at first)
    sel.select_attribute(model, 2)

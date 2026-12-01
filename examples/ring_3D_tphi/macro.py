@@ -39,7 +39,7 @@ import numpy as np
 
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, RING, LAYER = 1, 2, 3
@@ -73,38 +73,38 @@ sel.select_attribute(model, RING)
 sel.generate_boundary(model, RING_SURFACE)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 3. The solver: Elem12; the layer's ICUT is created when the model is loaded
+# 3. The system: Elem12; the layer's ICUT is created when the model is loaded
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem12", order=1)
-solver.load_model(model)
+system = LinearSystem("Elem12", order=1)
+system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The gauges: n x T = 0 on the ring's surface; PHI = 0 at the vertices of the ring not on its surface
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(solver, "T", 0.0, boundary=RING_SURFACE)
-sel.select_attribute(solver, RING_SURFACE, location="boundary")
-sel.select_attribute(solver, RING)
-sel.nsle(solver)                      # the vertices of the ring ...
-sel.nslb(solver, mode="u")            # ... but those of its surface
-sel.set_dof_value(solver, "PHI", 0.0, location="vertex")
+sel.set_boundary_condition(system, "T", 0.0, boundary=RING_SURFACE)
+sel.select_attribute(system, RING_SURFACE, location="boundary")
+sel.select_attribute(system, RING)
+sel.nsle(system)                      # the vertices of the ring ...
+sel.nslb(system, mode="u")            # ... but those of its surface
+sel.set_dof_value(system, "PHI", 0.0, location="vertex")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 5. The applied field: PHI = -H0 z on the box (a function of the positions, evaluated once for all its DOFs)
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(solver, "PHI", lambda p: -H0 * p[:, 2], boundary=BOX)
+sel.set_boundary_condition(system, "PHI", lambda p: -H0 * p[:, 2], boundary=BOX)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 6. The time history: backward Euler, 30 steps of 0.01 s; the ring current: ICUT, an output field on the layer
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step.update(theta=1.0, transient_effects=True)
-comm = solver.model.comm
+system.time_step.update(theta=1.0, transient_effects=True)
+comm = system.model.comm
 for n in range(1, 31):
-    solver.time_step["time"] = 0.01 * n
-    solver.solve()
-    solver.write_output(os.path.join("output", "ring_3D_tphi"))
-    sel.select_attribute(solver, LAYER)
-    icut = sel.get_selection_values(solver, "ICUT")
+    system.time_step["time"] = 0.01 * n
+    system.solve()
+    system.write_output(os.path.join("output", "ring_3D_tphi"))
+    sel.select_attribute(system, LAYER)
+    icut = sel.get_selection_values(system, "ICUT")
     current = comm.allreduce(icut.sum()) / comm.allreduce(icut.size)
     if comm.rank == 0:
         print(f"step {n:2d}, t = {0.01 * n:.2f} s: ring current {current:.6g} A")
-solver.close()
+system.close()

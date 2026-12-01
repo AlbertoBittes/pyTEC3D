@@ -178,7 +178,7 @@ the interior vertices.
   ``power_law_b`` adds a critical current depending on the field, :math:`E=E_0(J/s(|B|))`, :math:`s=J_c(B)/J_c(0)`
   a second curve; its tangent is at fixed B (no cross-coupling block). The settings that make Newton reliable at
   high n: an absolute residual tolerance, the Newton line search, a normal-state end of the E-J curve
-  (:doc:`../user_manual/solver`, :doc:`../examples/wire_2D_tphi`).
+  (:doc:`../user_manual/system`, :doc:`../examples/wire_2D_tphi`).
 * **2D** (``Elem4 / Elem5``). The same equations on 2D cells: T and H in the plane (in-plane Nedelec), J and E out of
   it, :math:`J_z=\partial_xT_y-\partial_yT_x` (axisymmetric: :math:`J_\theta=\partial_zT_r-\partial_rT_z`, the
   integrals times :math:`2\pi r`). It is the 2D H-formulation of superconductor cross-sections; a net transport

@@ -9,7 +9,7 @@ documentation are being ported here (`examples/`, `docs/`).
 
 ## Structure
 
-- `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The public API: the solver (`solver.py`: the
+- `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The public API: the system (`system.py`: the
   orchestrator of an analysis - formulation, order, `load_model`, `time_step`, solves, output), the model
   (`model.py`: the mesh, the material of each element as its attribute, the element arrays, the model data; serial
   until loaded), the selections (`selection.py`: selections, attributes and sets, generated boundaries, boundary
@@ -33,7 +33,7 @@ documentation are being ported here (`examples/`, `docs/`).
 ```python
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 model = Model.read("coil")                      # the model files (an MFEM data collection), serial
 sel.select_attribute(model, 2)                  # the coil: material 2
@@ -41,13 +41,13 @@ sel.set_attribute_set(model, "coil")
 sel.select_all(model)
 sel.generate_boundary(model, 1, other="exterior")   # the outer boundary: boundary attribute 1
 sel.set_attribute_set(model, "box", location="boundary")
-solver = Solver("Elem8", order=2)               # the formulation (element type) and the order
-solver.load_model(model)                        # distributed; materials fixed from here
-sel.set_boundary_condition(solver, "A", 0.0, boundary="box")
-sel.select_attribute_set(solver, "coil")
-sel.set_load(solver, "Js", [0.0, 0.0, 1e6])
-solver.solve()
-solver.write_output("coil")
+system = LinearSystem("Elem8", order=2)         # the formulation (element type) and the order
+system.load_model(model)                        # distributed; materials fixed from here
+sel.set_boundary_condition(system, "A", 0.0, boundary="box")
+sel.select_attribute_set(system, "coil")
+sel.set_load(system, "Js", [0.0, 0.0, 1e6])
+system.solve()
+system.write_output("coil")
 ```
 
 Model data (JSON): `materials` (per material id: its `domain`, its properties) and `nonlinear_laws` (per material

@@ -3,7 +3,7 @@
 pyTEC3D runs inside ParaView (a ParaView of pyTEC3D's Python and NumPy in the same environment: conda-forge's
 ``paraview``, with PyMFEM on the path). In the Python shell (View > Python Shell)::
 
-    from pytec3d.gui import *              # show, update, pick, grids + Model, Solver, sel (pytec3d.selection), np
+    from pytec3d.gui import *              # show, update, pick, grids + Model, the systems, sel, np
     model = Model.read("coil")
     show(model)                            # the sources "Mesh" (the elements) and "Boundary" (the boundary elements,
                                            # hidden at first)
@@ -39,9 +39,9 @@ from ._mfem import mfem
 from ._native import Native
 from .model import Model
 from .selection import Selection
-from .solver import Solver
+from .system import LinearSystem, NonlinearSystem, System
 
-__all__ = ["Model", "Solver", "grids", "np", "pick", "sel", "show", "shown", "update"]
+__all__ = ["LinearSystem", "Model", "NonlinearSystem", "grids", "np", "pick", "sel", "show", "shown", "update"]
 
 #: The names of the sources: the elements, the boundary elements.
 SOURCES = ("Mesh", "Boundary")
@@ -56,14 +56,14 @@ PERMUTATIONS = {mfem.Geometry.PRISM: np.array([0, 2, 1, 3, 5, 4])}
 class _Session:
     """What the ParaView session shows (one per session: this module is imported once)."""
 
-    #: The model or solver shown (a solver: its current model).
+    #: The model or system shown (a system: its current model).
     target: Any = None
 
 
 def _model(target: Any) -> Model:
-    model = target.model if isinstance(target, Solver) else target
+    model = target.model if isinstance(target, System) else target
     if not isinstance(model, Model):
-        raise TypeError(f"expected a pytec3d Model or Solver, not {type(target).__name__}")
+        raise TypeError(f"expected a pytec3d Model or System, not {type(target).__name__}")
     return model
 
 
@@ -73,7 +73,7 @@ def grids(target: Any) -> tuple[Any, Any]:
     """The VTK grids of a model's mesh: its elements and its boundary elements (see the module documentation).
 
     Args:
-        target: A Model, or a Solver (its model).
+        target: A Model, or a System (its model).
 
     Returns:
         (elements, boundary elements): two vtkUnstructuredGrid on the same points.
@@ -138,10 +138,10 @@ def _add(data: Any, name: str, values: np.ndarray) -> None:
 # ---- the ParaView session -------------------------------------------------------------------------------------------
 
 def show(target: Any) -> None:
-    """Show a model (or a solver's model) in the sources "Mesh" and "Boundary"; :func:`update` shows its changes.
+    """Show a model (or a system's model) in the sources "Mesh" and "Boundary"; :func:`update` shows its changes.
 
     Args:
-        target: A Model, or a Solver (its current model at each update).
+        target: A Model, or a System (its current model at each update).
     """
     _model(target)
     _Session.target = target
@@ -149,7 +149,7 @@ def show(target: Any) -> None:
 
 
 def shown() -> Model:
-    """The model shown (a solver's: its current model).
+    """The model shown (a system's: its current model).
 
     Raises:
         RuntimeError: If nothing is shown.

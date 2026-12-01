@@ -37,7 +37,7 @@ selection, ``"u"`` remove from it. Values are one value, an inclusive range ``(l
    * - ``selected``, ``selection_mask``, ``positions``
      - the selected local indices, the mask, the positions
 
-The functions take the model or its solver, and work on the serial and on the loaded model (each rank selects among its
+The functions take the model or its system, and work on the serial and on the loaded model (each rank selects among its
 own entities; collective).
 
 Attributes, boundary elements and sets

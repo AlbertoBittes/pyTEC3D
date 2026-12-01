@@ -11,7 +11,7 @@
 # out-of-plane length). The upper ring is a passive SOLID_CONDUCTOR (massive, no terminal): only eddy currents flow in
 # it. It shows:
 #   * how to read the model files and give the materials their properties (the model data);
-#   * the formulation, the order and the axisymmetry of the solver;
+#   * the formulation, the order and the axisymmetry of the system;
 #   * a boundary condition on a boundary attribute (A_z = 0 on the external boundary);
 #   * the terminal of a conductor: one scalar unknown per material (V of material 23) - driven by its total current
 #     (the point load AMPS) in one step and by its voltage (V fixed) in the next;
@@ -51,24 +51,24 @@
 # Results (written in ./output)
 # -----------------------------
 #   coil_2D_avolt: the ParaView collection of the steps (A, V, B, H, Jt), and the run log coil_2D_avolt.log (model,
-#   formulation, solver statistics, timings). The currents of the two rings and the terminal voltage are printed.
+#   formulation, system statistics, timings). The currents of the two rings and the terminal voltage are printed.
 #
 # How to run:  cd examples/coil_2D_avolt && python macro.py        (in parallel: mpiexec -n 2 python macro.py)
-# Documentation: docs, "User manual" (model, boundary conditions, loads and DOF values, solver) and "Examples".
+# Documentation: docs, "User manual" (model, boundary conditions, loads and DOF values, system) and "Examples".
 # =====================================================================================================================
 
 import os
 
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACTIVE, PASSIVE, AIR = 23, 24, 21
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 1. The model: the mesh (the material of each element is its attribute) and the model data
-#    The model is serial until it is loaded into a solver; its materials are fixed from then on.
+#    The model is serial until it is loaded into a system; its materials are fixed from then on.
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "coil_2D_avolt_000000.mfem_root"))
 model.data = Model.check_data({"materials": {
@@ -78,51 +78,51 @@ model.data = Model.check_data({"materials": {
 }})
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. The solver: the formulation (the element type), the order, the out-of-plane length; loading distributes the
+# 2. The system: the formulation (the element type), the order, the out-of-plane length; loading distributes the
 #    model over the MPI ranks and creates the unknowns (A_z, and one V for the conductor 23).
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem1", order=2, out_of_plane_length=1.0)
-solver.load_model(model)
+system = LinearSystem("Elem1", order=2, out_of_plane_length=1.0)
+system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. Boundary condition: A_z = 0 on the external boundary (boundary attribute 1)
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(solver, "A", 0.0, boundary=1)
+sel.set_boundary_condition(system, "A", 0.0, boundary=1)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The time history: theta method (theta = 1: backward Euler), dt = 1e-5 s
 #    Step 1: the terminal driven by its current (the point load AMPS of the conductor's instance, V free);
 #    step 2: by its voltage (V fixed, AMPS removed: the current is then an unknown).
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step.update(theta=1.0, transient_effects=True)
+system.time_step.update(theta=1.0, transient_effects=True)
 steps = [(1e-5, {"AMPS": 100.0}), (2e-5, {"V": 1e4})]
 for n, (time, drive) in enumerate(steps, start=1):
-    solver.time_step["time"] = time
+    system.time_step["time"] = time
     if "AMPS" in drive:
-        sel.set_point_load(solver, "AMPS", drive["AMPS"], material=ACTIVE)
-        sel.set_dof_value(solver, "V", None, material=ACTIVE)            # (free)
+        sel.set_point_load(system, "AMPS", drive["AMPS"], material=ACTIVE)
+        sel.set_dof_value(system, "V", None, material=ACTIVE)            # (free)
     else:
-        sel.set_point_load(solver, "AMPS", None, material=ACTIVE)        # (removed)
-        sel.set_dof_value(solver, "V", drive["V"], material=ACTIVE)
-    solver.solve()
-    solver.write_output(os.path.join("output", "coil_2D_avolt"))
+        sel.set_point_load(system, "AMPS", None, material=ACTIVE)        # (removed)
+        sel.set_dof_value(system, "V", drive["V"], material=ACTIVE)
+    system.solve()
+    system.write_output(os.path.join("output", "coil_2D_avolt"))
 
     # the currents of the two rings: the mean of the hoop current density Jt_z over the cross-section (its elements
     # are equal) times its area, 0.2 m x 0.2 m. (sel.integrate integrates over the volume: in axisymmetry it includes
     # the 2 pi r of each point.) pyTEC3D's z is -phi: a current along +phi is negative.
     # (get_selection_values gives the elements of this rank: the sums are taken over the ranks)
-    comm = solver.model.comm
+    comm = system.model.comm
     currents = {}
     for material in (ACTIVE, PASSIVE):
-        sel.select_attribute(solver, material)
-        jt = sel.get_selection_values(solver, "Jt", component=2)
+        sel.select_attribute(system, material)
+        jt = sel.get_selection_values(system, "Jt", component=2)
         currents[material] = comm.allreduce(jt.sum()) / comm.allreduce(jt.size) * 0.2 * 0.2
     # the terminal voltage: the scalar unknown V of the conductor, an output field like the others (one value per
     # element: the conductor's value on its elements - also in the output files)
-    sel.select_attribute(solver, ACTIVE)
-    v = sel.get_selection_values(solver, "V")
+    sel.select_attribute(system, ACTIVE)
+    v = sel.get_selection_values(system, "V")
     voltage = comm.allreduce(v.sum()) / comm.allreduce(v.size)
     if comm.rank == 0:
         print(f"step {n}, t = {time:g} s: active ring {currents[ACTIVE]:.6g} A, V = {voltage:.6g} V; "
               f"passive ring {currents[PASSIVE]:.6g} A")
-solver.close()
+system.close()

@@ -4,7 +4,7 @@ Outputs and readings
 Output files
 ------------
 
-``solver.write_output(name, directory="output", format="paraview", fields=None, precision="single", compression=1)``
+``system.write_output(name, directory="output", format="paraview", fields=None, precision="single", compression=1)``
 writes the current state as the next cycle of a data collection: ``paraview`` (``output/<name>/<name>.pvd``, high-order
 VTU cells, binary, zlib) or ``visit`` (MFEM meshes and grid functions; VisIt, GLVis). Written are the DOF fields in
 their own spaces (``A``, ``T``, ``PHI``, ...), the scalar unknowns per material (``V``, ``VOLT``, ``EMF``, ``ICUT``: one
@@ -14,7 +14,7 @@ element, discontinuous, no averaging).
 Readings
 --------
 
-Collective functions of :mod:`pytec3d.selection` on the solver:
+Collective functions of :mod:`pytec3d.selection` on the system:
 
 .. list-table::
    :widths: 40 60
@@ -29,19 +29,19 @@ Collective functions of :mod:`pytec3d.selection` on the solver:
        the loss density ``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``
 
 ``get_selection_values`` returns this rank's elements: sum over the ranks for a global value
-(``solver.model.comm.allreduce(values.sum())``). ``integrate`` integrates over the volume: in 2D planar times the
+(``system.model.comm.allreduce(values.sum())``). ``integrate`` integrates over the volume: in 2D planar times the
 out-of-plane length, in 2D axisymmetric times 2 pi r.
 
 .. code-block:: python
 
-   sel.select_attribute(solver, 23)
-   volt = sel.get_selection_values(solver, "VOLT")           # the coil's terminal voltage, on its elements
-   b = sel.get_values_at(solver, "B", np.array([[0.0, 6e-3]]))
-   sel.select_all(solver)
-   loss = sel.integrate(solver, lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), ("E", "Jt"))
+   sel.select_attribute(system, 23)
+   volt = sel.get_selection_values(system, "VOLT")           # the coil's terminal voltage, on its elements
+   b = sel.get_values_at(system, "B", np.array([[0.0, 6e-3]]))
+   sel.select_all(system)
+   loss = sel.integrate(system, lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), ("E", "Jt"))
 
 The run log
 -----------
 
 ``<name>.log`` (rank 0): the provenance, the loaded model, a table per step (iterations, residuals, timings), the run
-summary; ``<name>_steps.csv`` the steps. The circuits: ``Circuit.values(solver)`` (:doc:`circuits_and_cuts`).
+summary; ``<name>_steps.csv`` the steps. The circuits: ``Circuit.values(system)`` (:doc:`circuits_and_cuts`).

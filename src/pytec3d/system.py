@@ -1,69 +1,72 @@
-"""The discrete system of a model: its unknowns, forms, essential DOFs and solution, solved by ``System.solve()``.
+"""The analysis: the discrete system of a formulation on a model - loading the model, the steps, the results.
 
-* ``System(formulation, order, out_of_plane_length)``: the formulation is an element type of the library (``"Elem8"``
-  or 8: 3D A-V with edge A, ``"Elem1"``: 2D axisymmetric A-V, ...: an axisymmetric model is an axisymmetric
-  formulation), of finite elements of one ``order``; ``out_of_plane_length`` is ``lz`` of the 2D formulations (the
-  length of a planar model, the fraction of the revolution of an axisymmetric one).
-* ``load_model(model)``: the model is loaded (Model.load: its materials and coordinate systems frozen), then the block
-  layout of its DOF fields (_blocks.py), the coefficients of the materials (evaluated once, _coefficients.py), the forms
-  of their kernels (_forms.py), the solution ``x`` (a block vector of true DOFs) and the shared machinery of the solves.
-  Loads and boundary conditions are set on the model after it (selection.py), and may change between the
-  steps:
+A typical analysis::
 
-  - essential true DOFs (``essential``): the inactive DOFs of every block (zero: outside the field's regions), the
-    boundary conditions (MFEM's essential DOFs of boundary attributes, _boundary_conditions.py) and the DOFs fixed by
-    value (_dof_loads.py: at instances, vertices, elements). Periodicity is in the mesh (``Mesh::MakePeriodic``,
-    periodic.py): the spaces, the blocks and the preconditioners see it with no constraint;
-  - elimination (``eliminate``): MFEM's ``EliminateRowsCols`` (essential rows and columns replaced by the identity)
-    and ``EliminateBC`` (the right-hand side corrected by the eliminated columns, set to the essential values on the
-    essential rows): the system keeps its size, the solution its essential values;
-  - linear solves (``linear_solve``): one field - conjugate gradients preconditioned by hypre: BoomerAMG for the
-    H1 / L2 blocks of one field (its components as a system, ordered by nodes as the blocks), AMS for one ND block
-    (singular curl-curl when there is no mass term), ADS for one RT block in 3D (with a mass term), AMS for one RT
-    block in 2D (MFEM's practice: 2D H(div) is a rotated H(curl)); several fields - FGMRES (right preconditioned:
-    the tolerance on the true residual) with the block diagonal preconditioner by field (_fieldsplit.py: the same
-    preconditioners per field, an exact solve for scalar DOFs).
+    from pytec3d import selection as sel
+    from pytec3d.system import LinearSystem
 
-* Time: the state is the solution ``x`` (u), its rates ``v``, ``a`` and the time ``t``; ``solve()`` is a static
-  step (v = a = 0), ``solve(dt)`` a transient step of the time scheme (_time_scheme.py: theta method for first order
-  formulations, Newmark for second order ones). The scheme writes
-  v = c_v u + h_v and a = c_a u + h_a with the history h of the state at the start of the step: a step solves
-  M a + C v + K u = F, i.e. the effective matrix K + c_v C + c_a M with the right-hand side F - C h_v - M h_a; v and
-  a follow from u. Initial conditions: set ``x``, ``v``, ``a`` before the first step; loads and essential values are
-  those set on the model when the step is solved (the end of the step).
+    system = LinearSystem("Elem8", order=2)           # the formulation (element type) and the order
+    model = system.load_model("coil")                  # the model files (or a Model): distributed, materials fixed
+    sel.set_boundary_condition(model, "A", 0.0, boundary="box")   # on boundary attributes (a set, or numbers)
+    sel.select_attribute_set(model, "coil")            # loads: on the selected elements
+    sel.set_load(model, "Js", [0.0, 0.0, 1e6])
+    system.time_step["transient_effects"] = False
+    system.solve()                                     # a static step (time_step: the end time, theta, ...)
+    system.write_output("coil")                        # the solution and the output fields (ParaView)
+    system.close()                                     # the run summary (also at exit; or: with LinearSystem(...) as s)
 
-* Scalar DOFs (library flag ``"scalar": true``: VOLT, EMF of stranded coils, the 2D V of circuit-coupled conductors):
-  one unknown per material of their domain (_blocks.py: the forms reduced by the prolongation P).
+``LinearSystem`` solves the linear formulations; ``NonlinearSystem`` Newton's method on the nonlinear laws of the model
+data. Both take the formulation - an element type of the library (``"Elem8"`` or 8: 3D A-V with edge A,
+``"Elem1"``: 2D axisymmetric A-V, ...) -, the ``order`` of the finite elements, ``out_of_plane_length`` (``lz`` of
+the 2D formulations: the length of a planar model, the fraction of the revolution of an axisymmetric one) and the
+options of the solves.
 
-* ``LinearSystem``: ``solve(dt)`` solves the step's linear system (the matrices assembled once; the right-hand side
-  reassembled at every step: element loads). The step matrix - the forms combined by the time scheme, eliminated -
-  and its preconditioner are set up again only when the weights (dt, theta) or the essential DOFs change: the steps of
-  equal dt and the static steps reuse them (only the right-hand side is eliminated).
-  Each solve starts from the previous solution (a transient step: extrapolated by its rates, ``System.predict``; not
-  by default in Newton's method), to the residual of a solve from zero (rel_tol times the norm of b in the solver's
-  test: preconditioned for CG, true for FGMRES).
-* ``NonlinearSystem``: ``solve(dt)`` is MFEM's NewtonSolver on the residual R(u) = K u + C v(u) + M a(u) - F (zero
-  on the essential DOFs; the forms at the current state) with the tangent K_t + c_v C_t + c_a M_t (essential rows and
-  columns eliminated: the Newton steps keep the essential values), its linear systems solved by the same
-  preconditioned CG; ``update(x)`` evaluates the nonlinear laws of the model data at the iterate (_laws.py: their
-  input fields from u and its rates v(u), a(u)) and re-evaluates the coefficients before each assembly.
-  The rate of a law output: where the coefficients of C (M) come from laws of inputs without rates - mu(H) of T-phi,
-  C u = int w . B(H(u)) - the residual is the rate of Q(u) = C(u) u by the time scheme, as of the DOFs:
-  c_v Q(u) + hu_v Q(u_n) + hv_v Q'_n + ha_v Q''_n (Q'' for M), dB(H)/dt rather than mu_s(H) dH/dt, whose Jacobian is
-  c_v C_t (the law's tangent); Q and its rates are kept from step to step (``_outputs``). Where they come from laws
-  of rates (sigma(E), E = -dt(A) - grad(V)) the residual is the secant times the rate, C(u) v(u).
+A model is serial until it is loaded (every rank holds all of it: the setup - attributes, boundary elements, attribute
+sets, periodic boundaries: pytec3d.selection, pytec3d.periodic - works on the whole mesh); ``load_model`` distributes
+it (MFEM's partitioning), clears the selection and freezes its materials and frames; then the block layout of its DOF
+fields (_blocks.py), the coefficients (_coefficients.py), the forms of the kernels (_forms.py) and a zero state. After
+it only the loads (e.g. Js: every step takes the values set on the model then) and the boundary conditions change,
+between the steps:
 
-Collective: every rank builds and solves the same system.
+- essential true DOFs (``essential``): the inactive DOFs of every block (zero: outside the field's regions), the
+  boundary conditions (MFEM's essential DOFs of boundary attributes, _boundary_conditions.py) and the DOFs fixed by
+  value (_dof_loads.py). Periodicity is in the mesh (``Mesh::MakePeriodic``, periodic.py);
+- elimination: MFEM's ``EliminateRowsCols`` and ``EliminateBC`` (the system keeps its size, the solution its
+  essential values);
+- linear solves (``linear_solver``): one field - CG preconditioned by hypre (BoomerAMG for H1 / L2, AMS for ND,
+  ADS for 3D RT, AMS for 2D RT); several fields - FGMRES (right preconditioned: the tolerance on the true residual)
+  with the block diagonal preconditioner by field (_fieldsplit.py).
+
+Time: the state is the solution ``x`` (u), its rates ``v``, ``a`` and the ``time``; ``solve()`` solves the step
+``time_step`` - static (v = a = 0) or transient by the time scheme (_time_scheme.py: theta method for first order
+formulations, Newmark for second order ones): v = c_v u + h_v and a = c_a u + h_a with the history h of the state at
+the start of the step, i.e. the effective matrix K + c_v C + c_a M with the right-hand side F - C h_v - M h_a.
+Initial conditions: set ``x``, ``v``, ``a`` before the first step.
+
+* ``LinearSystem``: the matrices assembled once, the right-hand side at every step (element loads); the step matrix
+  and its preconditioner are set up again only when the weights (dt, theta) or the essential DOFs change. A transient
+  step starts from the previous solution extrapolated by its rates (``predict``).
+* ``NonlinearSystem``: MFEM's NewtonSolver on R(u) = K u + C v(u) + M a(u) - F with the tangent
+  K_t + c_v C_t + c_a M_t; ``update(x)`` evaluates the laws (_laws.py) at the iterate before each assembly; the
+  residual operator and the rates of law outputs are in _newton.py.
+
+Scalar DOFs (library flag ``"scalar": true``: VOLT, EMF of stranded coils, the 2D V of circuit-coupled conductors):
+one unknown per material of their domain (_blocks.py). The log (rank 0, as pyTEC3D 0.5; _run_log.py): the provenance
+and the loaded model at ``load_model``, a table per step, the run summary at ``close`` (or at exit), on the terminal
+and in the log file ``<name>.log`` (``log_file``; ``PYTEC3D_LOG_FILE``) with the steps as ``<name>_steps.csv``.
+
+Collective: every rank builds and solves the same system. Expert use: the forms and matrices
+(``system.forms.matrix("K")``), the block layout, the state and its solves.
 """
 
 from __future__ import annotations
 
-import dataclasses
-import logging
+import copy
+import os
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
+from types import TracebackType
 from typing import Any, ClassVar
 
 import numpy as np
@@ -72,91 +75,39 @@ from . import _library
 from ._coefficients import Coefficients
 from ._fieldsplit import FieldSplit
 from ._forms import Forms
+from ._gradient_kernel import GradientKernel
 from ._laws import Laws
 from ._logging import Log
 from ._mfem import MPI, MfemHelpers, mfem
 from ._native import Native
+from ._newton import OutputRates, Residual
 from ._quadrature import Quadrature
+from ._run_log import RunLog, SolveInfo, StepReport
 from ._time_scheme import TimeScheme
-from .errors import SolveError
+from .errors import ModelError, SolveError
 from .model import Model
 
 #: The log of the systems.
 LOGGER = Log.get("pytec3d.system")
 
 
-@dataclass
-class SolveInfo:
-    """The outcome of an iterative solve (Krylov or Newton)."""
-
-    #: Whether it converged.
-    converged: bool
-    #: Its number of iterations.
-    iterations: int
-    #: The norm of its final residual (in the solver's test).
-    final_norm: float
-
-
-@dataclass
-class StepReport:
-    """What a step did, for the log and the run summary (``System.report``, made by ``solve``)."""
-
-    #: The time step (None: a static step).
-    dt: float | None
-    #: The time scheme: "static", "theta = 1", "Newmark beta = 0.25, gamma = 0.5".
-    scheme: str
-    #: The essential true DOFs (fixed and inactive) of each block, over all the ranks.
-    essential: dict[str, int] = dataclasses.field(default_factory=dict)
-    #: The step matrix: "set up", "reused" (linear systems), "tangent per iteration" (Newton).
-    matrix: str = "-"
-    #: The start of a transient step: "extrapolated", "previous solution" (extrapolation rejected or off), "-".
-    start: str = "-"
-    #: The discrete gradients the right-hand sides are made orthogonal to (the gradient kernel; 0: none).
-    kernel: int = 0
-    #: The number of linear solves.
-    linear_solves: int = 0
-    #: Their iterations, in all.
-    linear_iterations: int = 0
-    #: The final norm of the last linear solve (in its test).
-    linear_norm: float = float("nan")
-    #: Newton's iterates: (||R||, ||du||, linear iterations of the solve before; nan / 0 for the start).
-    newton: list[tuple[float, float, int]] = dataclasses.field(default_factory=list)
-    #: The tolerance of Newton's test on ||R|| (newton_rel_tol times the largest residual of the analysis, or
-    #: newton_abs_tol).
-    newton_tolerance: float = float("nan")
-    #: Whether the step converged.
-    converged: bool = False
-    #: The wall time of the phases of the step, by phase (seconds).
-    timings: dict[str, float] = dataclasses.field(default_factory=dict)
-
-    @contextmanager
-    def timed(self, phase: str) -> Iterator[None]:
-        """Add the wall time of a block to a phase.
-
-        Args:
-            phase: The phase.
-        """
-        start = time.perf_counter()
-        try:
-            yield
-        finally:
-            self.timings[phase] = self.timings.get(phase, 0.0) + time.perf_counter() - start
-
-
 class System:
-    """The discrete system of a formulation on a model (see the module documentation); ``solve()`` by the
-    subclasses.
+    """The discrete system of a formulation on a model, and the analysis run on it (see the module documentation):
+    ``LinearSystem`` or ``NonlinearSystem``."""
 
-    Reached from an analysis as ``Solver.system`` (expert use: its forms, matrices, layout and state).
-    """
-
+    #: Whether the system solves by Newton's method.
+    nonlinear: ClassVar[bool] = False
     #: The default of ``extrapolate``.
-    EXTRAPOLATE = True
+    EXTRAPOLATE: ClassVar[bool] = True
+    #: The default time step: its end time, transient (else static), theta (first order formulations), beta and
+    #: gamma (Newmark, second order ones).
+    DEFAULT_TIME_STEP: ClassVar[dict[str, Any]] = {"time": 1.0, "transient_effects": True, "theta": 1.0, "beta": 0.25,
+                                                   "gamma": 0.5}
 
-    def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0,
+    def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0, axis: Any = None,
                  quadrature_order: int | None = None, rel_tol: float = 1e-12, max_iter: int = 2000,
-                 print_level: int = 0, theta: float = 1.0, beta: float = 0.25, gamma: float = 0.5,
-                 model: Model | None = None, axis: Any = None, extrapolate: bool | None = None) -> None:
+                 print_level: int = 0, extrapolate: bool | None = None, log_file: bool | str | os.PathLike = True,
+                 root_only_output: bool = True) -> None:
         """Create the system of a formulation.
 
         Args:
@@ -164,21 +115,25 @@ class System:
             order: The order of the finite elements.
             out_of_plane_length: ``lz`` of the 2D formulations (the length of a planar model, the fraction of the
                 revolution of an axisymmetric one).
+            axis: The axis of a 3D axisymmetric formulation, a cylindrical coordinate system (e.g.
+                ``YAxisCylindricalCoordinateSystem()``); default: the z axis.
             quadrature_order: The order of the quadrature of the coefficients; default: twice the element order plus
                 the mesh order.
             rel_tol: The relative tolerance of the linear solves.
             max_iter: Their maximum number of iterations.
             print_level: MFEM's print level of the solvers (0: silent).
-            theta: Of the theta method (first order formulations).
-            beta: Of Newmark's method (second order formulations).
-            gamma: Of Newmark's method.
-            model: A model to load now (see :meth:`load_model`).
-            axis: The axis of a 3D axisymmetric formulation (a cylindrical coordinate system; None: the z axis).
             extrapolate: Start a transient step from the state extrapolated to its end (:meth:`predict`), else from
                 the previous solution; default: the class's ``EXTRAPOLATE``.
+            log_file: Also write the log of the run (the package log and the tables) to a file, on rank 0: True for
+                ``<name>.log`` in the working directory (the name: the stem of the model files, else of the script;
+                the environment variable ``PYTEC3D_LOG_FILE``: another path, or 0 for none), a path, or False for
+                none. Started by :meth:`load_model`, overwriting an older one.
+            root_only_output: Silence ``sys.stdout`` on the MPI ranks other than 0 (the prints of the script),
+                until :meth:`close`.
 
         Raises:
             LibraryError: If the formulation is unknown.
+            TypeError: If ``log_file`` is not a bool or a path.
         """
         #: The formulation.
         self.element_type = _library.Library.element_type(formulation)
@@ -192,14 +147,17 @@ class System:
         self.axis = axis
         #: The relative tolerance, the maximum number of iterations and the print level of the linear solves.
         self.rel_tol, self.max_iter, self.print_level = rel_tol, max_iter, print_level
-        #: The parameters of the time schemes (theta method; Newmark).
-        self.theta, self.beta, self.gamma = theta, beta, gamma
         #: Whether a transient step starts from the state extrapolated to its end.
         self.extrapolate = type(self).EXTRAPOLATE if extrapolate is None else bool(extrapolate)
         #: The time order of the formulation.
         self.time_order = self.element_type.time_order
+        #: The step solved by :meth:`solve`, read at every solve: ``time`` (its end time), ``transient_effects``
+        #: (False: a static solve at ``time``), ``theta``, ``beta``, ``gamma``.
+        self.time_step: dict[str, Any] = copy.deepcopy(self.DEFAULT_TIME_STEP)
         #: The loaded model (None: not yet).
         self.model: Model | None = None
+        #: The time of the analysis (the sum of the transient steps).
+        self.time = 0.0
         #: The outcome of the last linear solve.
         self.info: SolveInfo | None = None
         #: The matrix being solved (the Jacobian of Newton's method: read by the field split's SetOperator).
@@ -216,17 +174,54 @@ class System:
         self.report: StepReport | None = None
         #: The readings of the selections (selection.Readings: output fields, projections), made on first use.
         self._readings: Any = None
-        if model is not None:
-            self.load_model(model)
+        #: The output writers, by (name, directory, format).
+        self._writers: dict[tuple[str, str, str], Any] = {}
+        #: The log of the run: its file, the step records, the summary.
+        self._log = RunLog(log_file, root_only_output)
 
-    def load_model(self, model: Model, forms: Forms | None = None, comm: Any = None) -> None:
-        """Load a model into the system: its layout, coefficients and forms, and a zero state. Collective.
+    # ---- the analysis ----------------------------------------------------------------------------------------------
+
+    def __enter__(self) -> System:
+        """The system itself (closed at the end of the block)."""
+        return self
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 traceback: TracebackType | None) -> None:
+        """Close the system (:meth:`close`)."""
+        self.close()
+
+    def close(self) -> None:
+        """End the run: print its summary (a row per step) and totals, write the steps CSV file, close the log file
+        and restore the standard output. Idempotent; not collective (rank 0 prints).
+
+        The model stays loaded: the system can still be read (solution, probes).
+        """
+        self._log.close()
+
+    @property
+    def log_file(self) -> Path | None:
+        """The log file of the run (None: none, or no model loaded yet)."""
+        return self._log.path
+
+    @property
+    def steps(self) -> list[dict[str, Any]]:
+        """One record per solved step: ``index``, ``time``, ``dt``, ``scheme``, ``matrix`` (set up / reused),
+        ``start``, ``kernel``, ``newton_iterations``, ``linear_solves``, ``linear_iterations``, ``linear_norm``,
+        ``converged``, ``wall_seconds``, ``output`` (written after it), ``phases`` (wall time by phase)."""
+        return self._log.steps
+
+    def load_model(self, model: Model | str | os.PathLike, comm: Any = None, forms: Forms | None = None) -> Model:
+        """Load a model: distributed (MFEM's partitioning: the selection is cleared), its materials and coordinate
+        systems fixed; then its layout, coefficients and forms, and a zero state. Collective.
 
         Args:
-            model: The model: loaded here (Model.load: its materials are fixed from now on; a serial model is
-                distributed), or already loaded with the system's formulation, order and out-of-plane length.
-            forms: Forms built on the loaded model; default: made here.
+            model: A Model (serial, or already loaded with the system's formulation, order and out-of-plane length),
+                or its model files (the stem or the root file).
             comm: The communicator a serial model is distributed over; default: COMM_WORLD.
+            forms: Forms built on the loaded model (expert use); default: made here.
+
+        Returns:
+            The loaded model.
 
         Raises:
             SolveError: If the system has a model already, the model is loaded with another formulation, or the forms
@@ -234,6 +229,17 @@ class System:
         """
         if self.model is not None:
             raise SolveError("the system has a model already")
+        start = time.perf_counter()
+        from ._storage import ModelFiles
+        if not isinstance(model, Model):
+            self._log.open(ModelFiles._stem(model).name)   # (the reading logged too)
+            model = Model.read(model)
+        files = model._files
+        self._log.open(ModelFiles._stem(files).name if files is not None else None)
+        LOGGER.info("Loading the model: %s (%s), order %d%s.", self.element_type.name,
+                    "Newton" if self.nonlinear else "linear", self.order,
+                    f", out-of-plane length {self.out_of_plane_length:g}" if self.element_type.geometry != "3D"
+                    else "")
         mine = (self.element_type.name, self.order, self.out_of_plane_length)
         if model.loaded is None:
             model._load(self.element_type, self.order, self.out_of_plane_length, comm, self.axis)
@@ -250,19 +256,25 @@ class System:
         self.forms = forms
         #: The communicator of the model.
         self.comm = model.comm
-        #: The state: the solution u, its first and second time derivatives (block vectors of true DOFs), the time.
+        #: The state: the solution u, its first and second time derivatives (block vectors of true DOFs).
         self.x = self.layout.vector()
         self.v = self.layout.vector()
         self.a = self.layout.vector()
-        self.t = 0.0
+        self._loaded()
+        self._log.load_summary(self, files, time.perf_counter() - start)
+        return model
 
     def _forms(self, model: Model, coefficients: Coefficients) -> Forms:
         """The forms of a loaded model (the nonlinear system registers its laws first)."""
         return Forms(model, coefficients)
 
+    def _loaded(self) -> None:
+        """After the model is loaded (the nonlinear system finds its output-rate forms)."""
+
     @classmethod
     def of(cls, target: Model | Forms, **kwargs: Any) -> System:
-        """A system of the formulation, order and out-of-plane length a model is loaded with.
+        """A system of the formulation, order and out-of-plane length a model is loaded with (expert use, tests): no
+        log file, the output of every rank kept, unless given.
 
         Args:
             target: The loaded model, or forms built on it.
@@ -279,20 +291,102 @@ class System:
         loaded = model.loaded
         if loaded is None:
             raise SolveError("System.of: the model is not loaded")
+        kwargs = {"log_file": False, "root_only_output": False, **kwargs}
         system = cls(loaded.element_type.name, loaded.order, loaded.out_of_plane_length, **kwargs)
-        system.load_model(model, forms)
+        system.load_model(model, forms=forms)
         return system
 
-    def solve(self, dt: float | None = None) -> Any:
-        """Solve a step. Collective.
+    def solve(self) -> Any:
+        """Solve the step ``time_step``, with the loads and boundary conditions set on the model now. Collective.
+
+        Transient: from the current time to ``time_step["time"]`` (with its theta, beta, gamma); static
+        (``transient_effects`` False): the time becomes ``time``.
+
+        Returns:
+            The solution ``x`` (a block vector of true DOFs).
+
+        Raises:
+            ModelError: If no model is loaded, ``time_step`` has an unknown key, or a transient step does not go
+                forward in time.
+            SolveError: If a solve does not converge.
+        """
+        if self.model is None:
+            raise ModelError("no model loaded: load_model(model) first")
+        step = {**self.DEFAULT_TIME_STEP, **self.time_step}
+        unknown = set(step) - set(self.DEFAULT_TIME_STEP)
+        if unknown:
+            raise ModelError(f"time_step: unknown keys {sorted(unknown)} ({', '.join(self.DEFAULT_TIME_STEP)})")
+        end = float(step["time"])
+        dt = None
+        if step["transient_effects"]:
+            dt = end - self.time
+            if dt <= 0.0:
+                raise ModelError(f"time_step: a transient step to t = {end:g} from t = {self.time:g} (it must be "
+                                 "later)")
+        LOGGER.info("Solving t = %g (%s).", end, "static" if dt is None else f"transient, dt = {dt:g}")
+        self.report = None
+        start = time.perf_counter()
+        try:
+            x = self._solve(dt)
+            if dt is None:
+                self.time = end
+        finally:
+            self._log.step(self, time.perf_counter() - start)
+        return x
+
+    def _solve(self, dt: float | None) -> Any:
+        """Solve a step: the subclasses. Collective.
 
         Args:
             dt: The time step of a transient step; None: a static step.
 
         Returns:
-            The solution ``x`` (a block vector of true DOFs).
+            The solution ``x``.
         """
         raise NotImplementedError
+
+    def write_output(self, name: str, directory: str | os.PathLike = "output", format: str = "paraview",
+                     fields: tuple[str, ...] | None = None, precision: str = "single", compression: int = 1) -> None:
+        """Write the current state as the next cycle of a data collection. Collective.
+
+        The DOF fields in their own spaces, the output fields (B, H, E, Jt, ...) L2-projected element by element on a
+        discontinuous space of the model order.
+
+        Args:
+            name: The collection.
+            directory: Its directory.
+            format: "paraview" or "visit".
+            fields: The output fields written; default: all those of the formulation.
+            precision: Of the ParaView data: "single" or "double".
+            compression: The zlib level (0: none).
+
+        Raises:
+            ValueError: If the format or the precision is unknown.
+        """
+        from ._output import Writer
+        start = time.perf_counter()
+        key = (name, str(Path(directory)), format)
+        if key not in self._writers:
+            self._writers[key] = Writer(self, name, directory, format, fields, precision, compression)
+        writer = self._writers[key]
+        writer.write()
+        LOGGER.info("Output written: %s cycle %d, t = %g, %d field(s) (%s) in '%s' (%.2f s).", name, writer.cycle,
+                    self.time, len(writer.gridfunctions), format, Path(directory).absolute(),
+                    time.perf_counter() - start)
+        self._log.output(f"{name} cycle {writer.cycle}")
+
+    def write_model(self, stem: str | os.PathLike) -> Path:
+        """Write the model files (Model.write: the mesh, arrays, boundary conditions, loads, model data). Collective.
+
+        Returns:
+            The root file.
+        """
+        start = time.perf_counter()
+        root = self.model.write(stem)
+        LOGGER.info("Model files written: '%s' (%.2f s).", root.absolute(), time.perf_counter() - start)
+        return root
+
+    # ---- the steps -------------------------------------------------------------------------------------------------
 
     def start_report(self, scheme: TimeScheme, dt: float | None, ess: np.ndarray) -> StepReport:
         """Start the report of a step: its scheme, the essential DOFs of each block. Collective.
@@ -305,12 +399,13 @@ class System:
         Returns:
             The report, also :attr:`report`.
         """
+        step = {**self.DEFAULT_TIME_STEP, **self.time_step}
         if scheme.static:
             text = "static"
         elif self.time_order > 1:
-            text = f"Newmark beta = {self.beta:g}, gamma = {self.gamma:g}"
+            text = f"Newmark beta = {float(step['beta']):g}, gamma = {float(step['gamma']):g}"
         else:
-            text = f"theta = {self.theta:g}"
+            text = f"theta = {float(step['theta']):g}"
         blocks = self.layout.blocks
         bounds = np.searchsorted(ess, self.layout.offsets)   # (ess increasing: per block, one search)
         counts = self.comm.allreduce(np.diff(bounds).astype(np.int64))
@@ -322,9 +417,10 @@ class System:
 
     def scheme(self, dt: float | None) -> TimeScheme:
         """The time scheme of a step: static (dt None, or a formulation of time order 0), else of the formulation's
-        order."""
-        return TimeScheme.make(0.0 if dt is None else dt, self.time_order, dt is not None, self.theta, self.beta,
-                               self.gamma)
+        order, with the theta, beta, gamma of ``time_step``."""
+        step = {**self.DEFAULT_TIME_STEP, **self.time_step}
+        return TimeScheme.make(0.0 if dt is None else dt, self.time_order, dt is not None, float(step["theta"]),
+                               float(step["beta"]), float(step["gamma"]))
 
     def singular(self, scheme: TimeScheme) -> bool:
         """Whether the step's matrix has no mass-type (value-value) term on the blocks of the field (the curl-curl or
@@ -382,7 +478,7 @@ class System:
         u = self.x.GetDataArray()
         self.v.GetDataArray()[:] = scheme.c_v * u + h_v.GetDataArray() if not scheme.static else 0.0
         self.a.GetDataArray()[:] = scheme.c_a * u + h_a.GetDataArray() if not scheme.static else 0.0
-        self.t += dt or 0.0
+        self.time += dt or 0.0
 
     # ---- shared machinery ----------------------------------------------------------------------------------------
 
@@ -528,26 +624,6 @@ class System:
         cg._prec = prec
         return cg
 
-    def linear_solve(self, A: Any, b: Any, x: Any, singular: bool = True,
-                     weights: dict[str, float] | None = None) -> SolveInfo:
-        """Solve A x = b with the linear solver (essential DOFs already eliminated). Collective.
-
-        Args:
-            A: The matrix.
-            b: The right-hand side.
-            x: The initial guess; the solution on return.
-            singular: See :meth:`linear_solver`.
-            weights: See :meth:`linear_solver`.
-
-        Returns:
-            The outcome of the solve.
-        """
-        self.current_matrix = A
-        self.last_system = (A, b)   # the solved (eliminated) system: its residual checks the solve
-        cg = self.linear_solver(A, singular, weights)
-        cg.Mult(b, x)
-        return SolveInfo(bool(cg.GetConverged()), int(cg.GetNumIterations()), float(cg.GetFinalNorm()))
-
     def norm(self, v: Any) -> float:
         """The global Euclidean norm of a vector of true DOFs."""
         a = np.asarray(v.GetDataArray())
@@ -569,8 +645,8 @@ class System:
 class LinearSystem(System):
     """(K + c_v C + c_a M) u = F - C h_v - M h_a (static: K u = F)."""
 
-    def solve(self, dt: float | None = None) -> Any:
-        """Solve a step (see :meth:`System.solve`).
+    def _solve(self, dt: float | None) -> Any:
+        """Solve a step by the linear solver (see :meth:`System.solve`).
 
         Raises:
             SolveError: If the linear solve does not converge.
@@ -686,179 +762,6 @@ class _StepMatrix:
     solver: Any
 
 
-class GradientKernel:
-    """The discrete gradients in the kernel of an (eliminated) step matrix A and the consistency of its right-hand
-    sides with them.
-
-    A curl-curl block without mass term somewhere (magnetostatics; the air of an eddy-current problem) is singular:
-    the gradients G phi of the H1 functions phi living there (their edges free, no mass term on them) are in its
-    kernel. Krylov solves of A x = b converge only when b is orthogonal to them, G^T b = 0 - not the case for a source
-    that is not discretely solenoidal (cell-wise Js, a Biot-Savart field): CG diverges. No gauge: the right-hand side is
-    made consistent, b -= M G_k L^-1 G_k^T b with L = G_k^T M G_k (M the unit mass of the edge space, G_k the
-    gradients of the kernel; the L2 projection of the source off them - the gradient part of its Helmholtz
-    decomposition, which induces no field).
-
-    With a scalar potential on the conductors (A-V: V an H1 field of the same space as the gradients), the kernel has
-    coupled vectors too: A + grad(psi), V - psi / dt leave sigma (dA/dt + grad V) and curl A unchanged - the gauge of
-    A in the conductors, which a single fixed V does not remove. b must be orthogonal to the left kernel (of A^T;
-    the A-V matrices are not symmetric): y_i = (G e_i, beta e_i), beta = -1 here. A source reaching the conductors'
-    gradients (a coil one cell away) is inconsistent with them.
-
-    Per edge (ND) field: G the discrete gradient H1 -> ND of the field's order (MFEM's GradientInterpolator), the
-    kernel columns i found from A^T itself: ||A^T G e_i|| ~ 0 (no essential edge, no mass term, no coupling), or
-    ||A^T G e_i + beta_i A^T S_V e_i|| ~ 0 with the best beta_i (a scalar H1 field V of the same space); L solved by
-    CG + BoomerAMG. The correction acts on the rows of the edge field. Built once per step matrix; nothing when the
-    matrix has no such kernel."""
-
-    #: A discrete gradient is in the kernel of a matrix when ||A G e_i|| <= KERNEL_TOL ||D G e_i|| (D: |diag A|).
-    KERNEL_TOL: ClassVar[float] = 1e-12
-    #: A coupled kernel vector (G e_i, alpha e_i): ||A G e_i + alpha A S_V e_i|| <= COUPLED_TOL ||A G e_i|| (the two
-    #: terms come from different forms, integrated by different rules: 1e-8 seen).
-    COUPLED_TOL: ClassVar[float] = 1e-6
-
-    def __init__(self, system: System, A: Any) -> None:
-        """Find the gradient kernel of an eliminated step matrix. Collective.
-
-        Args:
-            system: The system (its layout and model).
-            A: The eliminated step matrix.
-        """
-        #: Per edge field: (G_k^T, M G_k on the system's rows, the solver of L, the objects kept alive).
-        self.parts: list[tuple[Any, ...]] = []
-        #: The number of discrete gradients in the kernel, over all the ranks and edge fields.
-        self.size = 0
-        layout, model, comm = system.layout, system.model, system.comm
-        n = A.Height()
-        # the consistency of A x = b: b orthogonal to the kernel of A^T (the left kernel: the A-V matrices are not
-        # symmetric, their V rows carry 1 / dt) - found on A^T
-        A = A.Transpose()
-        diag = mfem.Vector(n)
-        A.GetDiag(diag)
-        d2 = np.asarray(diag.GetDataArray()) ** 2
-        first = comm.scan(n) - n
-        D2 = MfemHelpers.hypre_csr(comm, np.arange(n + 1), first + np.arange(n), d2, n)
-        for name, field in layout.fields.items():
-            if field.fec != "ND":
-                continue
-            block = layout.field_blocks(name)[0]
-            h1c = mfem.H1_FECollection(model.order, model.mesh.Dimension())
-            h1 = mfem.ParFiniteElementSpace(model.mesh, h1c)
-            grad = mfem.ParDiscreteLinearOperator(h1, block.fes)
-            grad.AddDomainInterpolator(mfem.GradientInterpolator())
-            grad.Assemble()
-            grad.Finalize()
-            G = grad.ParallelAssemble()                     # block true DOFs x H1 true DOFs
-            S = MfemHelpers.injection(comm, n, block.offset, block.offset + block.size)
-            Gf = mfem.ParMult(S, G)                         # system x H1
-            AG = mfem.ParMult(A, Gf)
-            norms, refs = mfem.Vector(), mfem.Vector()
-            AtA = mfem.ParMult(AG.Transpose(), AG)
-            AtA.GetDiag(norms)
-            mfem.RAP(D2, Gf).GetDiag(refs)
-            a, r = np.asarray(norms.GetDataArray()), np.asarray(refs.GetDataArray())
-            kernel = (r > 0.0) & (a <= self.KERNEL_TOL ** 2 * r)
-            coupled = self._coupled(system, A, AG, h1, kernel, a, comm, n)
-            if coupled is not None:
-                kernel = kernel | coupled[2]
-            nk = int(kernel.sum())
-            total = comm.allreduce(nk)
-            if not total:
-                continue
-            self.size += total
-            kfirst = comm.scan(nk) - nk
-            columns = kfirst + np.arange(nk)
-            Q = MfemHelpers.hypre_csr(comm, np.concatenate([[0], np.cumsum(kernel)]), columns, np.ones(nk), nk)
-            GQ = mfem.ParMult(G, Q)                         # block x kernel
-            Gk = mfem.ParMult(S, GQ)                        # system x kernel: the gradients
-            keep = [Q]
-            if coupled is not None:                         # + alpha e_i on the scalar potential's rows
-                SV, alpha, mask = coupled
-                values = np.where(mask[kernel], alpha[kernel], 0.0)
-                rows = np.concatenate([[0], np.cumsum(kernel)])
-                Qa = MfemHelpers.hypre_csr(comm, rows, columns, values, nk)
-                Gk = mfem.ParAdd(Gk, mfem.ParMult(SV, Qa))
-                keep += [Qa, SV]
-            mass = mfem.ParBilinearForm(block.fes)
-            mass.AddDomainIntegrator(mfem.VectorFEMassIntegrator())
-            mass.Assemble()
-            mass.Finalize()
-            M = mass.ParallelAssemble()
-            L = mfem.RAP(M, GQ)
-            MG = mfem.ParMult(S, mfem.ParMult(M, GQ))       # system x kernel (the edge field's rows)
-            GkT = Gk.Transpose()                            # kernel x system
-            amg = mfem.HypreBoomerAMG(L)
-            amg.SetPrintLevel(0)
-            cg = mfem.CGSolver(comm)
-            cg.SetPreconditioner(amg)
-            cg.SetOperator(L)
-            cg.SetRelTol(1e-14)
-            cg.SetAbsTol(0.0)
-            cg.SetMaxIter(1000)
-            cg.SetPrintLevel(0)
-            self.parts.append((GkT, MG, cg, (L, amg, M, mass, grad, h1, h1c, G, S, GQ, Gk, keep)))
-
-    @classmethod
-    def _coupled(cls, system: System, A: Any, AG: Any, h1: Any, plain: np.ndarray, uu: np.ndarray, comm: Any,
-                 n: int) -> tuple[Any, np.ndarray, np.ndarray] | None:
-        """The coupled kernel columns (G e_i, alpha_i e_i) with a scalar H1 field V of the gradients' space.
-
-        Args:
-            system: The system.
-            A: The transposed step matrix.
-            AG: A G.
-            h1: The H1 space of the gradients.
-            plain: The plain kernel columns (excluded).
-            uu: ||A G e_i||^2.
-            comm: The communicator.
-            n: The local size of the system.
-
-        Returns:
-            (S_V, alpha, mask): V's injection, the best alpha_i and the coupled columns; None if there are none.
-        """
-        layout = system.layout
-        for name, field in layout.fields.items():
-            blocks = layout.field_blocks(name)
-            if field.fec != "H1" or len(blocks) != 1 or blocks[0].size != h1.GetTrueVSize():
-                continue
-            if blocks[0].fes.GetMaxElementOrder() != h1.GetMaxElementOrder():
-                continue
-            b = blocks[0]
-            SV = MfemHelpers.injection(comm, n, b.offset, b.offset + b.size)
-            AS = mfem.ParMult(A, SV)
-            ww, uw = mfem.Vector(), mfem.Vector()
-            mfem.ParMult(AS.Transpose(), AS).GetDiag(ww)
-            mfem.ParMult(AG.Transpose(), AS).GetDiag(uw)
-            w, c = np.asarray(ww.GetDataArray()).copy(), np.asarray(uw.GetDataArray()).copy()
-            alpha = np.divide(-c, w, out=np.zeros_like(w), where=w > 0.0)
-            residual = uu + 2.0 * alpha * c + alpha ** 2 * w
-            mask = ~plain & (w > 0.0) & (uu > 0.0) & (residual <= cls.COUPLED_TOL ** 2 * uu)
-            if comm.allreduce(int(mask.sum())):
-                return SV, alpha, mask
-        return None
-
-    def clean(self, b: Any, ess_list: Any) -> None:
-        """Make a right-hand side orthogonal to the kernel gradients, in place. Collective.
-
-        Args:
-            b: The eliminated right-hand side (its essential rows hold the fixed values: kept).
-            ess_list: The essential DOFs, as an mfem.intArray.
-        """
-        if not self.parts:
-            return
-        ess = np.asarray(ess_list.GetDataArray()) if ess_list.Size() else np.zeros(0, dtype=np.int32)
-        for GkT, MG, cg, _ in self.parts:
-            y = mfem.Vector(GkT.Height())
-            GkT.Mult(b, y)
-            psi = mfem.Vector(GkT.Height())
-            psi.Assign(0.0)
-            cg.Mult(y, psi)
-            c = mfem.Vector(b.Size())
-            MG.Mult(psi, c)
-            correction = np.asarray(c.GetDataArray())
-            correction[ess] = 0.0
-            b.GetDataArray()[:] -= correction
-
-
 class NonlinearSystem(System):
     """MFEM's NewtonSolver on R(u) = K u + C v(u) + M a(u) - F with the tangent K_t + c_v C_t + c_a M_t: converged
     when ||R|| <= newton_rel_tol times the largest residual of the analysis so far (``max_residual``: of the steps
@@ -867,10 +770,11 @@ class NonlinearSystem(System):
     newton_abs_tol: the test of pyTEC3D 0.5 (libMesh's relative residual tolerance), which a step near steady state,
     of a small residual, does not hold to round-off."""
 
+    nonlinear: ClassVar[bool] = True
     #: not by default: Newton (undamped) may diverge from the extrapolated state where it converges from the previous
     #: one (bean_slab, a power law of exponent 100 at the field reversal: MFEM aborts on the NaN), though it saves a
     #: quarter to a third of the iterations elsewhere
-    EXTRAPOLATE = False
+    EXTRAPOLATE: ClassVar[bool] = False
 
     def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0,
                  newton_rel_tol: float = 1e-10, newton_abs_tol: float = 0.0, newton_max_iter: int = 20,
@@ -897,14 +801,11 @@ class NonlinearSystem(System):
         #: The outcome of the last Newton solve.
         self.newton_info: SolveInfo | None = None
         #: The step being solved: its scheme and history (h_v, h_a).
-        self._step: tuple[TimeScheme, Any, Any] | None = None
-        #: The forms (C, M) whose residual is the rate of a law output (see the module).
-        self.output_rates: tuple[str, ...] = ()
+        self.step_state: tuple[TimeScheme, Any, Any] | None = None
+        #: The forms whose residual is the rate of a law output (_newton.py), found when the model is loaded.
+        self.output_rates: OutputRates | None = None
         #: The largest residual norm of the analysis so far: the reference of the relative test.
         self.max_residual = 0.0
-        #: Per output-rate form, Q(u_n), Q'_n, Q''_n at the start of the step (None: from the state at the first
-        #: step).
-        self._outputs: dict[str, list[Any]] | None = None
         super().__init__(formulation, order, out_of_plane_length, **kwargs)
 
     def _forms(self, model: Model, coefficients: Coefficients) -> Forms:
@@ -912,82 +813,13 @@ class NonlinearSystem(System):
         self.laws = Laws(model, coefficients)
         return Forms(model, coefficients)
 
-    def load_model(self, model: Model, forms: Forms | None = None, comm: Any = None) -> None:
-        """Load a model (see :meth:`System.load_model`), then find its output-rate forms.
+    def _loaded(self) -> None:
+        """Find the output-rate forms of the loaded model.
 
         Raises:
-            SolveError: See :meth:`System.load_model`; also if a form has law coefficients of inputs with and
-                without rates.
+            SolveError: If a form has law coefficients of inputs with and without rates.
         """
-        super().load_model(model, forms, comm)
-        self.output_rates = self._output_rate_forms()
-
-    def _output_rate_forms(self) -> tuple[str, ...]:
-        """The forms (C, M) whose law coefficients are all of laws of inputs without rates (H, B, Jt = curl(T)): their
-        residual is the rate of the law output. A form with coefficients of both kinds is not supported."""
-        if self.laws is None or not self.laws.selections:
-            return ()
-        etype = self.model.element_type
-        # (replaced coefficient, region attribute) -> whether the law there reads rates
-        reads_rates: dict[tuple[str, int], bool] = {}
-        for law in self.laws.selections:
-            rates = any(t.operand is not None and t.operand.dt > 0
-                        for name in law.inputs for r in law.regions
-                        for t in etype.law_input(name).terms.get(r.domain, ()))
-            for c, tangent in law.coefficients.items():
-                for name in (c, c + "_t") if tangent else (c,):
-                    reads_rates.update({(name, r.attribute): rates for r in law.regions})
-        out = []
-        for form in ("C", "M"):
-            if form not in etype.forms():
-                continue
-            kinds = set()
-            for term in etype.form_terms(form):
-                for r in (r for r in self.model._regions if r.domain in term.domains):
-                    leaves = self.forms.coefficients.closure(etype, term.coeff, r)[1]
-                    kinds |= {reads_rates[(n, r.attribute)] for n in leaves if (n, r.attribute) in reads_rates}
-            if len(kinds) > 1:
-                raise SolveError(f"{etype.name} {form}: coefficients of laws of inputs with and without rates")
-            if kinds == {False}:
-                out.append(form)
-        return tuple(out)
-
-    @staticmethod
-    def _rate_coefficients(scheme: TimeScheme, order: int) -> tuple[float, float, float, float]:
-        """(c, hu, hv, ha) of the first (order 1) or second rate of the time scheme."""
-        if order == 1:
-            return scheme.c_v, scheme.hu_v, scheme.hv_v, scheme.ha_v
-        return scheme.c_a, scheme.hu_a, scheme.hv_a, scheme.ha_a
-
-    def _output_history(self) -> dict[str, list[Any]]:
-        """Q(u_n), Q'_n, Q''_n of the output-rate forms: kept from the previous step, else (the first step) from the
-        state: Q = C(u) u, its rates C_t(u) v and C_t(u) a (the law at the state)."""
-        if self._outputs is None:
-            self.laws.update((self.x, self.v, self.a))
-            self.forms.update()
-            self._outputs = {form: [self.forms.apply(form, self.x), self.forms.apply(form + "_t", self.v),
-                                    self.forms.apply(form + "_t", self.a)] for form in self.output_rates}
-        return self._outputs
-
-    def _store_outputs(self, scheme: TimeScheme) -> None:
-        """Q(u), Q', Q'' at the end of the step (the forms at the solution: NewtonSolver's last residual is at its
-        final iterate); Q' = Q'' = 0 after a static step, as v and a."""
-        if not self.output_rates:
-            return
-        old = self._outputs
-        new = {}
-        for form in self.output_rates:
-            q = self.forms.apply(form, self.x)
-            rates = []
-            for order in (1, 2):
-                r = self.layout.vector()
-                if not scheme.static:
-                    c, hu, hv, ha = self._rate_coefficients(scheme, order)
-                    Q, Qv, Qa = (w.GetDataArray() for w in old[form])
-                    r.GetDataArray()[:] = c * q.GetDataArray() + hu * Q + hv * Qv + ha * Qa
-                rates.append(r)
-            new[form] = [q, *rates]
-        self._outputs = new
+        self.output_rates = OutputRates(self)
 
     def update(self, x: Any) -> None:
         """Evaluate the laws at an iterate and re-evaluate the coefficients, before an assembly. Collective.
@@ -996,7 +828,7 @@ class NonlinearSystem(System):
             x: The iterate (its rates v(x), a(x) by the step's scheme).
         """
         if self.laws is not None and self.laws.selections:
-            scheme, h_v, h_a = self._step
+            scheme, h_v, h_a = self.step_state
             u = np.asarray(x.GetDataArray())
             v, a = self.layout.vector(), self.layout.vector()
             v.GetDataArray()[:] = scheme.c_v * u + h_v.GetDataArray()
@@ -1014,7 +846,7 @@ class NonlinearSystem(System):
         Returns:
             R, a block vector of true DOFs.
         """
-        scheme, h_v, h_a = self._step
+        scheme, h_v, h_a = self.step_state
         u = x.GetDataArray()
         r = self.forms.vector("F")
         data = r.GetDataArray()
@@ -1023,10 +855,8 @@ class NonlinearSystem(System):
         for form, c, h, order in (("C", scheme.c_v, h_v, 1), ("M", scheme.c_a, h_a, 2)):
             if not c:
                 continue
-            if form in self.output_rates:   # the rate of Q(u) = C(u) u by the time scheme
-                _, hu, hv, ha = self._rate_coefficients(scheme, order)
-                Q, Qv, Qa = (w.GetDataArray() for w in self._outputs[form])
-                data += c * self.forms.apply(form, x).GetDataArray() + hu * Q + hv * Qv + ha * Qa
+            if form in self.output_rates.forms:   # the rate of Q(u) = C(u) u by the time scheme
+                data += self.output_rates.rate(form, scheme, order, x)
                 continue
             rate = self.layout.vector()
             rate.GetDataArray()[:] = c * u + h.GetDataArray()
@@ -1044,11 +874,11 @@ class NonlinearSystem(System):
         Returns:
             The HypreParMatrix (its eliminated part kept with it).
         """
-        J = self.forms.combined(self.weights(self._step[0], tangent=True))
+        J = self.forms.combined(self.weights(self.step_state[0], tangent=True))
         J._eliminated = J.EliminateRowsCols(MfemHelpers.int_array(ess))
         return J
 
-    def solve(self, dt: float | None = None) -> Any:
+    def _solve(self, dt: float | None) -> Any:
         """Solve a step by Newton's method (see :meth:`System.solve`).
 
         Raises:
@@ -1061,42 +891,19 @@ class NonlinearSystem(System):
         report = self.start_report(scheme, dt, ess)
         report.matrix = "tangent per iteration"
         h_v, h_a = self.history(scheme)
-        if self.output_rates and not scheme.static:
-            self._output_history()
-        self._step = (scheme, h_v, h_a)
+        self.output_rates.start(scheme)
+        self.step_state = (scheme, h_v, h_a)
         # PyMFEM does not keep the operator and the solver of a NewtonSolver alive: held here during the solve
-        residual = _Residual(self, ess)
+        residual = Residual(self, ess)
         if not scheme.static:
             report.start = "previous solution"
         if self.predicts(scheme, dt):
-            # the residual at the previous solution, the start without extrapolation, enters the reference of the
-            # test (a better guess is not held to a stricter test); the extrapolated state is kept only if its residual
-            # is finite and smaller (a steep law - a power law of high exponent - may overflow beyond the previous
-            # state), and stays out of the reference
-            x.GetDataArray()[ess] = values
-            previous = np.array(x.GetDataArray(), copy=True)
-            norms = []
-            for k in range(2):
-                if k:
-                    self.predict(scheme, dt)
-                    x.GetDataArray()[ess] = values
-                r = mfem.Vector(x.Size())
-                residual.record = not k
-                residual.Mult(x, r)
-                norms.append(self.norm(r))
-            residual.record = True
-            if not np.isfinite(norms[1]) or norms[1] >= norms[0]:
-                x.GetDataArray()[:] = previous
-                LOGGER.debug("Extrapolated start rejected: ||R|| %.3e, at the previous solution %.3e.", norms[1],
-                             norms[0])
-            else:
-                report.start = "extrapolated"
+            self._start(scheme, dt, residual, ess, values)
         x.GetDataArray()[ess] = values
         solver = self.linear_solver(singular=self.singular(scheme), weights=self.weights(scheme, tangent=True))
         residual.watch(solver, report)
         if self.newton_line_search:   # (the trial residuals of the line search: recorded nowhere)
-            trial = _Residual(self, ess)
-            trial.record = False
+            trial = Residual(self, ess, record=False)
             newton = Native.backtracking_newton(self.model.mesh, trial, self.newton_line_search)
         else:
             newton = mfem.NewtonSolver(self.comm)
@@ -1125,92 +932,30 @@ class NonlinearSystem(System):
         report.newton_tolerance = max(self.newton_abs_tol, self.newton_rel_tol * max(reference, first))
         if not self.newton_info.converged:
             raise SolveError(f"Newton did not converge: {self.newton_info}")
-        self._store_outputs(scheme)
+        self.output_rates.store(scheme)
         self.advance(scheme, h_v, h_a, dt)
         return x
 
-
-class _Residual(mfem.Operator):
-    """The residual of a nonlinear system as an MFEM operator on its unknowns: Mult(x) = R(x) (the coefficients
-    updated at x), GetGradient(x) = the eliminated tangent at x (NewtonSolver calls it after Mult at the same x)."""
-
-    def __init__(self, system: NonlinearSystem, ess: np.ndarray) -> None:
-        """The residual of a step of a nonlinear system.
-
-        Args:
-            system: The system.
-            ess: The essential true DOFs of the block vector.
-        """
-        mfem.Operator.__init__(self, system.layout.size)
-        #: The system.
-        self.system = system
-        #: The essential true DOFs.
-        self.ess = ess
-        #: The last tangent (kept alive while the solver uses it).
-        self.J: Any = None
-        #: Whether the residual norms enter the system's max_residual.
-        self.record = True
-        #: The essential DOFs as an mfem.intArray.
-        self.ess_list = MfemHelpers.int_array(ess)
-        #: The linear solver of Newton's iterations and the step report receiving the iterates (None: not watched).
-        self.solver: Any = None
-        self.report: StepReport | None = None
-        #: The previous iterate (the step norms).
-        self.previous: np.ndarray | None = None
-
-    def watch(self, solver: Any, report: StepReport) -> None:
-        """Record Newton's iterates from now on: at every residual, ||R||, ||du|| and the linear iterations.
-
-        Args:
-            solver: The linear solver of Newton's iterations.
-            report: The step report.
-        """
-        self.solver, self.report = solver, report
-
-    def Mult(self, y: Any, r: Any) -> None:
-        """r = R(x) at x = y; the coefficients updated at x (MFEM's interface). Collective."""
-        start = time.perf_counter()
-        self._residual(y, r)
-        report = self.report
-        if not self.record and report is None:
-            return
-        norm = self.system.norm(r)
-        if self.record:
-            self.system.max_residual = max(self.system.max_residual, norm)
-        if report is None:
-            return
-        y_data = np.asarray(y.GetDataArray())
-        if self.previous is None:
-            report.newton.append((norm, float("nan"), 0))
-            self.previous = y_data.copy()
+    def _start(self, scheme: TimeScheme, dt: float, residual: Residual, ess: np.ndarray, values: np.ndarray) -> None:
+        """The start of a transient step: the state extrapolated, kept only if its residual is finite and smaller than
+        at the previous solution (a steep law - a power law of high exponent - may overflow beyond the previous state).
+        The residual at the previous solution enters the reference of the test (a better guess is not held to a
+        stricter test); the extrapolated one does not. Collective."""
+        x = self.x
+        x.GetDataArray()[ess] = values
+        previous = np.array(x.GetDataArray(), copy=True)
+        norms = []
+        for k in range(2):
+            if k:
+                self.predict(scheme, dt)
+                x.GetDataArray()[ess] = values
+            r = mfem.Vector(x.Size())
+            residual.record = not k
+            residual.Mult(x, r)
+            norms.append(self.norm(r))
+        residual.record = True
+        if not np.isfinite(norms[1]) or norms[1] >= norms[0]:
+            x.GetDataArray()[:] = previous
+            LOGGER.debug("Extrapolated start rejected: ||R|| %.3e, at the previous solution %.3e.", norms[1], norms[0])
         else:
-            self.previous -= y_data   # (the step: one global reduction)
-            d = float(np.sqrt(self.system.comm.allreduce(float(self.previous @ self.previous))))
-            report.newton.append((norm, d, int(self.solver.GetNumIterations())))
-            self.previous[:] = y_data
-            if Log.enabled(logging.DEBUG):
-                k, (norm, step, its) = len(report.newton) - 1, report.newton[-1]
-                LOGGER.debug("Newton iterate %d: ||R|| %.3e, ||du|| %.3e, %d linear iterations.", k, norm, step, its)
-        report.timings["residuals"] = report.timings.get("residuals", 0.0) + time.perf_counter() - start
-
-    def _residual(self, x: Any, r: Any) -> None:
-        """r = R(x); the coefficients updated at x. Collective."""
-        self.system.update(x)
-        r.GetDataArray()[:] = self.system.residual(x, self.ess).GetDataArray()
-        # without the part of the loads in the gradient kernel of the Jacobian (an inconsistent source: no iterate
-        # removes it, and the curl-curl Newton steps break PCG down), as the linear systems' right-hand sides
-        system, weights = self.system, self.system.weights(self.system._step[0], tangent=True)
-        kernel = system.gradient_kernel(lambda: system.jacobian(self.ess), self.ess, weights)
-        kernel.clean(r, self.ess_list)
-        if self.report is not None:
-            self.report.kernel = kernel.size
-
-    def GetGradient(self, y: Any) -> Any:
-        """The eliminated tangent at x (MFEM's interface: called after Mult at the same y). Collective."""
-        start = time.perf_counter()
-        self.J = self.system.jacobian(self.ess)   # kept alive while the solver uses it
-        self.system.current_matrix = self.J
-        if self.report is not None:
-            self.report.timings["tangents"] = self.report.timings.get("tangents", 0.0) + time.perf_counter() - start
-        return self.J
-
+            self.report.start = "extrapolated"

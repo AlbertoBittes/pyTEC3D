@@ -90,7 +90,7 @@ Material and element data
    * - :math:`t`
      - ``out_of_plane_length``
      - Out-of-plane length of a planar 2D model, or the fraction of the revolution of an axisymmetric one (default 1;
-       ``Solver(..., out_of_plane_length=)``).
+       ``LinearSystem(..., out_of_plane_length=)``).
    * - :math:`L`
      - (derived)
      - Out-of-plane length of a 2D element (``dl`` in the element library): :math:`L=t` (planar), :math:`L=2\pi r\,t` (axisymmetric).

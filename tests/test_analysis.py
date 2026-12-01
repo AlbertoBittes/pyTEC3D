@@ -1,12 +1,12 @@
-"""The solver (pytec3d.solver): load_model, the time step of main's API, probes and integrals (selection.py)."""
+"""The system (pytec3d.system): load_model, the time step of main's API, probes and integrals (selection.py)."""
 
 import numpy as np
 import pytest
 from fem_models import cartesian_model
 
 from pytec3d import selection as sel
-from pytec3d.errors import ModelError
-from pytec3d.solver import Solver
+from pytec3d.errors import ModelError, SolveError
+from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
 
@@ -14,44 +14,44 @@ AIR = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
 MU0 = 4e-7 * np.pi
 
 
-def _potential(solver):
+def _potential(system):
     """A_z = 0 at x = 0, 1 at x = 1 on the loaded model (boundary attributes 4 and 2): A_z = x, B = (0, -1, 0)."""
-    sel.set_boundary_condition(solver, "A_z", 0.0, boundary=4)
-    sel.set_boundary_condition(solver, "A_z", 1.0, boundary=2)
+    sel.set_boundary_condition(system, "A_z", 0.0, boundary=4)
+    sel.set_boundary_condition(system, "A_z", 1.0, boundary=2)
 
 
 def _solved(lz=1.0, order=2):
-    solver = Solver("Elem0", order=order, out_of_plane_length=lz)
-    solver.load_model(cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=AIR, n=4))
-    _potential(solver)
-    solver.time_step["transient_effects"] = False
-    solver.time_step["time"] = 0.5
-    solver.solve()
-    return solver
+    system = LinearSystem("Elem0", order=order, out_of_plane_length=lz)
+    system.load_model(cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=AIR, n=4))
+    _potential(system)
+    system.time_step["transient_effects"] = False
+    system.time_step["time"] = 0.5
+    system.solve()
+    return system
 
 
 def test_time_step_static_and_transient():
-    solver = _solved()
-    assert solver.time == 0.5   # a static step: the time becomes the step's
-    solver.time_step.update(transient_effects=True, time=0.75)
-    solver.solve()              # a transient step from 0.5 to 0.75 (no conductor: the same field)
-    assert np.isclose(solver.time, 0.75)
+    system = _solved()
+    assert system.time == 0.5   # a static step: the time becomes the step's
+    system.time_step.update(transient_effects=True, time=0.75)
+    system.solve()              # a transient step from 0.5 to 0.75 (no conductor: the same field)
+    assert np.isclose(system.time, 0.75)
     with pytest.raises(ModelError, match="must be later"):
-        solver.solve()          # to 0.75 again
-    solver.time_step["dt"] = 1.0
+        system.solve()          # to 0.75 again
+    system.time_step["dt"] = 1.0
     with pytest.raises(ModelError, match="unknown keys"):
-        solver.solve()
+        system.solve()
 
 
 def test_probes():
-    solver = _solved()
+    system = _solved()
     points = np.array([[0.1, 0.2, 0.0], [0.55, 0.9, 0.0], [0.97, 0.03, 0.0], [2.0, 0.5, 0.0]])
-    a = sel.get_values_at(solver, "A_z", points)                      # a block: on its own space
+    a = sel.get_values_at(system, "A_z", points)                      # a block: on its own space
     assert np.allclose(a[:3], points[:3, 0]) and np.isnan(a[3])         # NaN outside the mesh
-    assert np.allclose(sel.get_values_at(solver, "A", points[:3]), np.stack([0 * points[:3, 0]] * 2
+    assert np.allclose(sel.get_values_at(system, "A", points[:3]), np.stack([0 * points[:3, 0]] * 2
                                                                              + [points[:3, 0]], axis=1))
-    assert np.allclose(sel.get_values_at(solver, "B", points[:3], component=1), -1.0)   # an output field
-    assert np.allclose(sel.get_values_at(solver, "H", points[:3], component="magnitude"), 1 / MU0)
+    assert np.allclose(sel.get_values_at(system, "B", points[:3], component=1), -1.0)   # an output field
+    assert np.allclose(sel.get_values_at(system, "H", points[:3], component="magnitude"), 1 / MU0)
 
 
 def test_probes_on_a_mixed_mesh():
@@ -72,57 +72,57 @@ def test_probes_on_a_mixed_mesh():
     for x, attribute in ((0.0, 4), (1.0, 2)):   # (MFEM's generated boundary: attribute 1) the sides x = 0, x = 1
         sel.select_position(model, 0, (x - 1e-9, x + 1e-9), location="boundary")
         sel.set_attribute(model, attribute, location="boundary")
-    solver = Solver("Elem0", order=2)
-    solver.load_model(model)
-    _potential(solver)
-    solver.time_step["transient_effects"] = False
-    solver.solve()
+    system = LinearSystem("Elem0", order=2)
+    system.load_model(model)
+    _potential(system)
+    system.time_step["transient_effects"] = False
+    system.solve()
     points = np.array([[0.2, 0.3, 0.0], [0.8, 0.6, 0.0]])
-    assert np.allclose(sel.get_values_at(solver, "B", points), [[0.0, -1.0, 0.0]] * 2)
+    assert np.allclose(sel.get_values_at(system, "B", points), [[0.0, -1.0, 0.0]] * 2)
 
 
 def test_outputs_follow_the_loads_of_each_step():
     """Jt of a stranded conductor is its Js: the value set before each step."""
-    solver = Solver("Elem0", order=1)
+    system = LinearSystem("Elem0", order=1)
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
-    model = solver.load_model(cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"), data=data, n=4))
+    model = system.load_model(cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"), data=data, n=4))
     sel.set_boundary_condition(model, "A", 0.0, boundary=[1, 2, 3, 4])
-    solver.time_step["transient_effects"] = False
+    system.time_step["transient_effects"] = False
     point = np.array([[0.25, 0.5, 0.0]])
     for js in (1.0, 3.0):
         sel.select_attribute(model, 2)
         sel.set_load(model, "Js", [0.0, 0.0, js])
-        solver.solve()
-        assert np.allclose(sel.get_values_at(solver, "Jt", point, component=2), js)
+        system.solve()
+        assert np.allclose(sel.get_values_at(system, "Jt", point, component=2), js)
 
 
 @pytest.mark.parametrize("lz", [1.0, 0.25])
 def test_integrals(lz):
     """Over the selected elements, with the out-of-plane length: int B_y = -lz (area 1), int B.H = lz / mu0; over x <
     0.5 only half."""
-    solver = _solved(lz=lz)
-    model = solver.model
+    system = _solved(lz=lz)
+    model = system.model
     sel.select_all(model, "elem")
-    assert np.isclose(sel.integrate(solver, "B", component=1), -lz)
-    assert np.allclose(sel.integrate(solver, "B"), [0.0, -lz, 0.0])
-    energy = sel.integrate(solver, lambda v: (v["B"] * v["H"]).sum(axis=1), fields=("B", "H"))
+    assert np.isclose(sel.integrate(system, "B", component=1), -lz)
+    assert np.allclose(sel.integrate(system, "B"), [0.0, -lz, 0.0])
+    energy = sel.integrate(system, lambda v: (v["B"] * v["H"]).sum(axis=1), fields=("B", "H"))
     assert np.isclose(energy, lz / MU0)
     sel.select_attribute(model, 2)                  # x < 0.5
-    assert np.isclose(sel.integrate(solver, "A_z"), lz * 0.125)         # int_0^0.5 x dx
+    assert np.isclose(sel.integrate(system, "A_z"), lz * 0.125)         # int_0^0.5 x dx
 
 
 def test_options_and_model_state():
-    with pytest.raises(ModelError, match="nonlinear analysis"):
-        Solver("Elem0", newton_max_iter=3).load_model(cartesian_model(2, data=AIR))
-    solver = Solver("Elem0")
+    with pytest.raises(TypeError, match="newton_max_iter"):   # (Newton's options: NonlinearSystem only)
+        LinearSystem("Elem0", newton_max_iter=3)
+    system = LinearSystem("Elem0")
     with pytest.raises(ModelError, match="no model loaded"):
-        solver.solve()
+        system.solve()
     model = cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=AIR)
     assert not model.distributed
-    solver.load_model(model)
+    system.load_model(model)
     assert model.distributed and model.loaded.element_type.name == "Elem0"
-    with pytest.raises(ModelError, match="has a model already"):
-        solver.load_model(model)
+    with pytest.raises(SolveError, match="has a model already"):
+        system.load_model(model)
 
 
 def test_probes_of_cylindrical_components():
@@ -130,7 +130,7 @@ def test_probes_of_cylindrical_components():
     field A = e_phi = (-y, x, 0) / r (A_phi = 1: in the space) at points off the axis."""
     from fem_models import project
 
-    from pytec3d._system import LinearSystem
+    from pytec3d.system import LinearSystem
     model = cartesian_model(3, 7, domains=("NON_CONDUCTING",) * 2, data=AIR, vertices=lambda x: x + [1.0, 0.5, 0.0])
     system = LinearSystem.of(model)
     e_phi = lambda p: np.array([-p[1], p[0], 0.0]) / np.hypot(p[0], p[1])   # noqa: E731

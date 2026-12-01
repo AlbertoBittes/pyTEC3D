@@ -3,12 +3,12 @@ A-V, T-PHI, and A with the circuit scalars VOLT, EMF (one unknown per coil)."""
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, fix, project
+from fem_models import cartesian_model, fix, project, step
 
 from pytec3d import selection as sel
 from pytec3d._fieldsplit import FieldSplit
 from pytec3d._mfem import MPI, mfem
-from pytec3d._system import LinearSystem, NonlinearSystem
+from pytec3d.system import LinearSystem, NonlinearSystem
 
 pytest.importorskip("numba")
 
@@ -37,7 +37,7 @@ def test_nodal_a_v(cls):
     fix(model, "V", [5], 3.0)                     # x = 0: a face of the conductor x < 0.5
     system = cls.of(model)
     assert [r[0] for r in FieldSplit.field_ranges(system)] == ["A", "V"]
-    system.solve()
+    step(system)
     xe = project(system.forms, {"A": lambda p: np.array([0.0, 0.0, p[0]]), "V": lambda p: 3.0}).GetDataArray()
     active = np.ones(model._layout.size, dtype=bool)
     v = model._layout.block("V")
@@ -53,7 +53,7 @@ def test_planar_t_phi_step():
     model = cartesian_model(2, 4, domains=("HARD_MAGNETIC", "SOLID_CONDUCTOR"), data=data, n=4)
     fix(model, "PHI", [1, 2, 3, 4], 0.0)
     system = LinearSystem.of(model)
-    system.solve(1e-3)
+    step(system, 1e-3)
     assert system.info.converged and _residual(system) <= 1e-7
 
 
@@ -92,7 +92,7 @@ def test_coils_get_one_unknown_per_global_field():
     av.Mult(ones, z)   # the sum of both coils' columns: 2 x -5
     assert np.isclose(MPI.COMM_WORLD.allreduce(float(np.asarray(z.GetDataArray()).sum())), -10.0)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0])
-    system.solve(1e-3)
+    step(system, 1e-3)
     assert system.info.converged and _residual(system) <= 1e-7
     emf = _global(system, "EMF")
     assert emf.shape == (2,) and np.all(np.isfinite(emf))
@@ -107,7 +107,7 @@ def test_edge_a_v_with_air():
                                boundary=[1, 2, 3, 4, 5, 6])
     sel.set_boundary_condition(model, "V", 0.0, boundary=5)            # x = 0: a face of the conductor (its gauge)
     system = LinearSystem.of(model)
-    system.solve(1e-3)
+    step(system, 1e-3)
     assert system.info.converged and _residual(system) <= 1e-9
 
 
@@ -120,7 +120,7 @@ def test_circuit_coupled_conductor_gets_one_voltage():
     system = LinearSystem.of(model)
     assert system.layout.fields["V"].instances == (2,)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0])
-    system.solve(1e-3)
+    step(system, 1e-3)
     assert system.info.converged and _residual(system) <= 1e-7
     v = _global(system, "V")
     assert v.shape == (1,) and np.isfinite(v[0]) and abs(v[0]) > 0.0

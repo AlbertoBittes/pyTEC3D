@@ -26,7 +26,7 @@ Every element has one material, its MFEM attribute (an integer >= 1). The model 
   element frames (:doc:`frames_and_periodicity`);
 * ``nonlinear_laws``: per material id, a law of the element library and its curves, e.g. a B-H curve
   ``{"type": "bh_curve", "H": [...], "B": [...]}`` or a power law ``{"type": "power_law", "J": [...], "E": [...]}``
-  (:doc:`element_library`); the solver needs ``nonlinear=True``.
+  (:doc:`element_library`); they need a ``NonlinearSystem``.
 
 .. code-block:: python
 
@@ -68,4 +68,4 @@ Refinement
 
 ``model.refine(elements)`` refines the mesh in place (all or the given elements, non-conforming by default), carrying
 the element arrays (MFEM's transfer operators), the attributes and the boundary elements; the selection is cleared, and
-a solver is made again.
+a system is made again.

@@ -1,14 +1,16 @@
-The solver
+The system
 ==========
 
-A :class:`~pytec3d.solver.Solver` is an analysis: the formulation, the loaded model, the steps and the results.
+A system is an analysis: the formulation, the loaded model, the steps and the results.
+:class:`~pytec3d.system.LinearSystem` solves the linear formulations, :class:`~pytec3d.system.NonlinearSystem`
+Newton's method on the nonlinear laws of the model data; both are a :class:`~pytec3d.system.System`.
 
 .. code-block:: python
 
-   solver = Solver("Elem8", order=1, nonlinear=False, rel_tol=1e-10)
-   solver.load_model(model)            # or a path to the model files
+   system = LinearSystem("Elem8", order=1, rel_tol=1e-10)
+   system.load_model(model)            # or a path to the model files
    ...
-   solver.close()                      # the run summary (also at exit; or: with Solver(...) as solver:)
+   system.close()                      # the run summary (also at exit; or: with LinearSystem(...) as system:)
 
 Formulation and order
 ---------------------
@@ -22,7 +24,7 @@ the axis of a 3D axisymmetric formulation (a cylindrical coordinate system).
 Steps
 -----
 
-``solver.time_step`` holds the step solved by the next ``solve()``:
+``system.time_step`` holds the step solved by the next ``solve()``:
 
 .. list-table::
    :widths: 25 75
@@ -38,10 +40,10 @@ Steps
 
 .. code-block:: python
 
-   solver.time_step.update(theta=1.0, transient_effects=True)
+   system.time_step.update(theta=1.0, transient_effects=True)
    for n in range(1, 31):
-       solver.time_step["time"] = 0.01 * n
-       solver.solve()
+       system.time_step["time"] = 0.01 * n
+       system.solve()
 
 A transient step starts from the previous solution, extrapolated by its rates when ``extrapolate=True``. The
 time-integrated unknowns (Elem2, Elem3, Elem9 - Elem11) have no stiffness row: a static step fixes them to zero.
@@ -49,7 +51,7 @@ time-integrated unknowns (Elem2, Elem3, Elem9 - Elem11) have no stiffness row: a
 Options
 -------
 
-Given to the solver:
+Given to the system:
 
 .. list-table::
    :widths: 30 70
@@ -61,15 +63,17 @@ Given to the solver:
    * - ``extrapolate``
      - start a transient step from the extrapolated state
    * - ``newton_rel_tol``, ``newton_abs_tol``, ``newton_max_iter``
-     - Newton's method (``nonlinear=True``): relative to the largest residual, absolute, iterations
+     - Newton's method (``NonlinearSystem`` only): relative to the largest residual, absolute, iterations
    * - ``newton_line_search``
      - the most halvings of a Newton step (a backtracking line search: the step halved until the residual decreases);
-       0: full steps
+       0: full steps (``NonlinearSystem`` only)
+   * - ``log_file``, ``root_only_output``
+     - the log file of the run (True: ``<name>.log``; a path; False: none), the prints of rank 0 only
 
 Nonlinear analyses
 ------------------
 
-``nonlinear=True`` solves each step by Newton's method on the nonlinear laws of the model data (:doc:`model`). For
+``NonlinearSystem`` solves each step by Newton's method on the nonlinear laws of the model data (:doc:`model`). For
 steep laws (superconductor power laws, n = 30 - 100) an absolute residual tolerance scaled to the problem, with the
 relative one off (``newton_rel_tol=1e-30``), and the line search (``newton_line_search=16``) keep Newton converging;
 ending a power-law table with a normal-state segment bounds the tangents of overshooting iterates.
@@ -77,5 +81,5 @@ ending a power-law table with a normal-state segment bounds the tangents of over
 Expert use
 ----------
 
-``solver.system`` is the discrete system: its block layout, forms and matrices (``system.forms.matrix("K")``), state
-(``x``, ``v``, ``a``) and the information of the last solves (``system.info``, ``system.newton_info``).
+The system is also the discrete system: its block layout, forms and matrices (``system.forms.matrix("K")``), state
+(``x``, ``v``, ``a``, ``time``) and the information of the last solves (``system.info``, ``system.newton_info``).

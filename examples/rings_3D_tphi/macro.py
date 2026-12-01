@@ -36,7 +36,7 @@ from mpi4py import MPI
 
 from pytec3d import selection as sel
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, LOWER, UPPER, LOWER_CUT, UPPER_CUT = 1, 2, 3, 4, 5
@@ -77,46 +77,46 @@ def analysis(connection: str) -> list[float]:
         cuts = (LOWER_CUT, UPPER_CUT)
 
     name = f"rings_3D_tphi_{connection}"
-    solver = Solver("Elem12", order=1, log_file=f"{name}.log")
-    solver.load_model(model)
-    comm = solver.model.comm
+    system = LinearSystem("Elem12", order=1, log_file=f"{name}.log")
+    system.load_model(model)
+    comm = system.model.comm
 
     # the gauges of each ring (n x T = 0 on its surface, PHI = 0 at its interior vertices), PHI = 0 on the box
     for ring, _, _, _, _, surface in RINGS:
-        sel.set_boundary_condition(solver, "T", 0.0, boundary=surface)
-        sel.select_attribute(solver, surface, location="boundary")
-        sel.select_attribute(solver, ring)
-        sel.nsle(solver)
-        sel.nslb(solver, mode="u")
-        sel.set_dof_value(solver, "PHI", 0.0, location="vertex")
-    sel.set_boundary_condition(solver, "PHI", 0.0, boundary=1)
+        sel.set_boundary_condition(system, "T", 0.0, boundary=surface)
+        sel.select_attribute(system, surface, location="boundary")
+        sel.select_attribute(system, ring)
+        sel.nsle(system)
+        sel.nslb(system, mode="u")
+        sel.set_dof_value(system, "PHI", 0.0, location="vertex")
+    sel.set_boundary_condition(system, "PHI", 0.0, boundary=1)
     # the drive: the voltage around the loop of each cut
     for cut in cuts:
-        sel.set_point_load(solver, "VLTG", VOLTAGE, material=cut)
+        sel.set_point_load(system, "VLTG", VOLTAGE, material=cut)
 
     def cut_current(cut: int) -> float:
-        sel.select_attribute(solver, cut)
-        values = sel.get_selection_values(solver, "ICUT")
+        sel.select_attribute(system, cut)
+        values = sel.get_selection_values(system, "ICUT")
         return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
-    solver.time_step.update(theta=1.0, transient_effects=True)
+    system.time_step.update(theta=1.0, transient_effects=True)
     times = [0.02 * n for n in range(1, 11)] + [1000.0]
     for n, time in enumerate(times, start=1):
-        solver.time_step["time"] = time
-        solver.solve()
-        solver.write_output(os.path.join("output", name))
+        system.time_step["time"] = time
+        system.solve()
+        system.write_output(os.path.join("output", name))
         currents = [cut_current(cut) for cut in cuts]
         if comm.rank == 0:
             text = ", ".join(f"{c:.6g} A" for c in currents)
             print(f"{connection} step {n:2d}, t = {time:g} s: cut current(s) {text}")
     # DC: the Joule power of both rings and V I
-    sel.select_attribute(solver, LOWER)
-    sel.select_attribute(solver, UPPER, mode="a")
-    power = sel.integrate(solver, lambda v: RHO * np.einsum("ij,ij->i", v["Jt"], v["Jt"]), ("Jt",))
+    sel.select_attribute(system, LOWER)
+    sel.select_attribute(system, UPPER, mode="a")
+    power = sel.integrate(system, lambda v: RHO * np.einsum("ij,ij->i", v["Jt"], v["Jt"]), ("Jt",))
     supplied = VOLTAGE * sum(currents)
     if comm.rank == 0:
         print(f"{connection} DC: Joule power {power:.6g} W, V I = {supplied:.6g} W (ratio {power / supplied:.6f})")
-    solver.close()
+    system.close()
     return currents
 
 

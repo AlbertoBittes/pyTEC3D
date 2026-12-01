@@ -8,7 +8,7 @@ from fem_models import cartesian_model, project
 
 from pytec3d._mfem import MPI
 from pytec3d._output import Writer
-from pytec3d._system import LinearSystem
+from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
 
@@ -71,7 +71,7 @@ def test_files(tmp_path, fmt):
     system = LinearSystem.of(model)
     writer = Writer(system, "res", directory, format=fmt, fields=("B",))
     writer.write()
-    system.t = 0.5
+    system.time = 0.5
     writer.write()
     MPI.COMM_WORLD.Barrier()
     assert writer.cycle == 1

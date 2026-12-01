@@ -13,8 +13,8 @@
   a curvilinear one a rotation per element at its centre); its element loads (Js, ...) are in its frame too.
 * Model data: ``materials``, ``nonlinear_laws`` (per material id) - nothing else. The
   formulation (the element type), the order and the out-of-plane length are not model data: they are given to the
-  solver, which loads the model.
-* Loading (``Solver.load_model``): the formulation, the order and the out-of-plane length of the solver are fixed on
+  system, which loads the model.
+* Loading (``System.load_model``): the formulation, the order and the out-of-plane length of the system are fixed on
   the model; a serial model is distributed (MFEM's partitioning: the selection is cleared); the materials (ids and
   properties) and the coordinate systems are frozen from then on; the element loads of the formulation get their
   arrays. Loads and boundary conditions are set after, and may change between the steps.
@@ -68,7 +68,7 @@ class Region:
 
 @dataclass(frozen=True)
 class Loaded:
-    """What the solver fixes on the model it loads."""
+    """What the system fixes on the model it loads."""
 
     #: The formulation.
     element_type: _library.ElementType
@@ -101,7 +101,7 @@ class Model:
         """
         #: The model data: a checked copy (read-only once the model is loaded).
         self.data = self.check_data(data or {})
-        #: What the solver fixed on the model when it loaded it (None: not loaded).
+        #: What the system fixed on the model when it loaded it (None: not loaded).
         self.loaded: Loaded | None = None
         #: The data collection the model was read from (it owns the serial mesh: kept alive until loaded).
         self._source: Any = None
@@ -210,8 +210,8 @@ class Model:
         if unknown:
             hint = ""
             if "element_types" in unknown or "constants" in unknown:
-                hint = (" (the formulation and the order are given to the solver - Solver(formulation, order) -, the "
-                        "real constants are material properties, the domain is the material's 'domain')")
+                hint = (" (the formulation and the order are given to the system - LinearSystem(formulation, "
+                        "order) -, the real constants are material properties, the domain is the material's 'domain')")
             elif "dof_couplings" in unknown:
                 hint = " (the DOF couplings are retired: scalar DOFs per material, pytec3d.circuit)"
             elif "coordinate_systems" in unknown:
@@ -346,7 +346,7 @@ class Model:
 
         Every space is updated, every grid function too: the arrays and ``gridfunctions``; the boundary conditions
         are evaluated again on the new spaces (they are set on boundary attributes, which MFEM's refinement keeps).
-        Element attributes (the regions, the materials) are inherited by MFEM. The selection is cleared; a solver
+        Element attributes (the regions, the materials) are inherited by MFEM. The selection is cleared; a system
         must be made again.
 
         Args:
@@ -442,7 +442,7 @@ class Model:
 
     def _load(self, element_type: str | int | _library.ElementType, order: int = 1,
               out_of_plane_length: float = 1.0, comm: Any = None, axis: Any = None) -> None:
-        """Load the model into a system (Solver.load_model through its system). Once. Collective.
+        """Load the model into a system (System.load_model). Once. Collective.
 
         The formulation, order and out-of-plane length are fixed; the materials and the coordinate systems are frozen;
         the domains of the materials are checked; a serial model is distributed (the selection is cleared); the
@@ -491,9 +491,9 @@ class Model:
         self._dof_values = DofValues(self)
 
     def _require_loaded(self) -> Loaded:
-        """What the solver fixed on the model. Raises ModelError if the model is not loaded."""
+        """What the system fixed on the model. Raises ModelError if the model is not loaded."""
         if self.loaded is None:
-            raise ModelError("the model is not loaded: Solver.load_model(model) first (the formulation, the order)")
+            raise ModelError("the model is not loaded: System.load_model(model) first (the formulation, the order)")
         return self.loaded
 
     def _unloaded(self, what: str) -> None:

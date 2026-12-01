@@ -30,7 +30,7 @@ Periodic boundaries
 periodic: the selected vertices are identified with their images, shifted by (dx, dy, dz) in the coordinate system - a
 translation, or a rotation with a cylindrical system (dy in degrees). The fields are continuous through the cut (H1
 fields; edge fields by their circulations; H1 vector fields under a rotation need an axisymmetric formulation, their
-components cylindrical: ``Solver("Elem7", axis=cyl)``).
+components cylindrical: ``LinearSystem("Elem7", axis=cyl)``).
 
 .. code-block:: python
 

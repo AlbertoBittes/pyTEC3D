@@ -15,7 +15,7 @@
 #   of coil_2D_avoltemf_ferr.
 # Formulation: Elem8, order 1, nonlinear (Newton, to 1e-8 of the largest residual).
 # Loads and time history (theta = 1, dt = 1e-3 s: with the 1e-5 s of the nodal macro the conduction term
-#   sigma / dt of the edge formulation dominates the magnetic one by 7 orders, beyond the iterative solver):
+#   sigma / dt of the edge formulation dominates the magnetic one by 7 orders, beyond the iterative system):
 #   step 1 CURR = 15 A; step 2 VOLT = 10 kV.
 # Results: output/coil_3D_avoltemf_edge_ferr (ParaView), coil_3D_avoltemf_edge_ferr.log.
 #
@@ -30,7 +30,7 @@ from pytec3d import selection as sel
 from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.model import Model
 from pytec3d.periodic import PeriodicBoundary
-from pytec3d.solver import Solver
+from pytec3d.system import NonlinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COIL, PASSIVE, AIR, IRON = 23, 24, 21, 26
@@ -90,47 +90,47 @@ sel.nsle(model)
 ground = min(map(tuple, sel.positions(model, "vertex")[sel.selected(model, "vertex")]))
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 4. The solver: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
+# 4. The system: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
 # ---------------------------------------------------------------------------------------------------------------------
-solver = Solver("Elem8", order=1, nonlinear=True, newton_rel_tol=1e-8, rel_tol=1e-6)   # (inexact Newton steps)
-solver.load_model(model)
+system = NonlinearSystem("Elem8", order=1, newton_rel_tol=1e-8, rel_tol=1e-6)   # (inexact Newton steps)
+system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 5. The conditions: the tangential A = 0 on the far faces (no gauge: the solver handles the gradients of the edge
+# 5. The conditions: the tangential A = 0 on the far faces (no gauge: the system handles the gradients of the edge
 #    space); V = 0 at the grounding vertex
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(solver, "A", 0.0, boundary=FAR)
-sel.select_where(solver, lambda p: np.linalg.norm(p - np.array(ground), axis=1) < TOL, location="vertex")
-sel.set_dof_value(solver, "V", 0.0, location="vertex")
+sel.set_boundary_condition(system, "A", 0.0, boundary=FAR)
+sel.select_where(system, lambda p: np.linalg.norm(p - np.array(ground), axis=1) < TOL, location="vertex")
+sel.set_dof_value(system, "V", 0.0, location="vertex")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 6. The time history (backward Euler, dt = 1e-3 s): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
-solver.time_step.update(theta=1.0, transient_effects=True)
-comm = solver.model.comm
+system.time_step.update(theta=1.0, transient_effects=True)
+comm = system.model.comm
 
 
 def mean(name: str, material: int, component=None) -> float:
     """The mean over the elements of a material of an output field (summed over the ranks)."""
-    sel.select_attribute(solver, material)
-    values = sel.get_selection_values(solver, name, component=component)
+    sel.select_attribute(system, material)
+    values = sel.get_selection_values(system, name, component=component)
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
 for n, (time, drive) in enumerate([(1e-3, {"CURR": 15.0}), (2e-3, {"VOLT": 1e4})], start=1):
-    solver.time_step["time"] = time
+    system.time_step["time"] = time
     if "CURR" in drive:
-        sel.set_point_load(solver, "CURR", drive["CURR"], material=COIL)
-        sel.set_dof_value(solver, "VOLT", None, material=COIL)
+        sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)
+        sel.set_dof_value(system, "VOLT", None, material=COIL)
     else:
-        sel.set_point_load(solver, "CURR", None, material=COIL)
-        sel.set_dof_value(solver, "VOLT", drive["VOLT"], material=COIL)
-    solver.solve()
-    solver.write_output(os.path.join("output", "coil_3D_avoltemf_edge_ferr"))
+        sel.set_point_load(system, "CURR", None, material=COIL)
+        sel.set_dof_value(system, "VOLT", drive["VOLT"], material=COIL)
+    system.solve()
+    system.write_output(os.path.join("output", "coil_3D_avoltemf_edge_ferr"))
     # |J| = N I / S in the coil (its element means: a little off the coil current on the faceted elements)
     coil_current = mean("Jt", COIL, "magnitude") * 0.04 / 2000.0
     volt, emf = mean("VOLT", COIL), mean("EMF", COIL)   # (collective: on every rank)
     if comm.rank == 0:
         print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, VOLT = {volt:.6g} V, "
               f"EMF = {emf:.6g} V")
-solver.close()
+system.close()

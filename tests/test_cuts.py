@@ -10,7 +10,7 @@ from pytec3d import selection as sel
 from pytec3d._mfem import MPI, mfem
 from pytec3d.errors import LayoutError
 from pytec3d.model import Model
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
 
@@ -47,26 +47,26 @@ def _ring_model(side_z=0.5):
     return model
 
 
-def _solver(model):
-    solver = Solver("Elem12", order=1)
-    solver.load_model(model)
-    sel.set_boundary_condition(solver, "T", 0.0, boundary=40)
-    sel.set_boundary_condition(solver, "PHI", 0.0, boundary=1)
-    solver.time_step["transient_effects"] = False
-    return solver
+def _system(model):
+    system = LinearSystem("Elem12", order=1)
+    system.load_model(model)
+    sel.set_boundary_condition(system, "T", 0.0, boundary=40)
+    sel.set_boundary_condition(system, "PHI", 0.0, boundary=1)
+    system.time_step["transient_effects"] = False
+    return system
 
 
-def _leg_current(solver):
+def _leg_current(system):
     """int Jt_y over the straight part of the leg x in (2/3, 5/6), y in (1/3, 2/3): the current times 1/3."""
-    c = sel.positions(solver, "elem")
-    leg = (solver.model.materials == 2) & (c[:, 0] > 4 * H) & (np.abs(c[:, 1] - 0.5) < H)
-    sel.select_mask(solver, leg)
-    return sel.integrate(solver, "Jt", component=1) / (2 * H)
+    c = sel.positions(system, "elem")
+    leg = (system.model.materials == 2) & (c[:, 0] > 4 * H) & (np.abs(c[:, 1] - 0.5) < H)
+    sel.select_mask(system, leg)
+    return sel.integrate(system, "Jt", component=1) / (2 * H)
 
 
-def _icut(solver):
-    b = solver.system.layout.block("ICUT")
-    return float(MPI.COMM_WORLD.bcast(np.asarray(solver.system.x.GetDataArray())[b.offset:b.offset + b.size].copy(),
+def _icut(system):
+    b = system.layout.block("ICUT")
+    return float(MPI.COMM_WORLD.bcast(np.asarray(system.x.GetDataArray())[b.offset:b.offset + b.size].copy(),
                                       root=0)[0])
 
 
@@ -74,14 +74,14 @@ def _icut(solver):
 def test_current_drive(side_z):
     """ICUT fixed to I0 (static): the leg carries I0 (its sign: the side - the bottom face reverses it)."""
     I0 = 50.0
-    solver = _solver(_ring_model(side_z))
-    sel.set_dof_value(solver, "ICUT", I0, material=3)
-    solver.solve()
-    current = _leg_current(solver)
+    system = _system(_ring_model(side_z))
+    sel.set_dof_value(system, "ICUT", I0, material=3)
+    system.solve()
+    current = _leg_current(system)
     assert np.isclose(abs(current), I0, rtol=1e-6)
     sign = np.sign(current)
-    solver.close()
-    other = _solver(_ring_model(1.0 / 3.0 if side_z == 0.5 else 0.5))
+    system.close()
+    other = _system(_ring_model(1.0 / 3.0 if side_z == 0.5 else 0.5))
     sel.set_dof_value(other, "ICUT", I0, material=3)
     other.solve()
     assert np.isclose(_leg_current(other), -sign * I0, rtol=1e-6)
@@ -92,22 +92,22 @@ def test_voltage_drive():
     """VLTG = V around the loop (static, ICUT free): the steady current I = V / R, the Joule power int rho J^2 = V I
     (the energy balance of the discrete system); the leg carries I."""
     V = 1e-3
-    solver = _solver(_ring_model())
-    sel.set_point_load(solver, "VLTG", V, material=3)
-    solver.solve()
-    current = _icut(solver)
+    system = _system(_ring_model())
+    sel.set_point_load(system, "VLTG", V, material=3)
+    system.solve()
+    current = _icut(system)
     assert current != 0.0
-    sel.select_attribute(solver, 2)
-    power = sel.integrate(solver, lambda v: RHO * np.einsum("ij,ij->i", v["Jt"], v["Jt"]), ("Jt",))
+    sel.select_attribute(system, 2)
+    power = sel.integrate(system, lambda v: RHO * np.einsum("ij,ij->i", v["Jt"], v["Jt"]), ("Jt",))
     assert np.isclose(power, V * current, rtol=1e-6)
-    assert np.isclose(abs(_leg_current(solver)), abs(current), rtol=1e-6)
-    solver.close()
+    assert np.isclose(abs(_leg_current(system)), abs(current), rtol=1e-6)
+    system.close()
 
 
 def test_a_cut_needs_its_side():
     mesh = _ring_model()
     mesh._cuts.clear()
-    solver = Solver("Elem12", order=1)
+    system = LinearSystem("Elem12", order=1)
     with pytest.raises(LayoutError, match="no side"):
-        solver.load_model(mesh)
-        _ = solver.system.layout
+        system.load_model(mesh)
+        _ = system.layout

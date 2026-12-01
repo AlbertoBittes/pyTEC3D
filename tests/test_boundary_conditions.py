@@ -9,7 +9,7 @@ from fem_models import cartesian_model
 from pytec3d import selection as sel
 from pytec3d._mfem import mfem
 from pytec3d.errors import ModelError
-from pytec3d.solver import Solver
+from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
 
@@ -114,13 +114,13 @@ def test_errors():
 
 def test_solve():
     """A_z = 0 at x = 0, 1 at x = 1, natural elsewhere: A_z = x exactly (order 2), B = (0, -1)."""
-    solver = Solver("Elem0", order=2)
-    solver.load_model(cartesian_model(2, domains=AIR_DOMAINS, data=AIR, n=4))
-    sel.set_boundary_condition(solver, "A_z", 0.0, boundary=4)
-    sel.set_boundary_condition(solver, "A_z", 1.0, boundary=2)
-    solver.time_step["transient_effects"] = False
-    solver.solve()
-    gf = solver.system.gridfunction("A_z")
+    system = LinearSystem("Elem0", order=2)
+    system.load_model(cartesian_model(2, domains=AIR_DOMAINS, data=AIR, n=4))
+    sel.set_boundary_condition(system, "A_z", 0.0, boundary=4)
+    sel.set_boundary_condition(system, "A_z", 1.0, boundary=2)
+    system.time_step["transient_effects"] = False
+    system.solve()
+    gf = system.gridfunction("A_z")
     exact = mfem.ParGridFunction(gf.ParFESpace())
     x = mfem.ParGridFunction(gf.ParFESpace())
 
@@ -132,4 +132,4 @@ def test_solve():
     x.Assign(gf)
     x -= exact
     assert x.ComputeMaxError(mfem.ConstantCoefficient(0.0)) < 1e-9
-    solver.close()
+    system.close()

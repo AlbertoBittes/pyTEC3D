@@ -1,4 +1,4 @@
-"""The log of an analysis (Solver): its log file, the summary of the loaded model, a table per step, the run summary.
+"""The log of an analysis (System): its log file, the summary of the loaded model, a table per step, the run summary.
 
 As pyTEC3D 0.5 did (its Python log and its C++ solver tables):
 
@@ -9,18 +9,27 @@ As pyTEC3D 0.5 did (its Python log and its C++ solver tables):
   bounding box), the materials (``Model: materials``) and the unknowns (``Fields``: spaces, true DOFs);
 * per step: ``Step k solved`` (scheme, essential DOFs by block, step matrix set up or reused, start of
   the step, gradient kernel, linear solves, Newton, wall time by phase) and, for Newton, ``Newton iterations``;
-* at the end (Solver.close, or the exit of the interpreter): ``Run summary`` (a row per step) and ``Run totals``, and
+* at the end (System.close, or the exit of the interpreter): ``Run summary`` (a row per step) and ``Run totals``, and
   the steps as a CSV file next to the log file.
 
-The figures that need collective operations are computed on every rank; the tables are built on rank 0 only.
+The figures that need collective operations are computed on every rank; the tables are built on rank 0 only. The
+standard output of the other ranks is silenced while the log is open (``root_only_output``).
+
+``SolveInfo`` and ``StepReport`` are what a solve and a step of the system report to it.
 """
 
 from __future__ import annotations
 
+import atexit
 import csv
+import dataclasses
 import os
 import sys
 import time
+import weakref
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -30,8 +39,66 @@ from ._logging import Log
 from ._mfem import MPI, mfem
 from ._report import Report, Table
 
-#: The log of the solver.
-LOGGER = Log.get("pytec3d.solver")
+#: The log of the analyses.
+LOGGER = Log.get("pytec3d.system")
+
+
+@dataclass
+class SolveInfo:
+    """The outcome of an iterative solve (Krylov or Newton)."""
+
+    #: Whether it converged.
+    converged: bool
+    #: Its number of iterations.
+    iterations: int
+    #: The norm of its final residual (in the solver's test).
+    final_norm: float
+
+
+@dataclass
+class StepReport:
+    """What a step did, for the log and the run summary (``System.report``, made by ``solve``)."""
+
+    #: The time step (None: a static step).
+    dt: float | None
+    #: The time scheme: "static", "theta = 1", "Newmark beta = 0.25, gamma = 0.5".
+    scheme: str
+    #: The essential true DOFs (fixed and inactive) of each block, over all the ranks.
+    essential: dict[str, int] = dataclasses.field(default_factory=dict)
+    #: The step matrix: "set up", "reused" (linear systems), "tangent per iteration" (Newton).
+    matrix: str = "-"
+    #: The start of a transient step: "extrapolated", "previous solution" (extrapolation rejected or off), "-".
+    start: str = "-"
+    #: The discrete gradients the right-hand sides are made orthogonal to (the gradient kernel; 0: none).
+    kernel: int = 0
+    #: The number of linear solves.
+    linear_solves: int = 0
+    #: Their iterations, in all.
+    linear_iterations: int = 0
+    #: The final norm of the last linear solve (in its test).
+    linear_norm: float = float("nan")
+    #: Newton's iterates: (||R||, ||du||, linear iterations of the solve before; nan / 0 for the start).
+    newton: list[tuple[float, float, int]] = dataclasses.field(default_factory=list)
+    #: The tolerance of Newton's test on ||R|| (newton_rel_tol times the largest residual of the analysis, or
+    #: newton_abs_tol).
+    newton_tolerance: float = float("nan")
+    #: Whether the step converged.
+    converged: bool = False
+    #: The wall time of the phases of the step, by phase (seconds).
+    timings: dict[str, float] = dataclasses.field(default_factory=dict)
+
+    @contextmanager
+    def timed(self, phase: str) -> Iterator[None]:
+        """Add the wall time of a block to a phase.
+
+        Args:
+            phase: The phase.
+        """
+        start = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.timings[phase] = self.timings.get(phase, 0.0) + time.perf_counter() - start
 
 
 class RunLog:
@@ -49,12 +116,18 @@ class RunLog:
                                               "newton_iterations", "linear_solves", "linear_iterations",
                                               "linear_norm", "converged", "wall_seconds", "output", "phases")
 
-    def __init__(self, log_file: bool | str | os.PathLike = True) -> None:
+    #: The logs not closed yet: closed (their run summary) at the exit of the interpreter.
+    _open: ClassVar[weakref.WeakSet] = weakref.WeakSet()
+    #: Whether the exit hook is registered.
+    _hooked: ClassVar[bool] = False
+
+    def __init__(self, log_file: bool | str | os.PathLike = True, root_only_output: bool = True) -> None:
         """Create the log of an analysis; nothing is written until a model is loaded.
 
         Args:
             log_file: The log file: True for ``<name>.log`` in the working directory (unless ``PYTEC3D_LOG_FILE``
                 says otherwise), a path, or False for none.
+            root_only_output: Silence ``sys.stdout`` on the MPI ranks other than 0 until :meth:`close`.
 
         Raises:
             TypeError: If ``log_file`` is not a bool or a path.
@@ -75,6 +148,19 @@ class RunLog:
         self.counts_at_start = Log.counts()
         #: The true DOFs of the loaded model, over all the ranks.
         self.dofs = 0
+        #: The standard output replaced on the other ranks (restored by close).
+        self._saved_stdout: Any = None
+        #: Whether the log is closed.
+        self.closed = False
+        if root_only_output and Log.rank() != 0:
+            self._saved_stdout = sys.stdout
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - closed by close()
+        RunLog._open.add(self)
+        if not RunLog._hooked:
+            # after mpi4py's own exit hook is registered (it finalizes MPI): this one runs first
+            from ._mfem import MPI  # noqa: F401
+            atexit.register(RunLog._close_all)
+            RunLog._hooked = True
 
     # ---- the log file ------------------------------------------------------------------------------------------------
 
@@ -110,24 +196,38 @@ class RunLog:
         LOGGER.info("Logging to '%s'.", self.path)
 
     def close(self) -> None:
-        """Print the run summary (if a step was solved), write the steps CSV file and close the log file."""
+        """Print the run summary (if a step was solved), write the steps CSV file, close the log file and restore the
+        standard output. Idempotent; not collective (rank 0 prints)."""
+        if self.closed:
+            return
+        self.closed = True
+        RunLog._open.discard(self)
         try:
             if self.steps:
                 self.summary()
         finally:
             Log.close_file()
+            if self._saved_stdout is not None:
+                sys.stdout.close()
+                sys.stdout, self._saved_stdout = self._saved_stdout, None
+
+    @classmethod
+    def _close_all(cls) -> None:
+        """Close the logs left open (the exit of the interpreter)."""
+        for log in list(cls._open):
+            log.close()
 
     # ---- the loaded model --------------------------------------------------------------------------------------------
 
-    def load_summary(self, solver: Any, model_files: Path | None, seconds: float) -> None:
+    def load_summary(self, system: Any, model_files: Path | None, seconds: float) -> None:
         """Log the loaded model: the provenance, the formulation, the mesh, the materials, the fields. Collective.
 
         Args:
-            solver: The solver, its model loaded.
+            system: The system, its model loaded.
             model_files: The root file of the model files (None: a model made in the script).
             seconds: The wall time of the load.
         """
-        system, model = solver.system, solver.model
+        model = system.model
         comm, mesh = model.comm, model.mesh
         layout = system.layout
         # ---- the figures of every rank (collective)
@@ -163,18 +263,16 @@ class RunLog:
             origin, direction = model.loaded.axis
             analysis.row(["Axis", f"origin {np.round(origin, 12).tolist()}, direction "
                                   f"{np.round(direction, 12).tolist()}"])
-        analysis.row(["Solution", "Newton's method (nonlinear laws)" if solver.nonlinear else "linear"])
+        analysis.row(["Solution", "Newton's method (nonlinear laws)" if system.nonlinear else "linear"])
         analysis.row(["Linear solver", "FGMRES + field split" if system.mixed() else "PCG + hypre"])
         analysis.row(["Linear tolerance", f"relative {system.rel_tol:.1e}, at most {system.max_iter} iterations"])
-        if solver.nonlinear:
+        if system.nonlinear:
             analysis.row(["Newton tolerance", f"relative {system.newton_rel_tol:.1e} (to the largest residual), "
                                               f"absolute {system.newton_abs_tol:.1e}, at most "
                                               f"{system.newton_max_iter} iterations"])
             analysis.row(["Newton line search", f"backtracking, at most {system.newton_line_search} halvings"
                           if system.newton_line_search else "none (full steps)"])
         analysis.row(["Start of transient steps", "extrapolated" if system.extrapolate else "previous solution"])
-        if solver.options:
-            analysis.row(["Options", ", ".join(f"{k}={v!r}" for k, v in sorted(solver.options.items()))])
 
         mesh_table = Table("Mesh")
         mesh_table.row(["Dimension", f"{mesh.Dimension()} (space {mesh.SpaceDimension()})"])
@@ -285,28 +383,27 @@ class RunLog:
 
     # ---- the steps ---------------------------------------------------------------------------------------------------
 
-    def step(self, solver: Any, seconds: float) -> None:
+    def step(self, system: Any, seconds: float) -> None:
         """Record the step just solved (or failed) and print its tables.
 
         Args:
-            solver: The solver.
+            system: The system.
             seconds: The wall time of the step.
         """
-        system = solver.system
         report = system.report
         if report is None:
             return
         index = len(self.steps)
-        newton = len(report.newton) - 1 if solver.nonlinear else None
+        newton = len(report.newton) - 1 if system.nonlinear else None
         self.steps.append({
-            "index": index, "time": system.t, "dt": report.dt, "scheme": report.scheme, "matrix": report.matrix,
+            "index": index, "time": system.time, "dt": report.dt, "scheme": report.scheme, "matrix": report.matrix,
             "start": report.start, "kernel": report.kernel, "newton_iterations": newton,
             "linear_solves": report.linear_solves, "linear_iterations": report.linear_iterations,
             "linear_norm": report.linear_norm, "converged": report.converged, "wall_seconds": seconds,
             "output": None, "phases": "; ".join(f"{k} {v:.3f}" for k, v in report.timings.items()),
         })
         state = "solved" if report.converged else "NOT CONVERGED"
-        LOGGER.info("Step %d %s: t = %.6g (%s), %s, %.2f s.", index, state, system.t, report.scheme,
+        LOGGER.info("Step %d %s: t = %.6g (%s), %s, %.2f s.", index, state, system.time, report.scheme,
                     f"{newton} Newton iteration(s), {report.linear_iterations} linear iteration(s)"
                     if newton is not None else f"{report.linear_iterations} linear iteration(s)", seconds)
         if not Report.printing():
@@ -314,14 +411,14 @@ class RunLog:
         tables = []
         if report.newton:
             r0 = report.newton[0][0] or 1.0
-            newton_table = Table(f"Newton iterations: t = {system.t:.4e} (tolerance ||R|| <= "
+            newton_table = Table(f"Newton iterations: t = {system.time:.4e} (tolerance ||R|| <= "
                                  f"{report.newton_tolerance:.3e})")
             newton_table.header(["Iterate", "Residual ||R||", "Reduction", "Step ||du||", "Linear its"])
             for k, (norm, step, its) in enumerate(report.newton):
                 newton_table.row([k, f"{norm:.3e}", f"{norm / r0:.3e}", "-" if k == 0 else f"{step:.3e}",
                                   "-" if k == 0 else its])
             tables.append(newton_table)
-        table = Table(f"Step {index} {state}: t = {system.t:.4e}")
+        table = Table(f"Step {index} {state}: t = {system.time:.4e}")
         table.row(["Scheme", report.scheme])
         table.row(["dt", "-" if report.dt is None else f"{report.dt:.4e}"])
         table.row(["True DOFs", f"{self.dofs:,}"])

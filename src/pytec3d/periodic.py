@@ -7,7 +7,7 @@ system with dy in degrees: a rotation) and identified with the vertex at its ima
 tolerance). MFEM's topological periodicity (``Mesh::MakePeriodic``) then joins the elements of both sides: H1 fields
 are continuous through the cut, Nedelec fields have the same circulation on the matched edges (exact at any order for
 scalars and edge fields; H1 vector fields under a rotation: an axisymmetric formulation, their components
-cylindrical). On the serial model, before it is loaded (Solver.load_model); once per model (the vertices of one
+cylindrical). On the serial model, before it is loaded (System.load_model); once per model (the vertices of one
 boundary). The element arrays and frames, the attributes, the boundary elements and the attribute sets are carried
 onto the periodic mesh (MFEM's copy); the boundary elements of the two periodic sides stay, on the faces that the
 identification makes interior (two on each: conditions there are the user's choice); the selection is cleared.
@@ -53,7 +53,7 @@ class PeriodicBoundary:
                 or a selected vertex has no vertex at its image.
         """
         if model.loaded is not None or model.distributed:
-            raise ModelError("periodic boundaries are set on the serial model, before it is loaded into a solver")
+            raise ModelError("periodic boundaries are set on the serial model, before it is loaded into a system")
         if tolerance <= 0:
             raise ModelError(f"the tolerance must be positive, got {tolerance}")
         shift = np.array([dx, dy, dz], dtype=float)

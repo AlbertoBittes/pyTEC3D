@@ -66,7 +66,7 @@ starting from the solution of the previous step (MFEM's NewtonSolver). With ``ne
 :math:`\lambda` is halved from 1 until the residual norm decreases (a backtracking line search, at most that many
 halvings; else the step of the least norm) [DennisSchnabel1996]_; :math:`\lambda = 1` otherwise. The linear system of
 each iteration is solved with the linear solver settings; the iterations stop when the residual is small enough,
-relative to the largest residual or absolute (``newton_rel_tol``, ``newton_abs_tol``: :doc:`../user_manual/solver`).
+relative to the largest residual or absolute (``newton_rel_tol``, ``newton_abs_tol``: :doc:`../user_manual/system`).
 The Dirichlet values are applied to every iterate.
 
 On a static step :math:`c_v=0`: the conduction terms disappear and Newton solves nonlinear magnetostatics.

@@ -24,7 +24,7 @@ def write() -> None:
     out = ["Element library", "===============", "",
            "The formulations (element types) of pyTEC3D, from its JSON element library (``src/pytec3d/element_library``:",
            "domains, fields, element types, nonlinear laws). This page is generated from it at each build of the",
-           "documentation. A formulation is chosen by its name: ``Solver(\"Elem8\", order=1)``.", "",
+           "documentation. A formulation is chosen by its name: ``LinearSystem(\"Elem8\", order=1)``.", "",
            "Domains (a material's ``domain``): " + _names(_library.Library.domains()
                                                           if hasattr(_library.Library, "domains") else ()) + ".", ""]
     for name in sorted(types, key=lambda n: int(n[4:]) if n[4:].isdigit() else 999):

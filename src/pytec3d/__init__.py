@@ -1,7 +1,7 @@
 """pyTEC3D: low-frequency electromagnetic finite elements on MFEM (PyMFEM), in Python.
 
-* :mod:`pytec3d.solver` - :class:`~pytec3d.solver.Solver`, the orchestrator of an analysis (formulation, order,
-  ``load_model``, ``time_step``, solves, output);
+* :mod:`pytec3d.system` - :class:`~pytec3d.system.LinearSystem` and :class:`~pytec3d.system.NonlinearSystem`
+  (Newton), the analysis (formulation, order, ``load_model``, ``time_step``, solves, output);
 * :mod:`pytec3d.model` - :class:`~pytec3d.model.Model`, the mesh, its arrays and the model data;
 * :mod:`pytec3d.selection` - selections (elements, boundary elements, vertices), attributes, attribute sets,
   generated boundaries, boundary conditions, loads, values, probes, integrals;
@@ -14,7 +14,7 @@
 * :mod:`pytec3d.errors` - the exceptions.
 
 The log: :func:`set_log_level` (or ``PYTEC3D_LOG_LEVEL``), on MPI rank 0, as pyTEC3D 0.5; the log file and the tables
-of a run are the solver's (``Solver(log_file=...)``, ``PYTEC3D_LOG_FILE``).
+of a run are the system's (``LinearSystem(..., log_file=...)``, ``PYTEC3D_LOG_FILE``).
 
 Importing this package does not import MFEM; its modules do (PyMFEM, mpi4py).
 """

@@ -121,7 +121,7 @@ class Coefficients:
             ModelError: If the model is not loaded.
         """
         if model.loaded is None:
-            raise ModelError("the model is not loaded: Solver.load_model(model) first")
+            raise ModelError("the model is not loaded: System.load_model(model) first")
         #: The loaded model.
         self.model = model
         #: The quadrature points of the point values.

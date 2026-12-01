@@ -23,7 +23,7 @@ inductors). Its equations, with the instance rows of the formulation:
   ``- L dI/dt = 0`` (inductor).
 
 The system solves the circuit with the fields (FGMRES; the scalar DOFs and the circuit: one exact dense block of the
-field split). ``values(solver)`` reads the potentials and the currents.
+field split). ``values(system)`` reads the potentials and the currents.
 """
 
 from __future__ import annotations
@@ -107,18 +107,17 @@ class Circuit:
 
     # ---- the solution ---------------------------------------------------------------------------------------------
 
-    def values(self, solver: Any) -> dict[str, dict[Any, float]]:
+    def values(self, system: Any) -> dict[str, dict[Any, float]]:
         """The node potentials and the branch currents of the current solution, on every rank. Collective.
 
         Args:
-            solver: The solver (or its system).
+            system: The system.
 
         Returns:
             ``{"potentials": {node: phi}, "currents": {name: I}}``: the currents of the coils, voltage sources and
             inductors (unknowns), of the resistors, capacitors (from the potentials; a capacitor's from their
             rates) and current sources (their values).
         """
-        system = getattr(solver, "system", solver)
         model = system.model
         block = system.layout.block(CircuitBlock.NAME)
         x = model.comm.bcast(np.asarray(system.x.GetDataArray())[block.offset:block.offset + block.size].copy(),

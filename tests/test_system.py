@@ -1,15 +1,15 @@
-"""The systems of a model (pytec3d._system): essential DOFs, their elimination, linear solves with hypre
+"""The systems of a model (pytec3d.system): essential DOFs, their elimination, linear solves with hypre
 preconditioners and Newton's method, on manufactured solutions the spaces contain (the discrete solution is the exact
 one), periodic meshes included."""
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, fix, form_value, project
+from fem_models import cartesian_model, fix, form_value, project, step
 
 from pytec3d import periodic
 from pytec3d import selection as sel
 from pytec3d._mfem import MPI
-from pytec3d._system import LinearSystem, NonlinearSystem, System
+from pytec3d.system import LinearSystem, NonlinearSystem, System
 
 pytest.importorskip("numba")
 
@@ -58,7 +58,7 @@ def _max(a):
 
 
 def _check(system, exact_fields, rtol=1e-8):
-    x = system.solve()
+    x = step(system)
     xe = project(system.forms, exact_fields)
     assert _max(x.GetDataArray() - xe.GetDataArray()) <= rtol * _max(xe.GetDataArray())
     return x, xe
@@ -111,7 +111,7 @@ def test_edge_vector_potential():
     model = _model(3, 8, [0.0, 0.0, 2 * NU[1]], order=2, n=2)
     fix(model, "A", [1, 2, 3, 4, 5, 6], _parabola)
     system = LinearSystem.of(model)
-    x = system.solve()
+    x = step(system)
     xe = project(system.forms, {"A": _parabola})
     e = model._layout.vector()
     e.GetDataArray()[:] = x.GetDataArray() - xe.GetDataArray()
@@ -155,19 +155,20 @@ def test_first_order_transient(cls, theta):
 
     data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
     model = cartesian_model(2, 0, order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
-    system = cls.of(model, theta=theta)
+    system = cls.of(model)
+    system.time_step["theta"] = theta
     assert system.time_order == 1
     system.x.GetDataArray()[:] = project(system.forms, {"A": exact(0.0)}).GetDataArray()
     system.v.GetDataArray()[:] = rate     # the initial rate (theta < 1 uses it)
     for _ in range(3):
-        fix(model, "A_z", [1, 2, 3, 4], exact_z(system.t + dt))
-        system.solve(dt)
-    assert np.isclose(system.t, 3 * dt)
-    xe = project(system.forms, {"A": exact(system.t)})
+        fix(model, "A_z", [1, 2, 3, 4], exact_z(system.time + dt))
+        step(system, dt)
+    assert np.isclose(system.time, 3 * dt)
+    xe = project(system.forms, {"A": exact(system.time)})
     assert _max(system.x.GetDataArray() - xe.GetDataArray()) <= 1e-8 * _max(xe.GetDataArray())
     assert _max(system.v.GetDataArray() - rate) <= 1e-6 * rate
     # a static step: the rates vanish
-    system.solve()
+    step(system)
     assert _max(system.v.GetDataArray()) == 0.0
 
 
@@ -190,12 +191,12 @@ def test_second_order_transient(monkeypatch):
     system.x.GetDataArray()[:] = project(system.forms, {"PHI": exact(0.0)}).GetDataArray()
     system.a.GetDataArray()[:] = acc
     for _ in range(3):
-        fix(model, "PHI", [1, 2, 3, 4], exact(system.t + dt))
-        system.solve(dt)
-    xe = project(system.forms, {"PHI": exact(system.t)})
+        fix(model, "PHI", [1, 2, 3, 4], exact(system.time + dt))
+        step(system, dt)
+    xe = project(system.forms, {"PHI": exact(system.time)})
     assert _max(system.x.GetDataArray() - xe.GetDataArray()) <= 1e-8 * _max(xe.GetDataArray())
     assert _max(system.a.GetDataArray() - acc) <= 1e-6 * acc
-    assert _max(system.v.GetDataArray() - acc * system.t) <= 1e-6 * acc * system.t
+    assert _max(system.v.GetDataArray() - acc * system.time) <= 1e-6 * acc * system.time
 
 
 @pytest.mark.parametrize("dim", [2, 3])
@@ -229,7 +230,7 @@ def test_static_steps_do_not_assemble_the_transient_forms():
     model = cartesian_model(2, 0, domains=("SOLID_CONDUCTOR",) * 2, data=data)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0])
     system = LinearSystem.of(model)
-    system.solve()
+    step(system)
     assert system.forms.has("C") and "C" not in system.forms._assembled
 
 
@@ -256,7 +257,7 @@ def test_cyclic_sector():
                                                        + 2 / (3 * np.hypot(p[0], p[1])))):
         fix(model, name, [3, 5], value)
     system = LinearSystem.of(model)
-    x = system.solve()
+    x = step(system)
     xe = project(system.forms, {"A": exact})
     assert _max(x.GetDataArray() - xe.GetDataArray()) <= 1e-3 * _max(xe.GetDataArray())
 
@@ -279,8 +280,8 @@ def test_step_matrix_reuse():
             if reset_every_step:
                 system._step_cache = None
             sel.set_boundary_condition(model, "A_z", None, boundary=[1, 2, 3, 4])
-            fix(model, "A_z", sides, exact_z(system.t + dt))
-            system.solve(dt)
+            fix(model, "A_z", sides, exact_z(system.time + dt))
+            step(system, dt)
             counts.append(system.setups)
         return system, counts
 
@@ -297,9 +298,9 @@ def test_solves_start_from_the_previous_solution():
         "1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}, n=3)
     system = LinearSystem.of(model)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0] ** 2)
-    system.solve()
+    step(system)
     first = system.info.iterations
-    system.solve()
+    step(system)
     assert first > 0 and system.info.iterations == 0 and system.setups == 1
 
 
@@ -318,7 +319,7 @@ def test_inconsistent_source_is_cleaned(cls):
     model.array("Js")[:, 0] = element_centres(model.mesh)[:, 0]
     for scale in (1.0, 2.0):
         model.array("Js")[:, 0] *= scale
-        system.solve()
+        step(system)
         info = system.info if cls is LinearSystem else system.newton_info
         assert info.converged
     assert len(system._kernels) == 1
@@ -353,8 +354,8 @@ def test_extrapolated_initial_guess(cls):
             [0.0, 0.0, exact_z(0.0)(p)])}).GetDataArray()
         system.v.GetDataArray()[:] = 2 * NU[1] * k / sigma
         for _ in range(3):
-            fix(model, "A_z", [1, 2, 3, 4], exact_z(system.t + dt))
-            system.solve(dt)
+            fix(model, "A_z", [1, 2, 3, 4], exact_z(system.time + dt))
+            step(system, dt)
         info = system.info if cls is LinearSystem else system.newton_info
         counts[extrapolate] = info.iterations
     assert counts[True] == 0 and counts[False] > 0
