@@ -1,14 +1,19 @@
-# rattler-build recipe of the pyTEC3D conda packages (https://rattler.build), Linux (linux-64) only: PyMFEM does not
-# build on Windows; Windows users run the Linux packages in WSL2, whose GUI apps (ParaView) open on the Windows desktop.
+# rattler-build recipe of the pyTEC3D conda packages (https://rattler.build), for Linux (linux-64) and Windows (win-64):
 #
-#   pytec3d-mfem    MFEM 4.10 (MPI, hypre, METIS, MUMPS, GSLIB, OpenMP, zlib), a shared library, with its CMake package
-#                   and config.mk. conda-forge's mfem is older (4.8).
-#   pytec3d-pymfem  PyMFEM 4.10.0.1, parallel only (the module mfem.par), built against pytec3d-mfem
-#   pytec3d         the Python API, the element library and the prebuilt native helpers (native/CMakeLists.txt)
+#   pytec3d-mfem    linux-64          MFEM 4.10 (MPI, hypre, METIS, MUMPS, GSLIB, OpenMP, zlib), a shared library, with
+#                                     its CMake package and config.mk. conda-forge's mfem is older (4.8).
+#   pytec3d-pymfem  linux-64, win-64  PyMFEM 4.10.0.1, parallel only (the module mfem.par); Linux: built against
+#                                     pytec3d-mfem; Windows: with its own libmfem.dll (below)
+#   pytec3d         linux-64, win-64  the Python API, the element library and the prebuilt native helpers
+#                                     (native/CMakeLists.txt)
 #
-# conda install -c <channel> -c conda-forge pytec3d installs all three, Open MPI and its mpi4py. ParaView is optional (pytec3d.gui): conda install paraview.
+# conda install -c <channel> -c conda-forge pytec3d installs them, MPI (Open MPI on Linux, MS-MPI on Windows) and the
+# mpi4py of that MPI. ParaView is optional (pytec3d.gui): conda install paraview.
 #
-#   rattler-build build -r conda/recipe.yaml -c conda-forge      (variants: conda/variants.yaml)
+# Linux: rattler-build build -r conda/recipe.yaml -c conda-forge      (variants: conda/variants.yaml)
+# Windows: PyMFEM's build system refuses Windows, so MFEM (a DLL, on MSYS2's MS-MPI, hypre and METIS; no MUMPS), PyMFEM
+# and the native helpers are compiled in MSYS2 UCRT64 (conda/build_windows.sh) and staged in PYTEC3D_WINDOWS_STAGE; this
+# recipe packages them (install_*_windows.bat). libmfem.dll and the MinGW runtime DLLs are private to the package mfem.
 #
 # Python 3.12 only: the Python of ParaView 6, which runs the API in its Python shell (pytec3d.gui).
 schema_version: 1
@@ -29,18 +34,21 @@ source:
   - path: ..
     use_gitignore: true
     target_directory: pytec3d
-  - url: https://github.com/mfem/mfem/archive/refs/tags/v${{ mfem_version }}.tar.gz
-    sha256: d5aabe991b8b5569aa26e2b5d4b59ac617ee10ebac3d45fd6ff9c74b2c1a47dd
-    target_directory: mfem
-  - url: https://github.com/Nek5000/gslib/archive/refs/tags/v${{ gslib_version }}.tar.gz
-    sha256: 572c78b1ca4ddda75ec85c6299ee0597459f4dbf5170b9faa6de4c435dcdc80b
-    target_directory: gslib
-  - url: https://github.com/mfem/PyMFEM/archive/refs/tags/v_${{ pymfem_version }}.tar.gz
-    sha256: ded1e5776e09fa6cd40a016bb65a10257e617176d18e6bb4a75737871f928d0b
-    target_directory: pymfem
-    patches:
-      # the constructor of WhiteGaussianNoiseDomainLFIntegrator keeps an undefined name QG (fails to import)
-      - patches/pymfem-lininteg-ext.patch
+  # (Linux only: conda/build_windows.sh reads these urls and checksums for the Windows build)
+  - if: unix
+    then:
+      - url: https://github.com/mfem/mfem/archive/refs/tags/v${{ mfem_version }}.tar.gz
+        sha256: d5aabe991b8b5569aa26e2b5d4b59ac617ee10ebac3d45fd6ff9c74b2c1a47dd
+        target_directory: mfem
+      - url: https://github.com/Nek5000/gslib/archive/refs/tags/v${{ gslib_version }}.tar.gz
+        sha256: 572c78b1ca4ddda75ec85c6299ee0597459f4dbf5170b9faa6de4c435dcdc80b
+        target_directory: gslib
+      - url: https://github.com/mfem/PyMFEM/archive/refs/tags/v_${{ pymfem_version }}.tar.gz
+        sha256: ded1e5776e09fa6cd40a016bb65a10257e617176d18e6bb4a75737871f928d0b
+        target_directory: pymfem
+        patches:
+          # the constructor of WhiteGaussianNoiseDomainLFIntegrator keeps an undefined name QG (fails to import)
+          - patches/pymfem-lininteg-ext.patch
 
 build:
   number: 0
@@ -51,6 +59,8 @@ outputs:
       name: pytec3d-mfem
       version: ${{ mfem_version }}
     build:
+      # (Windows: libmfem.dll is inside pytec3d-pymfem)
+      skip: win
       script:
         file: build_mfem
     requirements:
@@ -91,32 +101,49 @@ outputs:
       version: ${{ pymfem_version }}
     build:
       script:
-        file: build_pymfem
+        # Windows: the stage of conda/build_windows.sh, passed on from the environment of rattler-build.
+        env:
+          PYTEC3D_WINDOWS_STAGE: ${{ env.get("PYTEC3D_WINDOWS_STAGE", default="") }}
+          MFEM_VERSION: ${{ mfem_version }}
+        content:
+          - if: unix
+            then: bash ${RECIPE_DIR}/build_pymfem.sh
+            else: call %RECIPE_DIR%\install_pymfem_windows.bat
     requirements:
       build:
-        - ${{ compiler('c') }}
-        - ${{ compiler('cxx') }}
-        - ${{ stdlib('c') }}
-        - cmake >=3.21
-        # the SWIG of the native helpers too: its runtime shares PyMFEM's type table (pinned together)
-        - swig ==4.5.1
+        - if: unix
+          then:
+            - ${{ compiler('c') }}
+            - ${{ compiler('cxx') }}
+            - ${{ stdlib('c') }}
+            - cmake >=3.21
+            # the SWIG of the native helpers too: its runtime shares PyMFEM's type table (pinned together)
+            - swig ==4.5.1
       host:
         - python ${{ python_min }}.*
-        - pip
-        - setuptools
-        - wheel
-        - numpy
-        - mpi4py >=4
-        - ${{ pin_subpackage('pytec3d-mfem', exact=True) }}
-        - openmpi
-        - hypre
-        - metis
-        # (MFEM's headers include zlib.h)
-        - zlib
+        - if: unix
+          then:
+            - pip
+            - setuptools
+            - wheel
+            - numpy
+            - mpi4py >=4
+            - ${{ pin_subpackage('pytec3d-mfem', exact=True) }}
+            - openmpi
+            - hypre
+            - metis
+            # (MFEM's headers include zlib.h)
+            - zlib
       run:
         - python
         # PyMFEM's wrappers use mpi4py's C API (its object layout changed in mpi4py 4)
         - mpi4py >=4,<5
+        - if: win
+          then:
+            # compiled against NumPy 2 (conda/build_windows.sh); MS-MPI runtime (msmpi.dll, mpiexec) - the MPI of
+            # libmfem.dll and hypre, and of the mpi4py build conda then picks
+            - numpy >=2
+            - msmpi
     tests:
       - python:
           imports:
@@ -135,25 +162,34 @@ outputs:
       name: pytec3d
     build:
       script:
-        file: build_pytec3d
+        env:
+          PYTEC3D_WINDOWS_STAGE: ${{ env.get("PYTEC3D_WINDOWS_STAGE", default="") }}
+        content:
+          - if: unix
+            then: bash ${RECIPE_DIR}/build_pytec3d.sh
+            else: call %RECIPE_DIR%\install_pytec3d_windows.bat
     requirements:
       build:
-        - ${{ compiler('cxx') }}
-        - ${{ stdlib('c') }}
-        - cmake >=3.21
-        - ninja
-        - swig ==4.5.1
+        - if: unix
+          then:
+            - ${{ compiler('cxx') }}
+            - ${{ stdlib('c') }}
+            - cmake >=3.21
+            - ninja
+            - swig ==4.5.1
       host:
         - python ${{ python_min }}.*
         - pip
         - setuptools >=77
         - wheel
-        - ${{ pin_subpackage('pytec3d-mfem', exact=True) }}
-        - openmpi
-        - hypre
-        - metis
-        # (MFEM's headers include zlib.h)
-        - zlib
+        - if: unix
+          then:
+            - ${{ pin_subpackage('pytec3d-mfem', exact=True) }}
+            - openmpi
+            - hypre
+            - metis
+            # (MFEM's headers include zlib.h)
+            - zlib
       run:
         - python
         - numpy >=2
@@ -178,7 +214,8 @@ outputs:
             - tests/
         script:
           - python tests/test_install.py
-          - mpiexec --oversubscribe -n 2 python tests/test_install.py
+          - if: unix
+            then: mpiexec --oversubscribe -n 2 python tests/test_install.py
           - pytec3d-convert --help
     about:
       summary: pyTEC3D, low-frequency electromagnetic finite elements on MFEM (Python API)

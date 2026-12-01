@@ -18,8 +18,8 @@ MFEM's.
    conda install -c conda-forge paraview        # once
    paraview &
 
-On Windows, run it in WSL2: the window opens on the Windows desktop (:doc:`../installation`). Then open the Python
-shell: *View > Python Shell*.
+On Windows, the same in the conda environment (or in WSL2, where the window opens on the Windows desktop:
+:doc:`../installation`). Then open the Python shell: *View > Python Shell*.
 
 Working in the Python shell
 ---------------------------

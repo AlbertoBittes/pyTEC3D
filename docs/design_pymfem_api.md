@@ -328,8 +328,10 @@ be tested.
 - **ParaView binaries:** Kitware's 6.2.1 Linux binary cannot host the stack (its libstdc++ / libgfortran are older,
   mpi4py 3 on MPICH, NumPy 1.26: PyMFEM, built on mpi4py 4, fails to import) - dropped (user). Linux GUI optional
   (conda-forge ``paraview``); Windows through WSL2 (WSLg) or a forwarded Linux session.
-- **Packages** (conda/recipe.yaml, rattler-build, **Linux only**: PyMFEM's build asserts "Windows is not supported";
-  user: keep pure Python, Windows via WSL2): ``pytec3d-mfem`` (MFEM 4.10, MPI / hypre / METIS / MUMPS / GSLIB / OpenMP /
+- **Packages** (conda/recipe.yaml, rattler-build; Linux, and since 2026-12-01 Windows: PyMFEM's build asserts
+  "Windows is not supported", so conda/build_windows.sh compiles MFEM (DLL, MSYS2 hypre 2.33 / METIS / MS-MPI, no MUMPS),
+  the PyMFEM wrappers (conda/windows/: PyMFEM's SWIG steps + a CMake project for its setup.py) and the native helpers
+  in MSYS2 UCRT64, as main's solver; WSL2 stays the alternative): ``pytec3d-mfem`` (MFEM 4.10, MPI / hypre / METIS / MUMPS / GSLIB / OpenMP /
   zlib; GSLIB in lib/mfem-gslib), ``pytec3d-pymfem`` (4.10.0.1, parallel, patches/pymfem-lininteg-ext.patch),
   ``pytec3d`` (the native helpers prebuilt: native/CMakeLists.txt -> ``pytec3d._pytec3d_native``; the JIT stays for
   development). Runtime deps: numpy, mpi4py 4, numba, scipy (numba's np.linalg), Open MPI; swig dev-only, vtk / pyvista

@@ -7,7 +7,7 @@ their effects on the conducting structures of a tokamak. It is a Python package 
 PyMFEM: the model, the formulations, the analysis and the post-processing are Python; the finite elements and the
 parallel linear algebra (hypre, MUMPS, MPI) are MFEM's.
 
-* Install the code with :doc:`installation` (conda packages on Linux; Windows through WSL2).
+* Install the code with :doc:`installation` (conda packages for Linux and Windows).
 * The :doc:`user_manual/index` describes the steps of an analysis: the model, selections and attributes, boundary
   conditions and loads, circuits, the solver and its outputs, the model in ParaView.
 * The equations behind the formulations are in :doc:`theory/index`; complete annotated analyses are in

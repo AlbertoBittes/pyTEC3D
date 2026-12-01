@@ -187,6 +187,9 @@ class Native:
             BuildError: If MFEM's build settings are not found or the compilation fails.
         """
         if cls._module is None:
+            if os.name == "nt":   # (Windows packages: libmfem.dll and its DLLs are next to the modules of mfem._par)
+                for directory in importlib.import_module("mfem._par").__path__:
+                    os.add_dll_directory(directory)
             try:
                 cls._module = importlib.import_module(f"{__package__}.{cls.MODULE}")
             except ImportError:

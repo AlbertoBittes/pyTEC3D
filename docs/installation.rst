@@ -6,11 +6,11 @@ finite elements, the parallel linear algebra (`hypre <https://github.com/hypre-s
 <https://mumps-solver.org/>`_) and the mesh are MFEM's, the formulations, the analysis driver and the model preparation
 are Python. It runs in serial and on MPI ranks (``mpiexec -n 4 python macro.py``).
 
-Conda packages (Linux)
-----------------------
+Conda packages
+--------------
 
 The conda packages are built by the GitHub workflow ``.github/workflows/conda.yml`` from ``conda/recipe.yaml`` for
-Linux (x86_64), and published on the channel of the project; the dependencies come from `conda-forge
+Linux and Windows (x86_64), and published on the channel of the project; the dependencies come from `conda-forge
 <https://conda-forge.org/>`_:
 
 .. code-block:: bash
@@ -27,17 +27,19 @@ Linux (x86_64), and published on the channel of the project; the dependencies co
      - Content
    * - ``pytec3d``
      - The Python package (the API, the element library) and its native helpers, compiled. Depends on the two below,
-       NumPy, SciPy, numba, mpi4py and Open MPI: ``conda install pytec3d`` installs everything.
+       NumPy, SciPy, numba, mpi4py and MPI: ``conda install pytec3d`` installs everything.
    * - ``pytec3d-pymfem``
-     - PyMFEM 4.10, parallel (the module ``mfem.par``), built against ``pytec3d-mfem``.
+     - PyMFEM 4.10, parallel (the module ``mfem.par``), built against ``pytec3d-mfem`` (Linux); on Windows with its
+       own MFEM (below).
    * - ``pytec3d-mfem``
-     - MFEM 4.10 as a shared library: MPI, hypre, METIS, MUMPS, GSLIB (probes), OpenMP, zlib (compressed output).
+     - Linux: MFEM 4.10 as a shared library: MPI, hypre, METIS, MUMPS, GSLIB (probes), OpenMP, zlib (compressed
+       output).
 
-**MPI.** Open MPI, with the ``mpi4py`` built for it (conda-forge installs the matching one). In parallel:
-``mpiexec -n 4 python macro.py``; inside containers or on a single machine with more ranks than cores add
-``--oversubscribe``.
+**MPI.** Open MPI on Linux, MS-MPI on Windows, with the ``mpi4py`` built for it (conda-forge installs the matching
+one). In parallel: ``mpiexec -n 4 python macro.py``; on Linux, inside containers or on a single machine with more
+ranks than cores, add ``--oversubscribe``.
 
-**BLAS.** MFEM, hypre and MUMPS are linked against the BLAS / LAPACK interfaces of conda-forge: the implementation is
+**BLAS.** On Linux, MFEM, hypre and MUMPS are linked against the BLAS / LAPACK interfaces of conda-forge: the implementation is
 chosen when installing (OpenBLAS by default; ``conda install "libblas=*=*mkl"`` for MKL).
 
 **Optional packages.** ``paraview`` (6.2 or later) for the model in the ParaView GUI (:doc:`user_manual/gui`), and
@@ -50,9 +52,23 @@ chosen when installing (OpenBLAS by default; ``conda install "libblas=*=*mkl"`` 
 Windows
 -------
 
-There is no Windows package: PyMFEM does not build on Windows. pyTEC3D runs on Windows in **WSL2** (Windows Subsystem
-for Linux), with the Linux packages, and its graphical tools (ParaView) open as ordinary windows on the Windows
-desktop (WSLg, Windows 11 and Windows 10 22H2 or later):
+The Windows packages are installed the same way, in a conda environment (Miniforge):
+
+.. code-block:: bat
+
+   conda create -n pytec3d -c <channel> -c conda-forge pytec3d paraview
+   conda activate pytec3d
+   mpiexec -n 4 python macro.py
+
+They need the MS-MPI runtime of Microsoft (``msmpisetup.exe``) for ``mpiexec`` on several ranks. PyMFEM's build system
+does not support Windows, so the CI compiles MFEM, PyMFEM and the native helpers itself in MSYS2 UCRT64 with MinGW-w64
+GCC (``conda/build_windows.sh``), against the MS-MPI, hypre (2.33) and METIS of MSYS2. This MFEM is a DLL without
+MUMPS, which pyTEC3D does not use. ``libmfem.dll`` and the MinGW runtime DLLs it needs are private to the package
+``mfem`` (``site-packages/mfem/_par``). From the sources, the native helpers do not compile on first use on Windows:
+use the packages.
+
+**WSL2** is the alternative: the Linux packages in the Windows Subsystem for Linux, whose graphical tools (ParaView)
+open as ordinary windows on the Windows desktop (WSLg, Windows 11 and Windows 10 22H2 or later):
 
 .. code-block:: powershell
 
@@ -98,6 +114,10 @@ Development
 
      rattler-build build -r conda/recipe.yaml -c conda-forge --output-dir output
      conda create -n test -c ./output -c conda-forge pytec3d     # a fresh environment from them
+
+  On Windows, first ``conda/build_windows.sh`` in an MSYS2 UCRT64 shell (its header lists the MSYS2 packages and the
+  environment it needs; the ``windows`` job of the workflow runs it), then the same ``rattler-build`` with
+  ``PYTEC3D_WINDOWS_STAGE`` set to its stage directory.
 
 * **Tests and checks**: ``pytest`` (also ``mpiexec -n 2 python -m pytest``), ``ruff check .``,
   ``python tools/set_version.py --check`` (the version: ``VERSION`` is the single source).

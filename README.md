@@ -59,13 +59,14 @@ elements their frame (their material properties and element loads are given in i
 
 ## Installation
 
-Linux (conda packages, `conda/recipe.yaml`, built by `.github/workflows/conda.yml`):
+Linux and Windows (conda packages, `conda/recipe.yaml`, built by `.github/workflows/conda.yml`):
 
 ```bash
 conda create -n pytec3d -c <channel> -c conda-forge pytec3d     # + paraview for the GUI (pytec3d.gui)
 ```
 
 `pytec3d` brings `pytec3d-mfem` (MFEM 4.10: MPI, hypre, METIS, MUMPS, GSLIB), `pytec3d-pymfem` (PyMFEM 4.10, parallel),
-NumPy, SciPy, numba, mpi4py and Open MPI. Windows: the same packages in WSL2 (ParaView opens on the Windows desktop).
+NumPy, SciPy, numba, mpi4py and Open MPI. Windows: the same command (MFEM and PyMFEM compiled in MSYS2, MS-MPI), or
+the Linux packages in WSL2.
 Development: `environment.yml`, then `pip install --no-deps -e .` (the native helpers compile on first use); MFEM and
 PyMFEM from source: `tools/build_mfem.sh`. Details: `docs/installation.rst`; examples: `examples/`.

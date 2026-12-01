@@ -1,20 +1,21 @@
-# Conda packages of pyTEC3D (conda/recipe.yaml): pytec3d-mfem, pytec3d-pymfem, pytec3d.
+# Conda packages of pyTEC3D (conda/recipe.yaml): pytec3d-mfem (Linux), pytec3d-pymfem, pytec3d.
 #
-#   checks       VERSION agrees with its copies (a tag v<X> is VERSION X); ruff; the tests (tests/), serial and 2 ranks,
-#                on a development environment with the packages' MFEM / PyMFEM
-#   linux        rattler-build of the three packages (linux-64)
-#   integration  conda install pytec3d from the packages just built (+ conda-forge); conda/tests/test_install.py in
-#                serial and on 2 MPI ranks
+#   linux        VERSION agrees with its copies (a tag v<X> is VERSION X); ruff; rattler-build of the three packages
+#                (linux-64)
+#   windows      GSLIB, MFEM (a DLL), PyMFEM and the native helpers compiled in MSYS2 UCRT64 (conda/build_windows.sh),
+#                then rattler-build of pytec3d-pymfem and pytec3d (win-64); GSLIB and MFEM are cached by version
+#   integration  conda install pytec3d from the packages just built (+ conda-forge) on both systems;
+#                conda/tests/test_install.py and the tests (tests/) in serial and on 2 MPI ranks
 #   publish      on a tag v*: the packages to the anaconda.org channel vars.ANACONDA_OWNER (secret ANACONDA_API_KEY) and
 #                to the GitHub release of the tag
 #
-# The packages of every run are in the artifact conda-linux-64: put them in ./channel/linux-64, run
-# rattler-index fs ./channel, then conda install -c ./channel -c conda-forge pytec3d.
+# The packages of every run are in the artifacts conda-linux-64 and conda-win-64: put them in
+# ./channel/{linux-64,win-64}, run rattler-index fs ./channel, then conda install -c ./channel -c conda-forge pytec3d.
 name: conda packages
 
 on:
   push:
-    branches: [main]
+    branches: [main, pymfem-api]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -22,6 +23,13 @@ on:
 concurrency:
   group: conda-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  # The Python of ParaView, which runs the API in its Python shell (pytec3d.gui).
+  PYTHON_VERSIONS: "3.12"
+  # Windows: bump when the GSLIB / MFEM configuration of conda/build_windows.sh changes, to rebuild instead of restoring
+  # it from the cache (conda/recipe.yaml, which holds the versions, is part of the key already).
+  WINDOWS_DEPS_REVISION: "1"
 
 jobs:
   linux:
@@ -56,16 +64,110 @@ jobs:
           path: output/linux-64/*.conda
           if-no-files-found: error
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      DEPS_DIR: C:/pytec3d-deps
+      STAGE_DIR: C:/pytec3d-stage
+    steps:
+      - uses: actions/checkout@v4
+
+      # MS-MPI runtime (mpiexec, msmpi.dll), used by the tests.
+      - uses: mpi4py/setup-mpi@v1
+        with:
+          mpi: msmpi
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make patch tar curl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-msmpi
+            mingw-w64-ucrt-x86_64-hypre
+            mingw-w64-ucrt-x86_64-metis
+            mingw-w64-ucrt-x86_64-zlib
+
+      # The Pythons the modules are built for (conda-forge, the ones the packages run with: NumPy 2, the MS-MPI mpi4py,
+      # SWIG 4.5.1 as on Linux), and rattler-build.
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: build
+          create-args: rattler-build
+          condarc: |
+            channels: [conda-forge]
+      - name: Python environments
+        shell: pwsh
+        run: |
+          $pythons = @()
+          foreach ($v in $env:PYTHON_VERSIONS.Split(",")) {
+            $name = "py" + $v.Replace(".", "")
+            micromamba create -y -n $name -c conda-forge "python=$v" "numpy>=2" "mpi4py>=4,<5" msmpi "swig==4.5.1"
+            $pythons += (micromamba run -n $name python -c "import sys; print(sys.executable)").Trim()
+          }
+          "PYTHONS=$($pythons -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # GSLIB and MFEM by the versions of the recipe and the build script's revision; saved as soon as built, so that a
+      # later failure does not lose them.
+      - id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            C:/pytec3d-deps/gslib
+            C:/pytec3d-deps/mfem
+          key: windows-mfem-${{ hashFiles('conda/recipe.yaml') }}-r${{ env.WINDOWS_DEPS_REVISION }}
+      - name: Build GSLIB and MFEM (MSYS2)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          bash conda/build_windows.sh gslib
+          bash conda/build_windows.sh mfem
+      - if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:/pytec3d-deps/gslib
+            C:/pytec3d-deps/mfem
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
+      - name: Build PyMFEM and the native helpers (MSYS2)
+        shell: msys2 {0}
+        run: |
+          bash conda/build_windows.sh pymfem
+          bash conda/build_windows.sh native
+
+      - name: Package
+        shell: pwsh
+        env:
+          PYTEC3D_WINDOWS_STAGE: C:/pytec3d-stage
+        run: |
+          micromamba run -n build rattler-build build --recipe conda/recipe.yaml -c conda-forge --output-dir output `
+            --variant "python=$env:PYTHON_VERSIONS"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: conda-win-64
+          path: output/win-64/*.conda
+          if-no-files-found: error
+
   integration:
-    needs: linux
-    runs-on: ubuntu-latest
+    needs: [linux, windows]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
       run:
         shell: bash -el {0}
     env:
-      # Open MPI without UCX: on the GitHub runners UCX can fail on the Azure network adapter; shared memory and TCP are
-      # enough for the ranks of one machine.
+      # Open MPI (Linux) without UCX: on the GitHub runners UCX can fail on the Azure network adapter; shared memory and
+      # TCP are enough for the ranks of one machine. Ignored by MS-MPI (Windows).
       OMPI_MCA_pml: ob1
       OMPI_MCA_btl: self,sm,tcp
       OMPI_MCA_osc: ^ucx
@@ -73,10 +175,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # MS-MPI runtime on Windows (mpiexec needs its service, smpd)
+      - if: runner.os == 'Windows'
+        uses: mpi4py/setup-mpi@v1
+        with:
+          mpi: msmpi
+
       - uses: actions/download-artifact@v4
         with:
           name: conda-linux-64
           path: channel/linux-64
+      - uses: actions/download-artifact@v4
+        with:
+          name: conda-win-64
+          path: channel/win-64
 
       - uses: mamba-org/setup-micromamba@v2
         with:
@@ -119,6 +231,10 @@ jobs:
         with:
           name: conda-linux-64
           path: channel/linux-64
+      - uses: actions/download-artifact@v4
+        with:
+          name: conda-win-64
+          path: channel/win-64
 
       - uses: mamba-org/setup-micromamba@v2
         with:
