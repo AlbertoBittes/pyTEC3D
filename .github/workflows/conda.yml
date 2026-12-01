@@ -28,7 +28,7 @@ env:
   # The Python of ParaView, which runs the API in its Python shell (pytec3d.gui).
   PYTHON_VERSIONS: "3.12"
   # Windows: bump when the GSLIB / MFEM configuration of conda/build_windows.sh changes, to rebuild instead of restoring
-  # it from the cache (conda/recipe.yaml, which holds the versions, is part of the key already).
+  # it from the cache (the MFEM and GSLIB versions of conda/recipe.yaml are part of the key already).
   WINDOWS_DEPS_REVISION: "1"
 
 jobs:
@@ -112,15 +112,21 @@ jobs:
           }
           "PYTHONS=$($pythons -join ';')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # GSLIB and MFEM by the versions of the recipe and the build script's revision; saved as soon as built, so that a
-      # later failure does not lose them.
+      # GSLIB and MFEM by their versions in the recipe and the build script's revision (not by the whole recipe: its
+      # other edits do not rebuild them); saved as soon as built, so that a later failure does not lose them.
+      - id: versions
+        shell: bash
+        run: |
+          for key in mfem_version gslib_version; do
+            echo "${key}=$(sed -n "s/^  ${key}: \"\(.*\)\"\s*$/\1/p" conda/recipe.yaml)" >> "${GITHUB_OUTPUT}"
+          done
       - id: deps-cache
         uses: actions/cache/restore@v4
         with:
           path: |
             C:/pytec3d-deps/gslib
             C:/pytec3d-deps/mfem
-          key: windows-mfem-${{ hashFiles('conda/recipe.yaml') }}-r${{ env.WINDOWS_DEPS_REVISION }}
+          key: windows-mfem${{ steps.versions.outputs.mfem_version }}-gslib${{ steps.versions.outputs.gslib_version }}-r${{ env.WINDOWS_DEPS_REVISION }}
       - name: Build GSLIB and MFEM (MSYS2)
         if: steps.deps-cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
