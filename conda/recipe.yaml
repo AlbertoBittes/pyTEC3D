@@ -208,7 +208,7 @@ outputs:
       - python:
           imports:
             - pytec3d
-            - pytec3d.solver
+            - pytec3d.system
             - pytec3d._pytec3d_native
           pip_check: false
       - files:
