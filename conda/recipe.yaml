@@ -49,6 +49,8 @@ source:
         patches:
           # the constructor of WhiteGaussianNoiseDomainLFIntegrator keeps an undefined name QG (fails to import)
           - patches/pymfem-lininteg-ext.patch
+          # the slice bounds of Array / Vector __getitem__ as Py_ssize_t (declared long: 32-bit on Windows)
+          - patches/pymfem-slice-ssize.patch
 
 build:
   number: 0

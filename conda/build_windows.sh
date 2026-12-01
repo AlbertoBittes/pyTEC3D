@@ -189,7 +189,9 @@ for python in "${pythons[@]}"; do
     echo "==> PyMFEM ${PYMFEM_VERSION} for Python ${tag} (${python})"
     src="${DEPS_DIR}/src/pymfem-py${tag}"
     fetch "https://github.com/mfem/PyMFEM/archive/refs/tags/v_${PYMFEM_VERSION}.tar.gz" "$(checksum mfem/PyMFEM)" "${src}"
-    patch -d "${src}" -p1 < "${ROOT}/conda/patches/pymfem-lininteg-ext.patch"
+    for p in "${ROOT}"/conda/patches/pymfem-*.patch; do   # (the recipe's patches of PyMFEM)
+      patch -d "${src}" -p1 < "${p}"
+    done
     "${python}" "$(cygpath -m "${ROOT}/conda/windows/pymfem_wrappers.py")" \
       --pymfem "$(cygpath -m "${src}")" --mfem-source "$(cygpath -m "${MFEM_SOURCE}")" \
       --mfem-prefix "$(cygpath -m "${MFEM_PREFIX}")" --mfem-sha "${MFEM_SHA}" --swig "$(cygpath -m "${swig}")" \
@@ -204,7 +206,7 @@ for python in "${pythons[@]}"; do
       -DPython_EXECUTABLE="$(cygpath -m "${python}")" \
       -DPYMFEM_EXTRA_INCLUDES="$(cygpath -m "${GSLIB_PREFIX}/include")" \
       -DPYMFEM_EXTRA_LIBS="$(cygpath -m "${HYPRE_LIBRARY}");$(cygpath -m "${MSMPI_LIBRARY}")"
-    cmake --build "${build}" -j"${CPU_COUNT}"
+    cmake --build "${build}" -j"${CPU_COUNT}" -- -k 0   # (every module tried: all the failures in one log)
 
     # the package mfem as PyMFEM installs it, parallel only: its Python files (the proxies of mfem._par generated
     # above), the modules, then the DLLs
