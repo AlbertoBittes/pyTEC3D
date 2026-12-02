@@ -6,9 +6,17 @@ MPI (mpi4py) is imported before ``mfem.par``, so that it is initialised first.
 
 from __future__ import annotations
 
+import os
+import sys
 from typing import Any, ClassVar
 
 import numpy as np
+
+if sys.platform == "win32":
+    # MSYS2's hypre is built with OpenMP (conda-forge's on Linux is not), and its sparse add and product read out of
+    # bounds when a rank has fewer nonzero rows than threads: one thread per MPI rank, unless the user sets it. Before
+    # mfem.par, whose DLLs read the variable when they are loaded.
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 from mpi4py import MPI  # noqa: F401  # isort: skip  (re-exported; initialised before mfem.par)
 
