@@ -83,9 +83,13 @@ MFEM_SOURCE="${MFEM_PREFIX}/source"
 command -v mpicc >/dev/null || { echo "ERROR: mpicc not found (pacman -S mingw-w64-ucrt-x86_64-msmpi)."; exit 1; }
 MSMPI_LIBRARY="${MINGW}/lib/libmsmpi.dll.a"
 HYPRE_LIBRARY="${MINGW}/lib/libHYPRE.dll.a"
-for f in "${MSMPI_LIBRARY}" "${HYPRE_LIBRARY}" "${MINGW}/include/HYPRE.h" "${MINGW}/lib/libmetis.dll.a"; do
-  [ -f "${f}" ] || { echo "ERROR: ${f} not found (the MSYS2 packages msmpi, hypre, metis)."; exit 1; }
+# zlib: MFEM's header-only zstr streams (MFEM_USE_ZLIB) call it from every module that wraps them
+ZLIB_LIBRARY="${MINGW}/lib/libz.dll.a"
+for f in "${MSMPI_LIBRARY}" "${HYPRE_LIBRARY}" "${ZLIB_LIBRARY}" "${MINGW}/include/HYPRE.h" "${MINGW}/lib/libmetis.dll.a"; do
+  [ -f "${f}" ] || { echo "ERROR: ${f} not found (the MSYS2 packages msmpi, hypre, metis, zlib)."; exit 1; }
 done
+# the libraries the modules call directly besides libmfem: MFEM's exported link interface names its static GSLIB
+EXTRA_LIBS="$(cygpath -m "${HYPRE_LIBRARY}");$(cygpath -m "${MSMPI_LIBRARY}");$(cygpath -m "${ZLIB_LIBRARY}")"
 # FindMPI without compiler wrappers: MS-MPI's headers and library given
 MPI_ARGS=(
   -DMPI_C_INCLUDE_PATH="$(cygpath -m "${MINGW}/include")" -DMPI_CXX_INCLUDE_PATH="$(cygpath -m "${MINGW}/include")"
@@ -205,7 +209,7 @@ for python in "${pythons[@]}"; do
       -DMFEM_DIR="$(cygpath -m "${MFEM_PREFIX}/lib/cmake/mfem")" -DMFEM_SOURCE="$(cygpath -m "${MFEM_SOURCE}")" \
       -DPython_EXECUTABLE="$(cygpath -m "${python}")" \
       -DPYMFEM_EXTRA_INCLUDES="$(cygpath -m "${GSLIB_PREFIX}/include")" \
-      -DPYMFEM_EXTRA_LIBS="$(cygpath -m "${HYPRE_LIBRARY}");$(cygpath -m "${MSMPI_LIBRARY}")"
+      -DPYMFEM_EXTRA_LIBS="${EXTRA_LIBS}"
     cmake --build "${build}" -j"${CPU_COUNT}" -- -k 0   # (every module tried: all the failures in one log)
 
     # the package mfem as PyMFEM installs it, parallel only: its Python files (the proxies of mfem._par generated
@@ -234,7 +238,7 @@ for python in "${pythons[@]}"; do
       -DMFEM_DIR="$(cygpath -m "${MFEM_PREFIX}/lib/cmake/mfem")" -DPython_EXECUTABLE="$(cygpath -m "${python}")" \
       -DSWIG_EXECUTABLE="$(cygpath -m "${swig}")" \
       -DPYTEC3D_NATIVE_INSTALL_DIR="$(cygpath -m "${stage}/pytec3d")" \
-      -DPYTEC3D_NATIVE_EXTRA_LIBS="$(cygpath -m "${HYPRE_LIBRARY}");$(cygpath -m "${MSMPI_LIBRARY}")"
+      -DPYTEC3D_NATIVE_EXTRA_LIBS="${EXTRA_LIBS}"
     cmake --build "${build}"
     cmake --install "${build}"
     # its DLLs are those of mfem._par (libmfem.dll ...): pytec3d._native loads them from there
