@@ -170,6 +170,12 @@ outputs:
           - if: unix
             then: bash ${RECIPE_DIR}/build_pytec3d.sh
             else: call %RECIPE_DIR%\install_pytec3d_windows.bat
+      python:
+        # on Windows rattler-build's relocatable launcher: pip's Scripts\pytec3d-convert.exe names the build prefix's
+        # python.exe (a binary: never relocated) and is deleted by install_pytec3d_windows.bat
+        entry_points:
+          - if: win
+            then: pytec3d-convert = pytec3d.convert:main
     requirements:
       build:
         - if: unix
@@ -218,6 +224,7 @@ outputs:
           - python tests/test_install.py
           - if: unix
             then: mpiexec --oversubscribe -n 2 python tests/test_install.py
+          - python -m pytec3d.convert --help
           - pytec3d-convert --help
     about:
       summary: pyTEC3D, low-frequency electromagnetic finite elements on MFEM (Python API)
