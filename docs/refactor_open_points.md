@@ -44,9 +44,9 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
   parallel, a resistor or a supply impedance in series, an external network (a circuit of cut DOFs, as the coils of
   A, V-A have). Superconducting coils are usually the conductors themselves (cut + current or voltage drive), so this
   matters only for protection circuits, supplies with an impedance and current sharing between parallel tapes.
-- **Cuts by hand.** The layer, the planar and crossing edges, their orientation and the couplings are made by the
-  model (procedure: user manual, "Cuts"). No cut generator, no cohomology basis. One free cut DOF per independent
-  hole; an extra free cut on the same loop is singular.
+- **Cuts.** `pytec3d.cut` makes the constraints of a cut from its layer of cells and the points of one face; the layer
+  itself is chosen by the user. No cohomology basis. One free cut DOF per independent hole; an extra free cut on the
+  same loop is singular.
 - **T0 of a coil given as fixed T by hand** (user: kept so). No helper building T0 from a winding on a general mesh.
 - **PHI3D_nodal is static** (user: on purpose); its Hs adds an unknown per edge of the mesh (user: accepted; the
   workaround is Hs given on the edges).
@@ -169,6 +169,15 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
   an unrecoverable Newton failure too (it was a `RuntimeError`, and an MPI abort in parallel). If the solution is not
   finite, the values at the start of the solve are restored. Tests: `tests/test_solve_failure.py`. Null pivots (only
   detected when asked for, ICNTL(24)) and a large true residual still only warn.
+- **Too many jobs in one place**: the system, the constraints, the registry generator, the plasma algorithm and
+  `ElementType` are split, same results.
+- **LU for symmetric matrices**: `pc_type` "auto" (the default) uses LDL^T when the matrix is symmetric. Measured on
+  A\*-A cubes (8 to 32 cells a side, 32 = 33 000 cells): half the operations, half the entries, results equal to LU to
+  rounding. Not symmetric, so still LU: circuit unknowns, transient T-phi, PHI with Hs, transient A-V in 3D.
+- **Output fields at every Picard iteration**: computed once, when the step has converged. `ITER_2D_evol_fine2`: 637
+  steps in 441 s; before, 666 s were not enough for 624. Same results (1.5e-12).
+- **The history of the rate laws** loops on all the threads.
+- **Unit tests** (Python and C++), ruff and mypy clean, all of it in the CI; weekly sanitizers, coverage, performance.
 
 ### Robustness
 
@@ -179,35 +188,24 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
 
 ### Architecture
 
-- Too many jobs in one place: `pytec3d_system.cpp` (matrices, time stepping, Newton, fields), `constraints.cpp`
-  (rotations, Dirichlet, couplings), `generate_registries.py` (parsing, checks, C++ writing), `algorithm.py` (the whole
-  plasma model), `ElementType` (description and the FE objects of each thread).
 - Laws are stateless, and their cross-coupling Jacobian blocks are missing (see "Deferred on purpose").
 
 ### CI, tests, packaging
 
-- CI runs one linear 2D case (serial and 2 ranks): not the benchmarks, `ruff` (14 errors at the review), `mypy`
-  (1 error) or the tests of `tests/`.
-- No unit tests of selections, meshes, constraints, curves and the parser.
+- The CI files (`checks.yml`, `conda.yml`, `weekly.yml`) have not run on GitHub yet. The benchmarks need the secret
+  `BENCHMARKS_TOKEN`: the benchmark repository is private.
+- The fast tests do not run the plasma code (the benchmarks do), the mesh converter and the ParaView plugin.
 - CI builds libMesh `master`, not the commit of the submodule: the same pyTEC3D version can change.
 - The release upload uses `--force`: it can replace a published version.
-- `.clang-tidy` filters headers of an old folder. `libmesh_settings.txt` is obsolete. No sanitizer or coverage runs.
 
 ### Performance
 
-- **Output fields are computed after every solve**, also in every Picard iteration. At the review they took 4.1 s of
-  11.4 s of `ITER_2D_fine2`, half of it on terms without trial evaluated in full. Since then, G (`FieldProjection`) is
-  stored: nodal fields -40 %, element fields -26 %, whole run -13 %; nodal fields of `coil_3D_avoltemf_edge_ferr` (B-H
-  curve) -62 %. Left: compute fields only when they are read; skip zero sources.
 - 3D edge coil, matrices, 1 / 4 / 8 threads: 1.03 / 0.27 / 0.20 s. `ITER_2D_fine2`, whole run: 11.4 / 7.0 / 7.4 s.
-- LU is used for symmetric matrices: on the 3D edge coil Cholesky factorized in 0.022 s against 0.074 s (results not
-  compared).
 - No hypre AMS data (discrete gradient, coordinates) is given to PETSc: large 3D models rely on the direct solver.
-- The history of the rate laws (`update_time_derivatives`) loops over all the elements on one thread.
 - Memory: dense field operators per element; the whole mesh in Python on every rank, gathered output arrays.
 
 ### Gaps against general FEM codes
 
-High: adaptive time steps, scalable 3D solver, automatic cuts for T-phi. Medium: circuits of T-phi, thermal and
+High: adaptive time steps, scalable 3D solver, automatic choice of the cut layers of T-phi. Medium: circuits of T-phi, thermal and
 force coupling on `main` (branch `thermomech`), temperature-dependent laws and quench, frequency domain, hysteresis,
 error estimates and adaptive meshes, infinite domain, second-order T-phi. Low: moving parts, GPU and matrix-free.
