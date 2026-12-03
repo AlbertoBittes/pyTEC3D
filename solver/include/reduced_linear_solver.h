@@ -41,6 +41,7 @@ public:
     /** @brief Factorizations done since the construction (all the solves of all the steps). */
     struct Counts
     {
+        unsigned int failed = 0; ///< Solves whose preconditioner (the factorization) failed.
         unsigned int full = 0;
         unsigned int numeric = 0;
         unsigned int reused = 0;

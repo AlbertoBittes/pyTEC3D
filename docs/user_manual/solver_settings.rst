@@ -77,6 +77,9 @@ Accepted ``ksp_type`` (:petsc:`KSPType <KSP/KSPType>`): ``preonly gmres fgmres b
 ibcgs gcr tfqmr tcqmr cr lsqr bicg richardson chebyshev``. Accepted ``pc_type`` (:petsc:`PCType <PC/PCType>`): ``lu
 cholesky ilu icc asm gasm bjacobi jacobi sor eisenstat hypre ml gamg mg ksp none``.
 
+A linear solve that does not converge, or whose factorization fails, stops the run: ``solve()`` raises
+:class:`~pytec3d.errors.ConvergenceError`.
+
 After every linear solve the solver computes the **true residual** :math:`\|b-Ax\|/\|b\|` of the reduced system and
 warns above :math:`10^{-6}`.
 

@@ -6,6 +6,7 @@
 #include "pytec3d_system.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -28,6 +29,7 @@
 
 #include <libmesh/libmesh.h>
 #include <libmesh/libmesh_common.h>
+#include <libmesh/libmesh_exceptions.h>
 #include <libmesh/elem_range.h>
 #include <libmesh/enum_to_string.h>
 #include <libmesh/diff_solver.h>
@@ -1099,7 +1101,27 @@ void pyTEC3DNonLinearSystem::solve()
     full_newton_step_ = -1.0;
     const ReducedPetscLinearSolver::Counts before = this->reduced_linear_solver().counts();
     this->assemble_rhs(this->get_vector("linear_rhs"));
-    libMesh::NonlinearImplicitSystem::solve();
+    // libMesh throws on an unrecoverable failure (line search, residual not finite), the same on every rank: reported
+    // as the result of the step, as the other failures.
+    bool unrecoverable = false;
+    const std::unique_ptr<libMesh::NumericVector<libMesh::Number>> start = this->solution->clone();
+    try
+    {
+        libMesh::NonlinearImplicitSystem::solve();
+    }
+    catch (const libMesh::ConvergenceFailure &)
+    {
+        unrecoverable = true;
+        residual_ready_from_matvec_ = false;
+    }
+    // A failed factorization can leave NaN: back to the start of the solve, so that it can be tried again.
+    if (!std::isfinite(this->solution->l2_norm()))
+    {
+        unrecoverable = true;
+        *this->solution = *start;
+        this->solution->close();
+    }
+    this->update();
     const ReducedPetscLinearSolver::Counts &after = this->reduced_linear_solver().counts();
     report.full_factorizations += after.full - before.full;
     report.numeric_factorizations += after.numeric - before.numeric;
@@ -1136,12 +1158,16 @@ void pyTEC3DNonLinearSystem::solve()
              {libMesh::DiffSolver::DIVERGED_NO_REASON, "diverged"}})
         if (result & flag)
             reasons += (reasons.empty() ? "" : ", ") + std::string(text);
+    const bool linear_failed = after.failed != before.failed; // libMesh does not stop the iterations on it
+    for (const auto &[failed, text] : {std::make_pair(unrecoverable, "diverged"), std::make_pair(linear_failed, "linear solver failed")})
+        if (failed && reasons.find(text) == std::string::npos)
+            reasons += (reasons.empty() ? "" : ", ") + std::string(text);
     report.newton_iterations = diff_solver->total_outer_iterations();
     report.linear_iterations = diff_solver->total_inner_iterations(); // libMesh counts them per solve
     report.newton_result = reasons.empty() ? "no convergence test met" : reasons;
     pytec3d::logging::info("Newton: {} iteration(s), {} linear iteration(s); {}.", report.newton_iterations,
                            report.linear_iterations, report.newton_result);
-    if (result >= libMesh::DiffSolver::DIVERGED_NO_REASON)
+    if (unrecoverable || linear_failed || result >= libMesh::DiffSolver::DIVERGED_NO_REASON)
         pytec3d::logging::warn("The Newton solver did not converge ({}); the solution is the last iterate.", reasons);
 }
 

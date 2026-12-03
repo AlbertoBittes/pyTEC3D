@@ -534,8 +534,8 @@ class Solver:
         Raises:
             SolverStateError: If the model is not loaded into a solver session.
             ValidationError: If the time step or the solver settings are invalid, or arrays are missing.
-            ConvergenceError: If the Newton solver of a nonlinear model does not converge (the step is recorded and the
-                mesh holds the last iterate).
+            ConvergenceError: If the linear solver does not converge, the factorization fails, or the Newton solver of a
+                nonlinear model does not converge (the step is recorded and the mesh holds the last iterate).
             RuntimeError: If the C++ solver fails (in a parallel run it aborts instead).
         """
         if self._session is None:
@@ -558,6 +558,12 @@ class Solver:
         LOGGER.info("t = %g solved in %.2f s.", step["time"], seconds)
         report = self._session.last_step_report()
         self._record_step(report, seconds)
+        failure = _linear_failure(report)
+        if failure:
+            raise ConvergenceError(
+                f"t = {step['time']:g}: the linear solve failed ({failure}). The fields on the mesh are not a "
+                "solution. See solver_settings['linear'], the constraints and the material data."
+            )
         if report["nonlinear"] and not _newton_converged(report["newton_result"]):
             raise ConvergenceError(
                 f"t = {step['time']:g}: the Newton solver did not converge ({report['newton_result']}, "
@@ -593,6 +599,24 @@ _NEWTON_FAILED = ("maximum iterations reached", "line search failed", "linear so
 def _newton_converged(result: str) -> bool:
     """True when the Newton result names a convergence test and no failure."""
     return any(r in result for r in _NEWTON_CONVERGED) and not any(r in result for r in _NEWTON_FAILED)
+
+
+def _linear_failure(report: dict[str, Any]) -> str:
+    """Why the linear solve of a step failed; empty when it did not. The same on every rank (a collective report)."""
+    factorization = report["factorization"]
+    if factorization is not None and factorization["status"] < 0:
+        status, detail = factorization["status"], factorization["status_detail"]
+        meaning = {-10: ": the matrix is singular", -9: ": not enough memory", -13: ": not enough memory",
+                   -19: ": not enough memory"}.get(status, "")
+        return f"MUMPS factorization error INFOG(1) = {status}, INFOG(2) = {detail}{meaning}"
+    if report["nonlinear"]:
+        return ""  # the Newton result covers the linear solves of its iterations
+    if report["linear_reason"].startswith("DIVERGED"):
+        return (f"{report['linear_reason']}, {report['linear_iterations']} iteration(s), "
+                f"true residual {report['true_residual']:.3g}")
+    if not np.isfinite(report["true_residual"]):
+        return "the residual is not finite"
+    return ""
 
 
 def _package_version() -> str:

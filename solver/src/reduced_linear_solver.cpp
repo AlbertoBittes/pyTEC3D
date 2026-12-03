@@ -279,6 +279,10 @@ std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::
     PetscReal residual = 0.0;
     LibmeshPetscCall(KSPGetIterationNumber(ksp, &its));
     LibmeshPetscCall(KSPGetResidualNorm(ksp, &residual));
+    KSPConvergedReason reason = KSP_CONVERGED_ITERATING;
+    LibmeshPetscCall(KSPGetConvergedReason(ksp, &reason));
+    if (reason == KSP_DIVERGED_PC_FAILED)
+        ++counts_.failed;
 
     // u = P w (+ g).
     LibmeshPetscCall(MatMult(P_, subsolution_, solution->vec()));

@@ -150,3 +150,61 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
   the gains 0.5 used): the gains act as a 0.5 under-relaxation.
 - **Halo fraction.** With `halo_delta1 = 0.04` the halo carries 20-40 kA of 15 MA (profile ~0 near psi_2): the halo
   force J_pol x B_phi is negligible against the eddy force (~30 MN at 0.63 s).
+
+## Code review (2026-12-03)
+
+Review of the solver core, the Python API, the packaging and the CI on branch `element-library` (not every file).
+Measured points say so; the others were read in the code. Timings: one EPYC 9254, other jobs running.
+
+### Fixed
+
+- **A failed linear solve did not stop the run** (measured: GMRES limited to 3 iterations left a 37 % residual, exit
+  code 0). `Solver.solve()` now raises `ConvergenceError`, as for Newton.
+- **A failed MUMPS factorization only warned**, and Newton ignored it inside its iterations. Now `ConvergenceError`;
+  an unrecoverable Newton failure too (it was a `RuntimeError`, and an MPI abort in parallel). If the solution is not
+  finite, the values at the start of the solve are restored. Tests: `tests/test_solve_failure.py`. Null pivots (only
+  detected when asked for, ICNTL(24)) and a large true residual still only warn.
+
+### Robustness
+
+- **A step cannot be retried with a smaller dt**: an earlier time is refused (measured). Needs the state at the start of
+  the step (solution, rates, law history) and a rollback. Adaptive time stepping depends on it.
+- **No restart file**: solution, rates and law history are not saved.
+- **PETSc options leak between solvers of a process**: the options of a closed `Solver` stay set for the next one
+  (measured with `-mat_mumps_icntl_23`).
+
+### Architecture
+
+- Too many jobs in one place: `pytec3d_system.cpp` (matrices, time stepping, Newton, fields), `constraints.cpp`
+  (rotations, Dirichlet, couplings), `generate_registries.py` (parsing, checks, C++ writing), `algorithm.py` (the whole
+  plasma model), `ElementType` (description and the FE objects of each thread).
+- Laws are stateless, and their cross-coupling Jacobian blocks are missing (see "Deferred on purpose").
+
+### CI, tests, packaging
+
+- CI runs one linear 2D case (serial and 2 ranks): not the benchmarks, `ruff` (14 errors at the review), `mypy`
+  (1 error) or the tests of `tests/`.
+- No unit tests of selections, meshes, constraints, curves and the parser.
+- CI builds libMesh `master`, not the commit of the submodule: the same pyTEC3D version can change.
+- The release upload uses `--force`: it can replace a published version.
+- `.clang-tidy` filters headers of an old folder. `libmesh_settings.txt` is obsolete. No sanitizer or coverage runs.
+
+### Performance
+
+- **Output fields are computed after every solve**, also in every Picard iteration. `ITER_2D_fine2` (17876 elements, 65
+  solves, 1 thread): 4.1 s of 11.4 s, 64 ms per solve, against 23 ms for a linear solve that reuses its factorization.
+  About half of the time of the fields goes to terms without trial (`-nu_br`, `Js`), evaluated in full (FE reinit, mass
+  matrix) on 56 % of the elements, even where the source is zero. Fixes: skip zero sources; store their integrals once,
+  as the rhs basis does; compute fields only when they are read.
+- 3D edge coil, matrices, 1 / 4 / 8 threads: 1.03 / 0.27 / 0.20 s. `ITER_2D_fine2`, whole run: 11.4 / 7.0 / 7.4 s.
+- LU is used for symmetric matrices: on the 3D edge coil Cholesky factorized in 0.022 s against 0.074 s (results not
+  compared).
+- No hypre AMS data (discrete gradient, coordinates) is given to PETSc: large 3D models rely on the direct solver.
+- The history of the rate laws (`update_time_derivatives`) loops over all the elements on one thread.
+- Memory: dense field operators per element; the whole mesh in Python on every rank, gathered output arrays.
+
+### Gaps against general FEM codes
+
+High: adaptive time steps, scalable 3D solver, restart, automatic cuts for T-phi. Medium: circuits of T-phi, thermal and
+force coupling on `main` (branch `thermomech`), temperature-dependent laws and quench, frequency domain, hysteresis,
+error estimates and adaptive meshes, infinite domain, second-order T-phi. Low: moving parts, GPU and matrix-free.
