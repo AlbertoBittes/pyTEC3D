@@ -16,6 +16,6 @@ ignore = ["B905", "SIM108", "SIM112"]
 "tests/**/macro.py" = ["E402", "F401", "F841", "E501", "I001"]
 "examples/**/macro.py" = ["E402", "F401", "F841", "E501", "I001", "W191"]
 # Generated C++ is written as long string templates.
-"solver/tools/generate_registries.py" = ["E501", "E731"]
+"solver/tools/*.py" = ["E501", "E731"]
 # Sets up sys.path for the ParaView console before importing the package.
 "python/src/pytec3d/pytec3d_paraview_plugin.py" = ["E402"]

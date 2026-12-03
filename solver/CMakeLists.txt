@@ -154,6 +154,9 @@ add_custom_command(
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_registries.py"
           --resources "${PYTEC3D_RESOURCE_DIR}" --output "${PYTEC3D_GENERATED_DIR}"
   DEPENDS ${PYTEC3D_REGISTRY_JSON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_registries.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/registry_checks.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/registry_parsing.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/registry_writing.py"
   COMMENT "Compiling the JSON registries and element types"
   VERBATIM)
 list(APPEND SOURCES ${PYTEC3D_GENERATED_FILES})
