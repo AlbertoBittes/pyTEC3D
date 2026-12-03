@@ -380,16 +380,14 @@ namespace pytec3d::report
             .row({"Units", "SI: m, kg, s, A, V, T; the model data and the mesh must use them"})
             .row({"Time order", std::to_string(element_types.time_order()) + " (0 static, 1 first order, 2 second order)"});
         if (planar || axisymmetric)
-            analysis.row({"2D out-of-plane length", "per TYPE below (x 2 pi r if axisymmetric)"});
+            analysis.row({"2D out-of-plane length", "dl of the element type (element library)"});
 
-        // The out-of-plane length of a 2D element type: its parameter, or 1.
+        // The out-of-plane measure of a 2D element type: its dl, or 1.
         const auto out_of_plane = [](const ElementType &type) -> std::string
         {
             if (type.dimension() != 2)
                 return "-";
-            const auto parameter = type.spec().out_of_plane_length;
-            std::string length = parameter < 0 ? "1" : std::string(registry::name(static_cast<registry::ParameterId>(parameter)));
-            return type.options().axisymmetric ? length + " x 2 pi r" : length;
+            return type.spec().measure < 0 ? "1" : type.options().axisymmetric ? "dl (along phi)" : "dl";
         };
 
         Table types("Model: element types (TYPE ids)");

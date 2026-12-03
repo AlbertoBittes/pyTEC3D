@@ -12,8 +12,8 @@
  *   neither         Values[qp]   = C at each quadrature point
  *
  * value(C, u) is computed once per quadrature point and trial shape function, then dotted with every test
- * shape function. The weights are JxW (times the out-of-plane length of 2D elements); the coefficient is
- * constant over the element or has one value per quadrature point (law outputs).
+ * shape function. The weights are JxW, times the scalar factor of the coefficient (dl); the coefficient is
+ * constant over the element or has one value per quadrature point (point expressions, law outputs).
  *
  *   value(C, u):  Real*Real  Real*Vector  Real*Tensor  Tensor*Vector  Vector*Real  Vector.Vector (Real)
  *   dot(t, x):    Real*Real  Vector.Vector  Tensor:Tensor

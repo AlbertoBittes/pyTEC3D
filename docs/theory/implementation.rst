@@ -17,7 +17,7 @@ The element types of :doc:`../user_manual/element_library` are lists of **kernel
 
 with :math:`\mathcal{T}` and :math:`\mathcal{L}` the test and trial operators (identity, ``grad``, ``curl`` or
 ``div``), :math:`P` a coefficient (a parameter, an expression or a law output: scalar, vector or tensor), and :math:`d`
-the number of ``dt()`` on the trial. In ``element_types.json`` it reads, for example,
+the number of time derivatives of the trial (the lists ``K``, ``C`` and ``M``). In ``element_types.json`` it reads, for example,
 ``{"trial": "grad(V)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]}``. A kernel goes into the stiffness
 K for :math:`d=0`, the damping C for :math:`d=1` and the mass M for :math:`d=2`; a kernel without trial is a
 right-hand side term :math:`\int\mathcal{T}(\boldsymbol\phi_i)^T P`. The semi-discrete system of a model is
@@ -31,10 +31,10 @@ with :math:`\mathbf{u}` all the DOFs (A, V, VOLT, EMF). Each section of the theo
 
 * **Quadrature**: Gauss rule of the default order of the finite elements of the element type (the finite elements
   and quadrature rules of libMesh [Kirk2006]_).
-* **2D weights**: the weight of each quadrature point is multiplied by the out-of-plane length :math:`L`
-  (``thickness``, times :math:`2\pi r` in axisymmetry), so every 2D integral is an integral over the 3D body.
+* **2D measure**: the kernels of the 2D element types name the out-of-plane length :math:`L` (``dl``) in their
+  coefficients (``thickness``, times :math:`2\pi r` in axisymmetry), so every 2D integral is an integral over the 3D body.
 * **Coefficients**: material properties and real constants are constant over a cell (or computed per quadrature point
-  by a law). Vector and tensor parameters are rotated from the element coordinate system of the cell to the global
+  by a law or an expression of the radius). Vector and tensor parameters are rotated from the element coordinate system of the cell to the global
   frame (:ref:`theory-element-cs`).
 * **Operators**: K, C (and M) are assembled once per session, at the first solve, as global (unconstrained)
   matrices, and the operators of the output fields are kept in memory; the following steps reuse them (the

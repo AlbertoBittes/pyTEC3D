@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include <array>
 #include <vector>
 
 #include <libmesh/libmesh_common.h>
@@ -56,6 +57,8 @@ namespace pytec3d
         const libMesh::RealTensorValue &get_tensor(registry::ParameterId id) { return symbol(id).tensor(); }
         unsigned int dimension() const { return type_.dimension(); }
         bool axisymmetric() const { return type_.options().axisymmetric; }
+        /** @brief Aborts: only the quadrature points have a radius (the point expressions, ElementEvaluator). */
+        libMesh::Real r() const;
 
     private:
         ParameterValue compute(registry::ParameterId id);
@@ -64,7 +67,7 @@ namespace pytec3d
 
         const ElementType &type_;
         Inputs inputs_;
-        std::vector<ParameterValue> values_;
-        std::vector<char> computed_;
+        std::array<signed short, registry::kNumParameterId> slot_; ///< Of each parameter in values_; -1: not computed.
+        std::vector<ParameterValue> values_; ///< Those computed, of reserved capacity: the references to them stay valid.
     };
 } // namespace pytec3d

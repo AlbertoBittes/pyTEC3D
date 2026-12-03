@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -134,7 +135,7 @@ namespace pytec3d
             static constexpr std::size_t kKernels = spec.kernels.size();
             static constexpr std::size_t kEvaluations = spec.evaluations.size();
             static constexpr std::size_t kLaws = spec.laws.size();
-            static constexpr std::size_t kNablas = spec.nablas.size();
+            static constexpr std::size_t kOperands = spec.operands.size();
 
         public:
             explicit Evaluator(const Inputs &inputs) : in_(inputs), type_(*inputs.type)
@@ -143,20 +144,13 @@ namespace pytec3d
                 if (geometry)
                     weights_ = geometry->get_JxW();
                 nq_ = weights_.size();
-                length_.assign(nq_, 1.0);
                 if (geometry && spec.dimension == 2)
                 {
-                    Real thickness = 1.0;
-                    if constexpr (spec.out_of_plane_length >= 0)
-                        thickness = in_.parameters->symbol(static_cast<registry::ParameterId>(spec.out_of_plane_length)).scalar();
+                    // Of the point expressions and the cylindrical terms.
                     const auto &xyz = geometry->get_xyz();
+                    radius_.resize(nq_);
                     for (std::size_t qp = 0; qp < nq_; ++qp)
-                    {
-                        // Out-of-plane length: the declared length, times the circumference of the axisymmetric element.
-                        const Real r = std::sqrt(xyz[qp](0) * xyz[qp](0) + xyz[qp](2) * xyz[qp](2));
-                        length_[qp] = type_.options().axisymmetric ? thickness * 2.0 * libMesh::pi * r : thickness;
-                        weights_[qp] *= length_[qp];
-                    }
+                        radius_[qp] = std::sqrt(xyz[qp](0) * xyz[qp](0) + xyz[qp](2) * xyz[qp](2));
                 }
 
                 // The curves of the laws selected, keyed by the row that selects each law.
@@ -244,23 +238,25 @@ namespace pytec3d
                           {
                     constexpr formulation::TermSpec term = spec.terms[term_index];
                     constexpr formulation::KernelSpec ks = spec.kernels[term.kernel];
-                    if constexpr (ks.coefficient.kind == CoefficientKind::LawOutput || ks.test < 0)
+                    if constexpr (ks.coefficient.kind == CoefficientKind::LawOutput || ks.test < 0 || point_coefficient(ks.coefficient))
                         cacheable = false;
                     else
                     {
-                        constexpr formulation::NablaSpec tn = spec.nablas[static_cast<std::size_t>(ks.test)];
+                        constexpr formulation::OperandSpec tn = spec.operands[static_cast<std::size_t>(ks.test)];
                         using Test = cpp_t<tn.output>;
-                        const QpDofTable<Test> &test = nabla(ks.test).template get<Test>();
+                        const QpDofTable<Test> &test = operand(ks.test).template get<Test>();
+                        const std::vector<Real> &weights = scaled_weights(ks.coefficient);
                         const std::size_t n = test.empty() ? 0 : test[0].size();
                         ElementEvaluator::RhsBasis::Term out;
                         out.term = static_cast<unsigned short>(term_index);
                         out.size = std::is_same_v<Test, Real> ? 1 : std::is_same_v<Test, RealVectorValue> ? 3 : 9;
                         out.b.assign(n * out.size, 0.0);
-                        // b_i = sum_qp w test_i: the coefficient, constant over the element, comes out of the sum.
+                        // b_i = sum_qp w test_i, w with the factor of the coefficient (dl); what is constant over the
+                        // element comes out of the sum.
                         for (std::size_t qp = 0; qp < nq_; ++qp)
                             for (std::size_t i = 0; i < n; ++i)
                             {
-                                const Real w = weights_[qp];
+                                const Real w = weights[qp];
                                 const Test &t = test[qp][i];
                                 if constexpr (std::is_same_v<Test, Real>)
                                     out.b[i] += w * t;
@@ -288,7 +284,7 @@ namespace pytec3d
                     constexpr formulation::TermSpec term = spec.terms[term_index];
                     constexpr formulation::KernelSpec ks = spec.kernels[term.kernel];
                     const ElementEvaluator::RhsBasis::Term &b = basis.terms[next++];
-                    if constexpr (ks.coefficient.kind != CoefficientKind::LawOutput)
+                    if constexpr (ks.coefficient.kind != CoefficientKind::LawOutput && !point_coefficient(ks.coefficient))
                     {
                         using C = cpp_t<ks.coefficient.type>;
                         const TypedCoefficient<C> c = coefficient<C>(ks.coefficient);
@@ -410,7 +406,9 @@ namespace pytec3d
                     if (!type_.uses(evaluation, term, Operation::Parameters, in_.laws, in_.domain))
                         return;
                     if constexpr (c.kind == CoefficientKind::Parameter)
-                        in_.parameters->symbol(static_cast<registry::ParameterId>(c.index)); });
+                        check_parameter(static_cast<registry::ParameterId>(c.index));
+                    if constexpr (c.scale >= 0)
+                        check_parameter(static_cast<registry::ParameterId>(c.scale)); });
             }
 
         private:
@@ -483,16 +481,110 @@ namespace pytec3d
                 return ElementType::active(term, in_.domain) && ElementType::selected(term, in_.laws);
             }
 
-            // ---- nablas, coefficients, laws -------------------------------------------------------------------
+            // ---- point expressions ----------------------------------------------------------------------------
 
-            const ValueTable &nabla(std::size_t index)
+            static constexpr bool point_coefficient(const formulation::CoefficientSpec &c)
             {
+                return c.kind == CoefficientKind::Parameter && registry::is_point(Id, static_cast<registry::ParameterId>(c.index));
+            }
+
+            /** @brief What evaluate_expression() reads at one quadrature point: the point expressions there, the others of
+             * the element. */
+            struct PointSource
+            {
+                Evaluator &evaluator;
+                std::size_t qp;
+                Real radius;
+
+                Real r() const { return radius; }
+                bool axisymmetric() const { return evaluator.type_.options().axisymmetric; }
+                Real get_scalar(registry::ParameterId id)
+                {
+                    return registry::is_point(Id, id) ? value(id).scalar() : evaluator.in_.parameters->symbol(id).scalar();
+                }
+                RealVectorValue get_vector(registry::ParameterId id) { return value(id).vector(); }
+                RealTensorValue get_tensor(registry::ParameterId id) { return value(id).tensor(); }
+                ParameterValue value(registry::ParameterId id)
+                {
+                    if (!registry::is_point(Id, id))
+                        return evaluator.in_.parameters->symbol(id);
+                    return evaluator.nq_ > 0 ? evaluator.point_parameter(id)[qp] : registry::evaluate_expression(Id, id, *this);
+                }
+            };
+
+            /** @brief The values of a point expression, computed once. */
+            const std::vector<ParameterValue> &point_parameter(registry::ParameterId id)
+            {
+                for (const auto &[known, values] : point_parameters_)
+                    if (known == id)
+                        return *values;
+                auto values = std::make_unique<std::vector<ParameterValue>>();
+                values->reserve(nq_);
+                for (std::size_t qp = 0; qp < nq_; ++qp)
+                {
+                    PointSource source{*this, qp, radius_[qp]};
+                    values->push_back(registry::evaluate_expression(Id, id, source));
+                }
+                point_parameters_.emplace_back(id, std::move(values));
+                return *point_parameters_.back().second;
+            }
+
+            /** @brief Reads a parameter so that a missing one aborts; a point expression at r = 1. */
+            void check_parameter(registry::ParameterId id)
+            {
+                if (registry::is_point(Id, id))
+                {
+                    PointSource source{*this, 0, 1.0};
+                    source.value(id);
+                }
+                else
+                    in_.parameters->symbol(id);
+            }
+
+            /** @brief JxW times the factor of the coefficient (dl). One factor serves all the kernels of a type: kept. */
+            const std::vector<Real> &scaled_weights(const formulation::CoefficientSpec &c)
+            {
+                if (c.scale < 0)
+                    return weights_;
+                if (scaled_by_ != c.scale)
+                {
+                    const auto id = static_cast<registry::ParameterId>(c.scale);
+                    scaled_weights_ = weights_;
+                    if (registry::is_point(Id, id))
+                    {
+                        for (std::size_t qp = 0; qp < nq_; ++qp)
+                        {
+                            PointSource source{*this, qp, radius_[qp]};
+                            scaled_weights_[qp] *= registry::evaluate_expression(Id, id, source).scalar();
+                        }
+                    }
+                    else
+                    {
+                        const Real value = in_.parameters->symbol(id).scalar();
+                        for (Real &w : scaled_weights_)
+                            w *= value;
+                    }
+                    scaled_by_ = c.scale;
+                }
+                return scaled_weights_;
+            }
+
+            // ---- operands, coefficients, laws -----------------------------------------------------------------
+
+            /** @brief The table of an operand: the sum of its pieces. */
+            const ValueTable &operand(std::size_t index)
+            {
+                ValueTable &table = tables_[index];
                 if (!table_done_[index])
                 {
-                    type_.nabla(index).evaluate(length_, tables_[index]);
+                    const formulation::OperandSpec &o = spec.operands[index];
+                    const auto pieces = type_.options().axisymmetric ? o.axisymmetric : o.planar;
+                    table.type = o.output;
+                    for (std::size_t p = 0; p < pieces.size(); ++p)
+                        type_.nabla(pieces[p].nabla).add(pieces[p], radius_, p == 0, table);
                     table_done_[index] = true;
                 }
-                return tables_[index];
+                return table;
             }
 
             template <typename C>
@@ -506,8 +598,18 @@ namespace pytec3d
                         out.values.push_back(c.sign);
                     break;
                 case CoefficientKind::Parameter:
-                    out.values.push_back(c.sign * in_.parameters->symbol(static_cast<registry::ParameterId>(c.index)).template get<C>());
+                {
+                    const auto id = static_cast<registry::ParameterId>(c.index);
+                    if (registry::is_point(Id, id))
+                    {
+                        out.per_qp = true;
+                        for (const ParameterValue &value : point_parameter(id))
+                            out.values.push_back(c.sign * value.template get<C>());
+                    }
+                    else
+                        out.values.push_back(c.sign * in_.parameters->symbol(id).template get<C>());
                     break;
+                }
                 case CoefficientKind::LawOutput:
                 {
                     // Only in the law variants, used where the law is selected. Picard: the secant for the tangent.
@@ -568,8 +670,8 @@ namespace pytec3d
 
                 if constexpr (ks.test >= 0 && ks.trial >= 0)
                 {
-                    constexpr formulation::NablaSpec tn = spec.nablas[static_cast<std::size_t>(ks.test)];
-                    constexpr formulation::NablaSpec un = spec.nablas[static_cast<std::size_t>(ks.trial)];
+                    constexpr formulation::OperandSpec tn = spec.operands[static_cast<std::size_t>(ks.test)];
+                    constexpr formulation::OperandSpec un = spec.operands[static_cast<std::size_t>(ks.trial)];
                     using Test = cpp_t<tn.output>;
                     using Trial = cpp_t<un.output>;
                     static_assert(kernel::has_block<Test, C, Trial>, "no product for this kernel (checked by the generator)");
@@ -580,24 +682,24 @@ namespace pytec3d
                                 return true;
                         return false;
                     }();
-                    kernel::matrix<symmetric>(nabla(ks.test).template get<Test>(), c.view(),
-                                              nabla(ks.trial).template get<Trial>(), weights_, result.matrix);
+                    kernel::matrix<symmetric>(operand(ks.test).template get<Test>(), c.view(),
+                                              operand(ks.trial).template get<Trial>(), scaled_weights(ks.coefficient), result.matrix);
                 }
                 else if constexpr (ks.test >= 0)
                 {
-                    constexpr formulation::NablaSpec tn = spec.nablas[static_cast<std::size_t>(ks.test)];
+                    constexpr formulation::OperandSpec tn = spec.operands[static_cast<std::size_t>(ks.test)];
                     using Test = cpp_t<tn.output>;
                     static_assert(kernel::has_source<Test, C>, "no product for this kernel (checked by the generator)");
-                    kernel::vector(nabla(ks.test).template get<Test>(), c.view(), weights_, result.vector);
+                    kernel::vector(operand(ks.test).template get<Test>(), c.view(), scaled_weights(ks.coefficient), result.vector);
                 }
                 else if constexpr (ks.trial >= 0)
                 {
-                    constexpr formulation::NablaSpec un = spec.nablas[static_cast<std::size_t>(ks.trial)];
+                    constexpr formulation::OperandSpec un = spec.operands[static_cast<std::size_t>(ks.trial)];
                     using Trial = cpp_t<un.output>;
                     using Out = cpp_t<ks.output>;
                     static_assert(kernel::has_value<C, Trial>, "no product for this kernel (checked by the generator)");
                     result.table.type = ks.output;
-                    kernel::table(c.view(), nabla(ks.trial).template get<Trial>(), result.table.template get<Out>());
+                    kernel::table(c.view(), operand(ks.trial).template get<Trial>(), result.table.template get<Out>());
                 }
                 else
                 {
@@ -692,14 +794,14 @@ namespace pytec3d
                     {
                         // The kernel applied to the solution at the quadrature points, without its matrix.
                         constexpr formulation::KernelSpec ks = spec.kernels[term.kernel];
-                        constexpr formulation::NablaSpec tn = spec.nablas[static_cast<std::size_t>(ks.test)];
-                        constexpr formulation::NablaSpec un = spec.nablas[static_cast<std::size_t>(ks.trial)];
+                        constexpr formulation::OperandSpec tn = spec.operands[static_cast<std::size_t>(ks.test)];
+                        constexpr formulation::OperandSpec un = spec.operands[static_cast<std::size_t>(ks.trial)];
                         using C = cpp_t<ks.coefficient.type>;
                         using Test = cpp_t<tn.output>;
                         using Trial = cpp_t<un.output>;
                         const TypedCoefficient<C> c = coefficient<C>(ks.coefficient);
-                        kernel::applied(nabla(ks.test).template get<Test>(), c.view(), nabla(ks.trial).template get<Trial>(),
-                                        trial_solution(term), weights_, rhs);
+                        kernel::applied(operand(ks.test).template get<Test>(), c.view(), operand(ks.trial).template get<Trial>(),
+                                        trial_solution(term), scaled_weights(ks.coefficient), rhs);
                     } });
 
                 Vector x;
@@ -861,7 +963,7 @@ namespace pytec3d
             }
 
             /**
-             * @brief Weights of the element means: JxW / sum(JxW), JxW without the out-of-plane length (the area of a 2D
+             * @brief Weights of the element means: JxW / sum(JxW), without dl (the area of a 2D
              * cell, the volume of a 3D one), so that the element value times the cell area (2D) or volume (3D) is the
              * integral of the field over the cell (e.g. sum(Jt * area) = the current through a 2D section).
              */
@@ -872,7 +974,7 @@ namespace pytec3d
                     mean_weights_.assign(nq_, 0.0);
                     Real total = 0.0;
                     for (std::size_t qp = 0; qp < nq_; ++qp)
-                        total += mean_weights_[qp] = weights_[qp] / length_[qp];
+                        total += mean_weights_[qp] = weights_[qp];
                     for (Real &v : mean_weights_)
                         v = total > 0.0 ? v / total : 1.0 / static_cast<Real>(nq_);
                 }
@@ -883,10 +985,13 @@ namespace pytec3d
             const ElementType &type_;
             std::size_t nq_ = 0;
             std::vector<Real> weights_;
-            std::vector<Real> length_;
+            std::vector<Real> radius_; ///< 2D elements.
+            std::vector<Real> scaled_weights_;
+            int scaled_by_ = -1;
+            std::vector<std::pair<registry::ParameterId, std::unique_ptr<std::vector<ParameterValue>>>> point_parameters_;
             std::vector<Real> mean_weights_;
-            std::array<ValueTable, kNablas> tables_{};
-            std::array<bool, kNablas> table_done_{};
+            std::array<ValueTable, kOperands> tables_{};
+            std::array<bool, kOperands> table_done_{};
             std::array<KernelResult, kKernels> kernels_;
             std::array<Matrix, kKernels> factors_{};
             std::array<bool, kKernels> factors_done_{};

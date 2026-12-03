@@ -25,8 +25,8 @@
  * Jt = Js), evaluated at every output so that they follow the current loads. Dynamic fields are evaluated at output
  * (field_values).
  *
- * Integration weights are JxW, times the out-of-plane length L of 2D elements: the parameter the element type
- * declares as its out_of_plane_length (1 if none), times 2 pi r when axisymmetric. In field terms, a dt()
+ * Integration weights are JxW, times the scalar factor of the kernel's coefficient: dl, the out-of-plane measure of
+ * the 2D element types, which their kernels name. In field terms, a dt()
  * (dt(dt())) trial acts on the first (second) time derivative of the solution.
  *
  * The work is done by an implementation compiled for each element type (element_evaluator.cpp): its terms,

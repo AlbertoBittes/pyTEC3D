@@ -1,25 +1,12 @@
 /**
  * @file nabla.h
- * @brief Nabla: one differential operator (identity, grad, curl, div) applied to the shape functions of one FE.
+ * @brief Nabla: one derivative (value, grad, curl, div) of the shape functions of one FE, as libMesh gives it.
  *
- * A Nabla follows what libMesh gives for its FE:
- *  - scalar FE (FEBase):       phi Real, dphi RealGradient;
+ *  - scalar FE (FEBase):       phi Real, dphi RealVectorValue;
  *  - vector FE (FEVectorBase): phi RealVectorValue, div_phi Real, curl_phi RealVectorValue, dphi RealTensorValue.
- * Evaluated on the element the FE was last reinit()ed on, it gives a table [quadrature point][shape function]
- * of Real, RealVectorValue or RealTensorValue (NablaSpec::output):
- *
- *   FE      operator  output  value
- *   scalar  identity  Real    phi, or phi e_c for a scalar FE holding component c of a vector field
- *   scalar  grad      Vector  dphi (the in-plane gradient on 2D elements); for an out-of-plane scalar of a 2D
- *                             element (active component z: the z component of a 3D field over the out-of-plane
- *                             length L, the declared length times 2 pi r if axisymmetric) -phi / L e_z
- *   scalar  curl      Vector  curl(phi e_z) of a 2D element: (dphi/dy, -dphi/dx); axisymmetric, with (x, y) = (r, z),
- *                             curl(phi e_theta) = (-dphi/dz, dphi/dr + phi / r)
- *   vector  identity  Vector  phi
- *   vector  curl      Vector  curl_phi (3D); 2D: its out-of-plane component (z), axisymmetric the theta one,
- *                             dV_r/dz - dV_z/dr (minus libMesh's)
- *   vector  div       Real    div_phi; axisymmetric adds phi_r / r
- *   vector  grad      Tensor  dphi (not axisymmetric)
+ * Evaluated on the element the FE was last reinit()ed on, it gives a table [quadrature point][shape function]. It knows
+ * nothing of the geometry (axisymmetric, out of plane): the operands of the kernels, curl(A_z) for instance, are sums
+ * of nablas times constants or constants over r, which the parser of the element library writes (OperandSpec).
  *
  * The shape functions are in libMesh's order: for a vector Lagrange FE, node by node and component by
  * component within a node (shape i is the scalar shape i / dim on component i % dim), the order of the DOFs of a
@@ -80,20 +67,19 @@ namespace pytec3d
     {
     public:
         /** @brief Binds @p spec to @p fe and requests from it the data the operator reads. */
-        Nabla(const formulation::NablaSpec &spec, libMesh::FEAbstract &fe, unsigned int dimension, bool axisymmetric);
+        Nabla(const formulation::NablaSpec &spec, libMesh::FEAbstract &fe);
 
         const formulation::NablaSpec &spec() const { return *spec_; }
 
         /**
-         * @brief The table on the element the FE was last reinit()ed on.
-         * @param length Out-of-plane length at each quadrature point (2D elements; 1 on 3D ones).
+         * @brief out += the piece of an operand (= it when @p first), on the element the FE was last reinit()ed on.
+         * @param radius Of the quadrature points, read by the pieces over r only.
          */
-        void evaluate(const std::vector<libMesh::Real> &length, ValueTable &out) const;
+        void add(const formulation::PieceSpec &piece, const std::vector<libMesh::Real> &radius, bool first, ValueTable &out) const;
 
     private:
         const formulation::NablaSpec *spec_;
         libMesh::FEAbstract *fe_;
-        unsigned int dimension_;
-        bool axisymmetric_;
     };
+
 } // namespace pytec3d

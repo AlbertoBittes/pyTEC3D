@@ -70,15 +70,15 @@ namespace pytec3d::formulation
     enum class Operator : unsigned char
     {
         Identity,
-        Grad, ///< On an out-of-plane scalar of a 2D element (active component z): -phi / L e_z, L the out-of-plane length.
-        Curl, ///< On a scalar of a 2D element: the curl of the out-of-plane vector phi e_z.
-        Div,
+        Grad,
+        Curl, ///< Of the vector FEs.
+        Div,  ///< Of the vector FEs.
     };
 
     enum class CoefficientKind : unsigned char
     {
         One,       ///< No coefficient: 1.
-        Parameter, ///< A registry::ParameterId, constant over the element.
+        Parameter, ///< A registry::ParameterId: constant over the element, or a point expression (registry::is_point()).
         LawOutput, ///< A registry::LawOutputId, one value per quadrature point (in the law variants of the terms).
     };
 
@@ -128,9 +128,33 @@ namespace pytec3d::formulation
     {
         unsigned char fe;
         Operator op;
-        signed char component; ///< A scalar FE holding component 0..2 of a vector field; -1 otherwise.
-        bool out_of_plane;     ///< A scalar of a 2D element varying along z only (active component z): a fake 3D scalar.
         ValueType output;
+    };
+
+    /** @brief What a piece of an operand does with the value of its nabla. */
+    enum class PieceMap : unsigned char
+    {
+        Scale,  ///< constant[0] * value, of any type.
+        Axis,   ///< Scalar to vector: the vector constant[0..2] times the value.
+        Dot,    ///< Vector to scalar: constant[0..2] . value.
+        Matrix, ///< Vector to vector: the matrix constant (by rows) times the value.
+    };
+
+    struct PieceSpec
+    {
+        unsigned char nabla;
+        PieceMap map;
+        std::array<libMesh::Real, 9> constant;
+        bool over_r; ///< Divided by the radius of the quadrature point: a term of the cylindrical frame.
+    };
+
+    /** @brief An operator on a field, e.g. curl(A_z): the sum of its pieces, by geometry; none where it is not defined. */
+    struct OperandSpec
+    {
+        unsigned char fe;
+        ValueType output;
+        Span<PieceSpec> planar;       ///< Cartesian components (2D planar, 3D).
+        Span<PieceSpec> axisymmetric; ///< (r, axis, phi), 2D.
     };
 
     struct CoefficientSpec
@@ -139,13 +163,14 @@ namespace pytec3d::formulation
         unsigned short index; ///< ParameterId or LawOutputId, by kind.
         ValueType type;
         libMesh::Real sign;
+        signed short scale; ///< ParameterId of a scalar factor that goes to the integration weights (dl); -1: none.
     };
 
     /** @brief sum over the quadrature points of test^T * coefficient * trial; times JxW only when there is a test. */
     struct KernelSpec
     {
-        signed char trial; ///< Nabla index; -1 for none.
-        signed char test;  ///< Nabla index; -1 for none.
+        signed char trial; ///< Operand index; -1 for none.
+        signed char test;  ///< Operand index; -1 for none.
         CoefficientSpec coefficient;
         ValueType output; ///< Without test: the type of coefficient * trial at a quadrature point.
     };
@@ -186,10 +211,11 @@ namespace pytec3d::formulation
         registry::ElementTypeId id;
         unsigned int dimension;
         unsigned int time_order; ///< Highest time derivative: 0 static, 1 (K, C), 2 (K, C, M).
-        signed short out_of_plane_length; ///< ParameterId of the out-of-plane length of 2D elements; -1: L = 1.
+        signed short measure; ///< ParameterId of dl, the out-of-plane measure of a 2D element type; -1: none.
         Span<FieldSpec> fields;
         Span<FESpec> fes;
         Span<NablaSpec> nablas;
+        Span<OperandSpec> operands;
         Span<KernelSpec> kernels;
         Span<TermSpec> terms;
         Span<EvaluationSpec> evaluations;

@@ -12,7 +12,8 @@ Grid arrays of an element type (:func:`grid_arrays`):
 * nodal loads (``mn.`` parameters): point array (a vector one in the nodal frames, ``node_angles``); element loads
   (``me.`` parameters): cell array.
 
-A vector field has 3 components, a scalar one 1, whatever the active components of the element type.
+A vector field has 3 components, a scalar one 1, also where the element type has one component of it
+(``A_z``: the array is ``A``).
 """
 
 from __future__ import annotations
@@ -149,11 +150,16 @@ def _components(field: str) -> int:
     return 3 if fields().get(field) == "vector" else 1
 
 
+def _field(name: str) -> str:
+    """The field (grid array) of a name of a ``*_fields`` section: ``"A"`` for the component ``"A_z"``."""
+    return name if name in fields() else name.rpartition("_")[0]
+
+
 def dof_fields(types: ElementTypes = None) -> list[str]:
     """DOF field names of the element types (all of the library when None), each once, in library order."""
     out: dict[str, None] = {}
     for name in _names(types):
-        out.update(dict.fromkeys(element_types()[name].get("dof_fields", {})))
+        out.update(dict.fromkeys(map(_field, element_types()[name].get("dof_fields", {}))))
     return list(out)
 
 
@@ -166,12 +172,12 @@ def grid_arrays(types: ElementTypes = None) -> list[GridArray]:
 
     for type_name in _names(types):
         definition = element_types()[type_name]
-        for field in definition.get("dof_fields", {}):
+        for field in map(_field, definition.get("dof_fields", {})):
             add(field, "node", 0.0)
             add("_" + field, "node", float("nan"), field)
-        for field in definition.get("nodal_fields", {}):
+        for field in map(_field, definition.get("nodal_fields", {})):
             add(field, "node", 0.0)
-        for field in definition.get("element_fields", {}):
+        for field in map(_field, definition.get("element_fields", {})):
             add(field, "elem", 0.0)
         for prefix, name in _parameters(definition):
             if prefix == "mn":

@@ -814,20 +814,28 @@ How an element type is written
 
 Each element type of ``element_types.json`` lists:
 
-* ``dimension``, ``domains`` (the domains a TYPE row may give it), ``time_order``, ``out_of_plane_length`` (2D),
+* ``dimension``, ``domains`` (the domains a TYPE row may give it), ``time_order``,
   ``constants`` (``mu0``);
 * ``parameters``: ``mat.`` material properties, ``rc.`` real constants, ``me.`` element loads (cell arrays), ``mn.``
   nodal loads (point arrays), each with the domains where it exists and an optional default; the suffix ``[]`` or ``[][]`` makes it a vector or a tensor;
-* ``expressions``: derived coefficients, C++ expressions on the libMesh types, optionally per domain;
-* ``dof_fields``, ``nodal_fields``, ``element_fields``: the fields, their finite elements and domains; a Lagrange
+* ``expressions``: derived coefficients, C++ expressions on the libMesh types, optionally per domain. One that names
+  ``r``, the radius of a 2D axisymmetric element, or another such expression, is evaluated at each quadrature point.
+  ``dl`` is the out-of-plane measure of a 2D type, ``thickness * (axisymmetric ? 2 * pi * r : 1.0)``: the kernels name
+  it;
+* ``dof_fields``, ``nodal_fields``, ``element_fields``: the fields, their finite elements and domains. ``A_z`` is the
+  component z alone of the vector field ``A`` (the array stays ``A``). A Lagrange
   DOF field may name an ``mn.`` parameter of its own type as its ``nodal_loads`` (a scalar for a scalar field, a
   vector, in the nodal frames, for a vector field: :doc:`loads`); Lagrange fields have the order ``option2``,
   NEDELEC_ONE fields first order;
 * ``second_order``: ``false`` when the type cannot run second order (``TPHI3D_edge``, ``PHI3D_nodal``: option2 = 2 is
   refused by the model check); absent by default;
-* ``dof_kernels`` (``K`` and ``F`` lists), ``nodal_kernels``, ``element_kernels``: the terms, each
-  ``{"trial": "grad(dt(V))", "coeff": "-sigma", "test": "A", "domain": [...]}``. A trial with ``dt()`` goes to C;
-  a coefficient is a parameter or expression with an optional sign, or a sign alone (``"-"``: minus one);
+* ``dof_kernels`` (``K``, ``C``, ``M`` and ``F`` lists), ``nodal_kernels``, ``element_kernels``: the terms, each
+  ``{"trial": "grad(V)", "coeff": "-sigma", "test": "A", "domain": [...]}``. ``C`` and ``M`` act on the first and second
+  time derivatives of the unknowns; only the trials of the output fields are written with ``dt()``. The Jacobian of the
+  nonlinear laws is derived, not written. A coefficient is a parameter or expression with an optional sign, or a sign
+  alone (``"-"``: minus one); with a test, a scalar factor may come before it (``"dl * nu"``). The parser adds the
+  cylindrical terms of the operators (the A / r of ``curl(A_z)``) on axisymmetric elements, and weights the nodal
+  fields with ``dl``;
 * ``inherits``: start from another type and replace sections key by key (how the ``_edge`` and ``_timint`` types are
   defined).
 

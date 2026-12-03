@@ -5,7 +5,6 @@
             "domains": ["NON_CONDUCTING", "SOFT_MAGNETIC", "HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR",
                         "SOLID_CONDUCTOR", "STRANDED_COIL"],
             "time_order": 1,
-            "out_of_plane_length": "thickness",
             "constants": {"mu0": "4 * pi * 1e-7"},
             "parameters": {
                 "mat.mur[][]": {},
@@ -23,10 +22,14 @@
                 "rc.T[]": {"domain": ["STRANDED_COIL"]}
             },
             "expressions": {
+                "dl": "thickness * (axisymmetric ? 2 * pi * r : 1.0)",
                 "nu[][]": "(mu0 * mur).inverse()",
                 "b_r[]": {"value": "mu0 * mur * M", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
                 "nu_br[]": {"value": "nu * b_r", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]},
                 "sigma[][]": {"value": "rho.inverse()", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                "e_v[]": {"value": "RealVectorValue(0, 0, -1) / dl", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                "j_v[]": {"value": "sigma * e_v", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                "g_v": {"value": "e_v * j_v", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
                 "turns_density": {"value": "turns / (cross_section * resistance)", "domain": ["STRANDED_COIL"]},
                 "coil_volume": {"value": "(axisymmetric ? 2 * pi * radius : 1.0) * cross_section * thickness", "domain": ["STRANDED_COIL"]},
                 "kvv": {"value": "1 / (resistance * coil_volume)", "domain": ["STRANDED_COIL"]},
@@ -38,48 +41,48 @@
                 "coil_ee": {"value": "-kvv", "domain": ["STRANDED_COIL"]}
             },
             "dof_fields": {
-                "A": {"active_components": ["z"]},
-                "V": {"active_components": ["z"], "nodal_loads": "AMPS", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                "VOLT": {"active_components": ["z"], "nodal_loads": "CURR", "domain": ["STRANDED_COIL"]},
-                "EMF": {"active_components": ["z"], "domain": ["STRANDED_COIL"]}
+                "A_z": {},
+                "V": {"nodal_loads": "AMPS", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                "VOLT": {"nodal_loads": "CURR", "domain": ["STRANDED_COIL"]},
+                "EMF": {"domain": ["STRANDED_COIL"]}
             },
             "dof_kernels": {
-                "K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"},
-                      {"trial": "grad(V)", "coeff": "sigma", "test": "A", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "grad(V)", "coeff": "sigma", "test": "grad(V)", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "VOLT", "coeff": "coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "EMF", "coeff": "-coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "VOLT", "coeff": "coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "EMF", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "grad(V)", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]}],
-                "F": [{"coeff": "Js", "test": "A", "domain": ["STRANDED_CONDUCTOR"]},
-                      {"coeff": "nu_br", "test": "curl(A)", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]}]
+                "K": [{"trial": "curl(A_z)", "coeff": "dl * nu", "test": "curl(A_z)"},
+                      {"trial": "V", "coeff": "dl * j_v", "test": "A_z", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "V", "coeff": "dl * g_v", "test": "V", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "VOLT", "coeff": "dl * coil_av", "test": "A_z", "domain": ["STRANDED_COIL"]},
+                      {"trial": "EMF", "coeff": "-dl * coil_av", "test": "A_z", "domain": ["STRANDED_COIL"]},
+                      {"trial": "VOLT", "coeff": "dl * coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
+                      {"trial": "EMF", "coeff": "dl * coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}],
+                "C": [{"trial": "A_z", "coeff": "dl * sigma", "test": "A_z", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "A_z", "coeff": "dl * j_v", "test": "V", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "A_z", "coeff": "dl * coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
+                      {"trial": "A_z", "coeff": "dl * coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]}],
+                "F": [{"coeff": "dl * Js", "test": "A_z", "domain": ["STRANDED_CONDUCTOR"]},
+                      {"coeff": "dl * nu_br", "test": "curl(A_z)", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]}]
             },
             "nodal_fields": {
                 "B": {},
                 "H": {}
             },
             "nodal_kernels": {
-                "B": [{"trial": "curl(A)"}],
-                "H": [{"trial": "curl(A)", "coeff": "nu"}, {"coeff": "-nu_br", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]}]
+                "B": [{"trial": "curl(A_z)"}],
+                "H": [{"trial": "curl(A_z)", "coeff": "nu"}, {"coeff": "-nu_br", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]}]
             },
             "element_fields": {
-                "E": {"active_components": ["z"], "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                "E_z": {"domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
                 "B": {},
                 "H": {},
-                "Jt": {"active_components": ["z"]}
+                "Jt_z": {}
             },
             "element_kernels": {
-                "E": [{"trial": "dt(A)", "coeff": "-", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "grad(V)", "coeff": "-", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]}],
-                "B": [{"trial": "curl(A)"}],
-                "H": [{"trial": "curl(A)", "coeff": "nu"}, {"coeff": "-nu_br", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]}],
-                "Jt": [{"coeff": "Js", "domain": ["STRANDED_CONDUCTOR"]},
-                       {"trial": "dt(A)", "coeff": "-sigma", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
-                       {"trial": "grad(V)", "coeff": "-sigma", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                "E_z": [{"trial": "dt(A_z)", "coeff": "-", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "V", "coeff": "-e_v", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]}],
+                "B": [{"trial": "curl(A_z)"}],
+                "H": [{"trial": "curl(A_z)", "coeff": "nu"}, {"coeff": "-nu_br", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]}],
+                "Jt_z": [{"coeff": "Js", "domain": ["STRANDED_CONDUCTOR"]},
+                       {"trial": "dt(A_z)", "coeff": "-sigma", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                       {"trial": "V", "coeff": "-j_v", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
                        {"trial": "VOLT", "coeff": "coil_j", "domain": ["STRANDED_COIL"]},
                        {"trial": "EMF", "coeff": "-coil_j", "domain": ["STRANDED_COIL"]}]
             }
@@ -133,11 +136,11 @@
                       {"trial": "VOLT", "coeff": "coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
                       {"trial": "EMF", "coeff": "-coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
                       {"trial": "VOLT", "coeff": "coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "EMF", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]}],
+                      {"trial": "EMF", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}],
+                "C": [{"trial": "A", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
+                      {"trial": "A", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
+                      {"trial": "A", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
+                      {"trial": "A", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]}],
                 "F": [{"coeff": "Js", "test": "A", "domain": ["STRANDED_CONDUCTOR"]},
                       {"coeff": "nu_br", "test": "curl(A)", "domain": ["HARD_MAGNETIC", "STRANDED_CONDUCTOR", "SOLID_CONDUCTOR", "STRANDED_COIL"]}]
             },
@@ -181,34 +184,30 @@
                       {"trial": "VOLT", "coeff": "coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
                       {"trial": "EMF", "coeff": "-coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
                       {"trial": "VOLT", "coeff": "coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "EMF", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]}]
+                      {"trial": "EMF", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}]
             }
         },
         "AVA2D_nodal_timint": {
             "inherits": "AVA2D_nodal",
             "dof_kernels": {
-                "K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "grad(V)", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "grad(dt(V))", "coeff": "sigma", "test": "A", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "grad(dt(V))", "coeff": "sigma", "test": "grad(V)", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(VOLT)", "coeff": "coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(EMF)", "coeff": "-coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(VOLT)", "coeff": "coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(EMF)", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}]
+                "K": [{"trial": "curl(A_z)", "coeff": "dl * nu", "test": "curl(A_z)"}],
+                "C": [{"trial": "A_z", "coeff": "dl * sigma", "test": "A_z", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "A_z", "coeff": "dl * j_v", "test": "V", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "V", "coeff": "dl * j_v", "test": "A_z", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "V", "coeff": "dl * g_v", "test": "V", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "A_z", "coeff": "dl * coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
+                      {"trial": "A_z", "coeff": "dl * coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]},
+                      {"trial": "VOLT", "coeff": "dl * coil_av", "test": "A_z", "domain": ["STRANDED_COIL"]},
+                      {"trial": "EMF", "coeff": "-dl * coil_av", "test": "A_z", "domain": ["STRANDED_COIL"]},
+                      {"trial": "VOLT", "coeff": "dl * coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
+                      {"trial": "EMF", "coeff": "dl * coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}]
             },
             "element_kernels": {
-                "E": [{"trial": "dt(A)", "coeff": "-", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
-                      {"trial": "grad(dt(V))", "coeff": "-", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]}],
-                "Jt": [{"coeff": "Js", "domain": ["STRANDED_CONDUCTOR"]},
-                       {"trial": "dt(A)", "coeff": "-sigma", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
-                       {"trial": "grad(dt(V))", "coeff": "-sigma", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
+                "E_z": [{"trial": "dt(A_z)", "coeff": "-", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                      {"trial": "dt(V)", "coeff": "-e_v", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]}],
+                "Jt_z": [{"coeff": "Js", "domain": ["STRANDED_CONDUCTOR"]},
+                       {"trial": "dt(A_z)", "coeff": "-sigma", "domain": ["SOLID_CONDUCTOR", "CIRCUIT_COUPLED_CONDUCTOR"]},
+                       {"trial": "dt(V)", "coeff": "-j_v", "domain": ["CIRCUIT_COUPLED_CONDUCTOR"]},
                        {"trial": "dt(VOLT)", "coeff": "coil_j", "domain": ["STRANDED_COIL"]},
                        {"trial": "dt(EMF)", "coeff": "-coil_j", "domain": ["STRANDED_COIL"]}]
             }
@@ -217,17 +216,17 @@
             "inherits": "AVA3D_nodal",
             "dof_kernels": {
                 "K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"},
-                      {"trial": "div(A)", "coeff": "nu_gauge", "test": "div(A)"},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "grad(dt(V))", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "grad(dt(V))", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(VOLT)", "coeff": "coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(EMF)", "coeff": "-coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(VOLT)", "coeff": "coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(EMF)", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}]
+                      {"trial": "div(A)", "coeff": "nu_gauge", "test": "div(A)"}],
+                "C": [{"trial": "A", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
+                      {"trial": "A", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
+                      {"trial": "grad(V)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
+                      {"trial": "grad(V)", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
+                      {"trial": "A", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
+                      {"trial": "A", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]},
+                      {"trial": "VOLT", "coeff": "coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
+                      {"trial": "EMF", "coeff": "-coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
+                      {"trial": "VOLT", "coeff": "coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
+                      {"trial": "EMF", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}]
             },
             "element_kernels": {
                 "E": [{"trial": "dt(A)", "coeff": "-", "domain": ["SOLID_CONDUCTOR"]}, {"trial": "grad(dt(V))", "coeff": "-", "domain": ["SOLID_CONDUCTOR"]}],
@@ -247,17 +246,7 @@
                 "A": {"finite_elements": "NEDELEC_ONE", "nodal_loads": "CSG"}
             },
             "dof_kernels": {
-                "K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "grad(dt(V))", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "grad(dt(V))", "coeff": "sigma", "test": "grad(V)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(A)", "coeff": "coil_va", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(A)", "coeff": "coil_ea", "test": "EMF", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(VOLT)", "coeff": "coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(EMF)", "coeff": "-coil_av", "test": "A", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(VOLT)", "coeff": "coil_vv", "test": "VOLT", "domain": ["STRANDED_COIL"]},
-                      {"trial": "dt(EMF)", "coeff": "coil_ee", "test": "EMF", "domain": ["STRANDED_COIL"]}]
+                "K": [{"trial": "curl(A)", "coeff": "nu", "test": "curl(A)"}]
             }
         },
         "TPHI3D_edge": {
@@ -282,10 +271,10 @@
             },
             "dof_kernels": {
                 "K": [{"trial": "curl(T)", "coeff": "rho", "test": "curl(T)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(T)", "coeff": "mu", "test": "T"},
-                      {"trial": "grad(dt(PHI))", "coeff": "-mu", "test": "T"},
                       {"trial": "T", "coeff": "-mu", "test": "grad(PHI)"},
                       {"trial": "grad(PHI)", "coeff": "mu", "test": "grad(PHI)"}],
+                "C": [{"trial": "T", "coeff": "mu", "test": "T"},
+                      {"trial": "grad(PHI)", "coeff": "-mu", "test": "T"}],
                 "F": [{"coeff": "b_m", "test": "grad(PHI)", "domain": ["HARD_MAGNETIC"]}]
             },
             "nodal_fields": {
@@ -369,7 +358,6 @@
         "TPHI2D_edge": {
             "dimension": 2,
             "second_order": false,
-            "out_of_plane_length": "thickness",
             "domains": ["NON_CONDUCTING", "SOFT_MAGNETIC", "HARD_MAGNETIC", "SOLID_CONDUCTOR", "CUT_LAYER"],
             "time_order": 1,
             "constants": {"mu0": "4 * pi * 1e-7"},
@@ -381,6 +369,7 @@
                 "rc.thickness": {"default": 1.0}
             },
             "expressions": {
+                "dl": "thickness * (axisymmetric ? 2 * pi * r : 1.0)",
                 "mu[][]": "mu0 * mur",
                 "b_m[]": {"value": "mu0 * mur * M", "domain": ["HARD_MAGNETIC"]}
             },
@@ -389,12 +378,12 @@
                 "T": {"finite_elements": "NEDELEC_ONE", "nodal_loads": "VLTG", "domain": ["SOLID_CONDUCTOR", "CUT_LAYER"]}
             },
             "dof_kernels": {
-                "K": [{"trial": "curl(T)", "coeff": "rho", "test": "curl(T)", "domain": ["SOLID_CONDUCTOR"]},
-                      {"trial": "dt(T)", "coeff": "mu", "test": "T"},
-                      {"trial": "grad(dt(PHI))", "coeff": "-mu", "test": "T"},
-                      {"trial": "T", "coeff": "-mu", "test": "grad(PHI)"},
-                      {"trial": "grad(PHI)", "coeff": "mu", "test": "grad(PHI)"}],
-                "F": [{"coeff": "b_m", "test": "grad(PHI)", "domain": ["HARD_MAGNETIC"]}]
+                "K": [{"trial": "curl(T)", "coeff": "dl * rho", "test": "curl(T)", "domain": ["SOLID_CONDUCTOR"]},
+                      {"trial": "T", "coeff": "-dl * mu", "test": "grad(PHI)"},
+                      {"trial": "grad(PHI)", "coeff": "dl * mu", "test": "grad(PHI)"}],
+                "C": [{"trial": "T", "coeff": "dl * mu", "test": "T"},
+                      {"trial": "grad(PHI)", "coeff": "-dl * mu", "test": "T"}],
+                "F": [{"coeff": "dl * b_m", "test": "grad(PHI)", "domain": ["HARD_MAGNETIC"]}]
             },
             "nodal_fields": {
                 "B": {},
@@ -408,19 +397,19 @@
                       {"trial": "grad(PHI)", "coeff": "-"}]
             },
             "element_fields": {
-                "E": {"active_components": ["z"], "domain": ["SOLID_CONDUCTOR"]},
+                "E_z": {"domain": ["SOLID_CONDUCTOR"]},
                 "B": {},
                 "H": {},
-                "Jt": {"active_components": ["z"]}
+                "Jt_z": {}
             },
             "element_kernels": {
-                "E": [{"trial": "curl(T)", "coeff": "rho", "domain": ["SOLID_CONDUCTOR"]}],
+                "E_z": [{"trial": "curl(T)", "coeff": "rho", "domain": ["SOLID_CONDUCTOR"]}],
                 "B": [{"trial": "T", "coeff": "mu"},
                       {"trial": "grad(PHI)", "coeff": "-mu"},
                       {"coeff": "b_m", "domain": ["HARD_MAGNETIC"]}],
                 "H": [{"trial": "T"},
                       {"trial": "grad(PHI)", "coeff": "-"}],
-                "Jt": [{"trial": "curl(T)", "domain": ["SOLID_CONDUCTOR"]}]
+                "Jt_z": [{"trial": "curl(T)", "domain": ["SOLID_CONDUCTOR"]}]
             }
         }
     }

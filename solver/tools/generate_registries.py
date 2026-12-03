@@ -26,10 +26,6 @@ element_types.json, "element_types": { "<name>": {
   "second_order": false        the type cannot run second order (option2 = 2 is refused by the model check), e.g. a
                                scalar potential whose gradients must lie in the first-order Nedelec space of another
                                field (the Whitney pair). Absent (default): the Lagrange fields take option2.
-  "out_of_plane_length": "thickness"
-      2D only: the scalar parameter giving the out-of-plane length L of the elements (times 2 pi r when
-      axisymmetric); L = 1 without it. It scales the integration weights and the out-of-plane gradient.
-
   "constants":   { "mu0": "4 * pi * 1e-7", "ex[]": "RealVectorValue(1, 0, 0)" }
   "parameters":  { "mat.mur[][]": {}, "rc.turns": {"domain": ["STRANDED_COIL"]}, "me.Js": {}, "mn.AMPS": {},
                    "mat.M[]": {"default": [0, 0, 0]} }
@@ -40,14 +36,20 @@ element_types.json, "element_types": { "<name>": {
       nodal loads). A "domain" list limits the
       domains where a parameter exists; a "default" (mat. and rc.) is the value used when the model data leaves
       it undefined: a number, its components, or C++ of the constants. Constants and expressions are C++ on the
-      libMesh types (the std math functions, outer_product, I the identity tensor, axisymmetric); each
-      expression is compiled into evaluate_expression(). Everywhere else a parameter is written by name.
+      libMesh types (the std math functions, outer_product, I the identity tensor, axisymmetric, and r the radius
+      of a 2D axisymmetric element, its x); each expression is compiled into evaluate_expression(). Everywhere else a
+      parameter is written by name. An expression that names r, or another such expression, is a point expression:
+      evaluated at each quadrature point. The others are constant over the element.
+      "dl" is the measure of a 2D element type out of its plane, e.g. "thickness * (axisymmetric ? 2 * pi * r : 1.0)":
+      the weights of the kernels are those of the (x, y) plane, so the kernels name it. (The nodal fields, projected
+      by least squares, are weighted with it by the parser.)
 
-  "dof_fields":     { "A": {"finite_elements": "NEDELEC_ONE", "active_components": ["z"],
-                            "nodal_loads": "AMPS", "domain": [...]} }
-  "nodal_fields":   { "B": {"active_components": [...], "domain": [...]} }
-  "element_fields": { "Jt": {"active_components": ["z"], "domain": [...]} }
-      Fields of fields.json. A vector field has one active component or all those of the dimension (default).
+  "dof_fields":     { "A": {"finite_elements": "NEDELEC_ONE", "nodal_loads": "AMPS", "domain": [...]},
+                      "A_z": {} }
+  "nodal_fields":   { "B": {"domain": [...]} }
+  "element_fields": { "Jt_z": {"domain": [...]} }
+      Fields of fields.json, with all the components of the dimension, or <vector field>_<x|y|z>: that component alone
+      (A_z is the vector A_z e_z, in the array "A"). The kernels name the fields as they are written here.
       DOF fields are LAGRANGE (LAGRANGE_VEC for a vector) unless finite_elements says NEDELEC_ONE; nodal fields
       L2_LAGRANGE(_VEC); element fields MONOMIAL CONSTANT. Lagrange families take the order of the options
       (option2); NEDELEC_ONE is first order.
@@ -61,26 +63,24 @@ element_types.json, "element_types": { "<name>": {
       a point value, not an integral. A scalar load goes to the DOF of the node. A vector load has
       3 components in the node coordinate system (the node_angles frame, like the Dirichlet values _F): it is
       rotated to global, f = R f_node, and each global component the field has goes to the DOF of that component;
-      the others do no work on the field and are dropped. A field with a single active component ignores the node
+      the others do no work on the field and are dropped. A field of a single component ignores the node
       frames (as its Dirichlet values and couplings do): its component of the load goes to its DOF as given.
-      The active components of a scalar field are the directions it varies along: by default those of the
-      element (its grad is the in-plane gradient on a 2D element); ["z"] on a 2D element makes it the out-of-plane
-      component of a 3D field, e.g. a potential over the out-of-plane length L: its grad is -phi / L e_z.
 
-  "dof_kernels": { "K": [kernel, ...], "F": [...] }
+  "dof_kernels": { "K": [kernel, ...], "C": [...], "M": [...], "F": [...] }
       The key says where the kernels go:
-        K  blocks test^T * coeff * trial: in K, or in C with a dt() trial, in M with a dt(dt()) trial.
-        F  right-hand side: test^T * coeff.
+        K, C, M  blocks test^T * coeff * trial of the unknowns, of their first and of their second time derivatives.
+        F        right-hand side: test^T * coeff.
       The coefficients are linear parameters. Where a law of nonlinear_laws.json replaces one (on the elements whose model
       data selects the law), the term is left out of K / F and the law's terms stand for it (see nonlinear_laws.json).
   "nodal_kernels":   { "B": [kernel, ...] }   L2 projection onto the field: M^-1 * sum of test^T * coeff * trial(u),
                                               the test being the field's shape functions ("test" may name a nodal
                                               field with the same finite elements).
-  "element_kernels": { "Jt": [kernel, ...] }  mean over the quadrature points of sum of coeff * trial(u).
-      A kernel: {"trial": "grad(dt(V))", "coeff": "-sigma", "test": "A", "domain": [...]}. An operand is a DOF
-      field with at most one of grad, curl, div and, for the trial, up to time_order dt(): in nodal and element
-      kernels dt() and dt(dt()) mean the first and second time derivatives of the solution instead of the solution. A coefficient is an optional sign
-      and a parameter, expression or law output; none means 1 and a sign alone ("-") means -1. A kernel without trial in a field is the
+  "element_kernels": { "Jt_z": [kernel, ...] }  mean over the quadrature points of sum of coeff * trial(u).
+      A kernel: {"trial": "grad(V)", "coeff": "-sigma", "test": "A", "domain": [...]}. An operand is a DOF
+      field with at most one of grad, curl, div and, for the trial of a nodal or element kernel, up to time_order dt():
+      dt() and dt(dt()) mean the first and second time derivatives of the solution instead of the solution. A coefficient is an optional sign
+      and a parameter or expression; of a kernel with a test, also a scalar factor before it ("dl * nu", "-dl"); none
+      means 1 and a sign alone ("-") means -1. A kernel without trial in a field is the
       coefficient itself (e.g. Jt = Js).
 
 } }
@@ -109,9 +109,13 @@ nonlinear_laws.json, "nonlinear_laws": { "<name>": {
       tangent d(S(x) x)/dx, x the input (a field that may read time derivatives: Jt = curl(dt(T))). Expressions see the input by its name, the curve (curve.value(x),
       curve.slope(x)), the constants and parameters of the element type.
 
+  Cylindrical components. A 2D axisymmetric element has (x, y, z) = (r, axis, phi), z along +phi (as APDL). The kernels
+  are written once: the parser expands each operand into its Cartesian derivatives (NablaSpec) and the terms of the
+  cylindrical frame, of the value over r (OperandSpec, expand_operand()), summed at the quadrature points.
+
   A law applies to the element types that have a parameter it replaces (of its "element_types", if given). Every kernel with such a coefficient
   P gets variants used where the law is selected, in place of the kernel:
-      K block t^T P L(u), d dt() on the trial:  residual  t^T S L(d^d u / dt^d),
+      block t^T P L(u) of K, C, M (d = 0, 1, 2):  residual  t^T S L(d^d u / dt^d),
                                                 Jacobian  c_d t^T T L, T the tangent if the trial, dt() included,
                                                 is a trial of the input with a sign alone as coefficient
                                                 (B = curl(A), H = T - grad(PHI), Jt = curl(dt(T))), the secant
@@ -153,8 +157,8 @@ MAX_DOMAINS = 64  # A set of domains is a 64-bit mask.
 COMPONENTS = ("x", "y", "z")
 FIELD_KINDS = {"dof": "Dof", "nodal": "Nodal", "element": "Element"}
 OPERATORS = {"grad": "Grad", "curl": "Curl", "div": "Div"}
-# Where a dof kernel goes: stiffness (or time-derivative) matrices, right-hand side.
-DOF_TARGETS = ("K", "F")
+# Where a dof kernel goes: the matrices, with the time derivatives of their trial, and the right-hand side.
+DOF_TARGETS = {"K": 0, "C": 1, "M": 2, "F": 0}
 # The model data rows a law is selected by: materials, real constants, element types (TYPE).
 LAW_SOURCES = {"mat": "Material", "rc": "Constant", "me": "Cell"}
 MAX_LAWS = 32  # A set of laws is a 32-bit mask.
@@ -277,8 +281,9 @@ def cpp_literal(value, type_, context):
     fail(f"{context}: the default of a {type_.lower()} is a C++ expression or {'a number' if type_ == S else 'its components'}.")
 
 
-def translate_parameters(text, known, where, check=None):
-    """C++ text with the parameters it names read from `source`; `check(name, entry)` validates each use."""
+def translate_parameters(text, known, where, check=None, point=False):
+    """C++ text with the parameters it names read from `source`; `check(name, entry)` validates each use. `point`: the
+    text may name r."""
 
     def translate(match):
         token = match.group(0)
@@ -293,12 +298,16 @@ def translate_parameters(text, known, where, check=None):
             check(token, entry)
         return f"source.get_{entry['type'].lower()}(ParameterId::{token})"
 
+    if point:
+        text = re.sub(r"(?<![\w.])r(?!\w)", "source.r()", text)
     # Not a member (.det) and not part of a number (1e-7).
     return re.sub(r"(?<![\w.])[A-Za-z_]\w*", translate, text)
 
 
 def cpp_expression(entry, index, entries, context):
-    """C++ text of an expression. The parameters it names must come before it and exist where it does."""
+    """C++ text of an expression. The parameters it names must come before it and exist where it does. Sets
+    entry["point"]: the expression depends on the quadrature point (r, or another point expression)."""
+    entry["point"] = re.search(r"(?<![\w.])r(?!\w)", entry["text"]) is not None
     where = f"{context}, expression '{entry['name']}'"
     position = {other["name"]: i for i, other in enumerate(entries)}
 
@@ -307,8 +316,9 @@ def cpp_expression(entry, index, entries, context):
             fail(f"{where}: '{token}' is not defined before it.")
         if other["domains"] & entry["domains"] != entry["domains"]:
             fail(f"{where}: '{token}' does not exist in every domain of the expression.")
+        entry["point"] = entry["point"] or other.get("point", False)
 
-    return translate_parameters(entry["text"], {e["name"]: e for e in entries}, where, check)
+    return translate_parameters(entry["text"], {e["name"]: e for e in entries}, where, check, point=True)
 
 
 # ---- laws ------------------------------------------------------------------------------------------------
@@ -396,7 +406,7 @@ def read_laws(resource_dir):
 class ElementType:
     """One element type of element_types.json, checked and reduced to the tables of formulation_spec.h."""
 
-    SECTIONS = {"inherits", "dimension", "domains", "time_order", "second_order", "out_of_plane_length", "constants",
+    SECTIONS = {"inherits", "dimension", "domains", "time_order", "second_order", "constants",
                 "parameters", "expressions",
                 "dof_fields", "dof_kernels", "nodal_fields", "nodal_kernels", "element_fields", "element_kernels"}
 
@@ -421,19 +431,16 @@ class ElementType:
             fail(f"{self.context}: second_order is false (first order only) or absent.")
 
         self.read_parameters(definition)
-        self.length = definition.get("out_of_plane_length")
-        if self.length is not None:
-            where = f"{self.context}, out_of_plane_length"
-            if self.dimension != 2:
-                fail(f"{where}: only 2D element types have an out-of-plane length.")
-            entry = self.parameters.get(self.length) if isinstance(self.length, str) else None
-            if entry is None or entry["type"] != S or entry["source"] == "Point":
-                fail(f"{where}: must name a scalar parameter or expression of the element type.")
-            if entry["domains"] != self.all_domains:
-                fail(f"{where}: '{self.length}' must exist in every domain.")
+        self.measure = None
+        if "dl" in self.parameters:
+            entry = self.parameters["dl"]
+            if self.dimension != 2 or entry["type"] != S or entry["domains"] != self.all_domains:
+                fail(f"{self.context}: 'dl' is a scalar of a 2D element type that exists in every domain.")
+            self.measure = "dl"
         self.fields = []
         self.fes = []
         self.nablas = []
+        self.operands = []
         self.kernels = []
         self.terms = []
         self.evaluations = []
@@ -485,7 +492,7 @@ class ElementType:
                             "domains": read_domain_mask(options, self.domains, f"{context}, expression '{key}'")})
 
         for item in self.constants + entries:
-            if item["name"] in RESERVED_NAMES:
+            if item["name"] in RESERVED_NAMES | {"r"}:  # r: the radius, in the expressions
                 fail(f"{context}: '{item['name']}' is reserved.")
             check_enumerator(item["name"], context)
         unique([item["name"] for item in self.constants + entries], f"{context}: constants, parameters and expressions")
@@ -499,43 +506,24 @@ class ElementType:
 
     def read_fields(self, kind, fields):
         check_keys(fields, set(fields), f"{self.context}, {kind}_fields")
-        allowed = {"dof": {"active_components", "finite_elements", "nodal_loads", "domain"},
-                   "nodal": {"active_components", "domain"},
-                   "element": {"active_components", "domain"}}[kind]
-        for name, options in fields.items():
-            context = f"{self.context}, {kind} field '{name}'"
+        allowed = {"dof": {"finite_elements", "nodal_loads", "domain"}, "nodal": {"domain"}, "element": {"domain"}}[kind]
+        for label, options in fields.items():
+            context = f"{self.context}, {kind} field '{label}'"
             check_keys(options, allowed, context)
-            if name not in self.fields_json:
-                fail(f"{context} is not declared in fields.json.")
+            name, single_component = label, False
+            components = list(range(self.dimension))
+            if label not in self.fields_json:  # <vector field>_<component>
+                name, _, component = label.rpartition("_")
+                if self.fields_json.get(name) != "vector" or component not in COMPONENTS:
+                    fail(f"{context} is not a field of fields.json, nor a component of a vector one.")
+                single_component, components = True, [COMPONENTS.index(component)]
             physical_vector = self.fields_json[name] == "vector"
-
-            requested = options.get("active_components")
-            if requested is not None:
-                if not isinstance(requested, list) or not requested or any(c not in COMPONENTS for c in requested):
-                    fail(f"{context}: active_components is a list of x, y, z.")
-                requested = sorted(set(COMPONENTS.index(c) for c in requested))
-            # The active components of a scalar are the directions it varies along: those of the element, or only
-            # z on a 2D element (the out-of-plane component of a 3D field, e.g. a potential over the length L).
-            out_of_plane = False
             if not physical_vector:
-                if requested is not None and requested != list(range(self.dimension)):
-                    if self.dimension != 2 or requested != [2]:
-                        fail(f"{context}: a scalar field varies along all the directions of the element, or only z on a "
-                             "2D element.")
-                    out_of_plane = True
                 components = [0]
-            elif requested is None or requested == list(range(self.dimension)):
-                components = list(range(self.dimension))
-            elif len(requested) == 1:
-                components = requested
-            else:
-                fail(f"{context}: a vector field has one active component or all those of the dimension.")
-            single_component = physical_vector and len(components) == 1
             multi = len(components) > 1
 
-
-            field = {"name": name, "kind": kind, "value": V if physical_vector else S, "components": components,
-                     "single_component": single_component, "out_of_plane": out_of_plane, "fe": None, "family": None,
+            field = {"name": name, "label": label, "kind": kind, "value": V if physical_vector else S, "components": components,
+                     "single_component": single_component, "fe": None, "family": None,
                      "order": "Option", "variable": None, "nodal_load": None,
                      "domains": read_domain_mask(options, self.domains, context)}
 
@@ -589,7 +577,7 @@ class ElementType:
 
     def field(self, name, context, kind):
         for field in self.fields:
-            if field["name"] == name and field["kind"] == kind:
+            if field["label"] == name and field["kind"] == kind:
                 return field
         fail(f"{context}: '{name}' is not a {kind} field of the element type.")
 
@@ -606,7 +594,7 @@ class ElementType:
             name, rest = rest[:open_at], rest[open_at + 1:-1]
             if name == "dt":
                 if not allow_dt:
-                    fail(f"{context}: dt() is only allowed on the trial, in '{text}'.")
+                    fail(f"{context}: dt() is only allowed on the trial of a field kernel (dof_kernels: C, M), in '{text}'.")
                 dt += 1
                 if dt > self.time_order:
                     fail(f"{context}: '{text}' has {dt} dt(), more than the time_order {self.time_order} of the element type.")
@@ -618,38 +606,72 @@ class ElementType:
                 fail(f"{context}: unknown operator '{name}' in '{text}'.")
         return self.field(rest, context, "dof"), operator, dt
 
-    def nabla(self, field, operator, context):
-        """Index of the nabla of `operator` on the FE of `field` (created once), and its output type."""
-        fe = self.fes[field["fe"]]
-        component = field["components"][0] if field["single_component"] else -1
-        out_of_plane = field.get("out_of_plane", False)
-        name = f"{operator.lower()}({field['name']})"
-        if not fe["vector"]:
-            embedded = field["single_component"]
-            if operator == "Identity":
-                output = V if embedded else S
-            elif operator == "Grad" and not embedded or operator == "Curl" and embedded and self.dimension == 2 and component == 2:
-                output = V
-            else:
-                fail(f"{context}: {name} is not defined for this field on a {self.dimension}D element "
-                     "(scalar FE: grad of a scalar; curl of the out-of-plane component of a 2D element).")
-        else:
-            nedelec = fe["family"] == "NEDELEC_ONE"
-            if operator == "Identity" or operator == "Curl" and (self.dimension == 3 or nedelec):
-                output = V  # the curl of an in-plane NEDELEC_ONE field of a 2D element: its out-of-plane component
-            elif operator == "Div" and not nedelec:
-                output = S
-            elif operator == "Grad" and not nedelec:
-                output = T
-            else:
-                fail(f"{context}: {name} is not defined for {fe['family']} on a {self.dimension}D element.")
-        key = (field["fe"], operator, component, out_of_plane)
+    def nabla(self, fe, operator):
+        """Index of the derivative `operator` of the shape functions of FE `fe` (created once)."""
+        vector = self.fes[fe]["vector"]
+        output = {"Identity": V if vector else S, "Grad": T if vector else V, "Curl": V, "Div": S}[operator]
         for index, nabla in enumerate(self.nablas):
-            if nabla["key"] == key:
-                return index, output
-        self.nablas.append({"key": key, "fe": field["fe"], "op": operator, "component": component, "out_of_plane": out_of_plane,
-                            "output": output})
-        return len(self.nablas) - 1, output
+            if (nabla["fe"], nabla["op"]) == (fe, operator):
+                return index
+        self.nablas.append({"fe": fe, "op": operator, "output": output})
+        return len(self.nablas) - 1
+
+    def operand(self, field, operator, context):
+        """Index of the operand `operator`(field) (created once), and its type."""
+        fe = field["fe"]
+        key = (fe, operator, field["components"][0] if field["single_component"] else None)
+        for index, operand in enumerate(self.operands):
+            if operand["key"] == key:
+                return index, operand["output"]
+        output, forms = self.expand_operand(field, operator, context)
+        self.operands.append({"key": key, "fe": fe, "output": output, "forms": forms,
+                              "text": field["label"] if operator == "Identity" else f"{operator.lower()}({field['label']})"})
+        return len(self.operands) - 1, output
+
+    def expand_operand(self, field, operator, context):
+        """(type, {"planar": pieces, "axisymmetric": pieces}) of `operator`(field): the pieces to sum, each a derivative
+        of the shape functions mapped by a constant, divided by r or not: (nabla, map, constant, over r). The map:
+        Scale (constant x value), Axis (scalar -> vector), Dot (vector -> scalar), Matrix (vector -> vector).
+        "planar" holds for the Cartesian components of a 2D or 3D element. "axisymmetric" is (r, axis, phi): z = +phi, a
+        left-handed frame, hence the curls change sign; its terms over r come from the derivatives of e_r and e_phi
+        with respect to phi. No entry: the operator is not defined there."""
+        fe = self.fes[field["fe"]]
+        nedelec = fe["family"] == "NEDELEC_ONE"
+        two_d = self.dimension == 2
+        component = field["components"][0] if field["single_component"] else None
+
+        def piece(op, map_="Scale", constant=(1.0,), over_r=False):
+            return (self.nabla(field["fe"], op), map_, tuple(constant), over_r)
+
+        def both(pieces):
+            return {"planar": pieces, "axisymmetric": pieces} if two_d else {"planar": pieces}
+
+        if component is not None:
+            if operator == "Identity":
+                return V, both([piece("Identity", "Axis", [float(c == component) for c in range(3)])])
+            if operator == "Curl" and two_d and component == 2:
+                # curl(u e_z) = (du/dy, -du/dx, 0); curl(u e_phi) = (-du/dz, du/dr + u / r) in (r, z).
+                curl = [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                return V, {"planar": [piece("Grad", "Matrix", curl)],
+                           "axisymmetric": [piece("Grad", "Matrix", [-c for c in curl]),
+                                            piece("Identity", "Axis", [0.0, 1.0, 0.0], True)]}
+        elif not fe["vector"]:
+            if operator == "Identity":
+                return S, both([piece("Identity")])
+            if operator == "Grad":
+                return V, both([piece("Grad")])
+        elif operator == "Identity":
+            return V, both([piece("Identity")])
+        elif operator == "Curl" and (not two_d or nedelec):
+            # 2D: the out-of-plane component of the curl; axisymmetric dV_r/dz - dV_z/dr, along phi.
+            return V, {"planar": [piece("Curl")], **({"axisymmetric": [piece("Curl", constant=(-1.0,))]} if two_d else {})}
+        elif operator == "Div" and not nedelec:
+            return S, {"planar": [piece("Div")],
+                       **({"axisymmetric": [piece("Div"), piece("Identity", "Dot", [1.0, 0.0, 0.0], True)]} if two_d else {})}
+        elif operator == "Grad" and not nedelec:
+            return T, {"planar": [piece("Grad")]}
+        fail(f"{context}: {operator.lower()}({field['label']}) is not defined on a {self.dimension}D element "
+             "(scalar: grad; component z of a 2D element: curl; NEDELEC_ONE: curl; Lagrange vector: grad, div, 3D curl).")
 
     # -- laws --
 
@@ -706,12 +728,10 @@ class ElementType:
         parameter a law replaces. The kernels with the replaced coefficient on these trials sum to the replaced
         coefficient times the input: each of them uses the tangent of the law in J."""
         input_name = self.law_by_name[name]["input_name"]
-        for kind in ("element", "nodal"):
-            terms = self.definition.get(f"{kind}_kernels", {}).get(input_name)
-            if terms is not None:
-                break
-        else:
+        kind, label = self.input_field(input_name)
+        if label is None:
             return set()
+        terms = self.definition[f"{kind}_kernels"][label]
         if domains:
             terms = [t for t in terms if not t.get("domain") or set(t["domain"]) & set(domains)]
         terms = [t for t in terms if isinstance(t.get("trial"), str)]  # a term without trial is a given value
@@ -721,8 +741,18 @@ class ElementType:
             if coeff in self.replacements:
                 return set()
             if not coeff:
-                operand.add("".join(t["trial"].split()))
+                field, operator, dt = self.parse_operand(t["trial"], f"{self.context}, {kind}_kernels '{label}'", True)
+                operand.add((field["label"], operator, dt))
         return operand
+
+    def input_field(self, name):
+        """(kind, label) of the field with kernels a law reads as `name`: the field or its component (Jt: Jt_z), of the
+        elements, else of the nodes; (None, None) without it."""
+        for kind in ("element", "nodal"):
+            for field in self.fields:
+                if field["kind"] == kind and field["name"] == name and field["label"] in self.definition.get(f"{kind}_kernels", {}):
+                    return kind, field["label"]
+        return None, None
 
     def read_law_inputs(self):
         """The inputs of a law are fields evaluated at the quadrature points with their own kernels, not averaged nor
@@ -731,10 +761,10 @@ class ElementType:
             context = f"{self.context}, law '{law['name']}'"
             evaluations = []
             for name in [law["input_name"], *law["extra_input_names"]]:
-                key = ("element", name) if ("element", name) in self.field_terms else ("nodal", name)
-                if key not in self.field_terms:
+                key = self.input_field(name)
+                if key[0] is None:
                     fail(f"{context}: input '{name}' is not a nodal or element field with kernels.")
-                field = self.field(name, context, key[0])
+                field = self.field(key[1], context, key[0])
                 evaluation = {"kind": "Quadrature", "field": field, "first_term": len(self.terms), "mass_kernel": -1}
                 terms = self.field_terms[key]
                 for position, term in enumerate(terms):
@@ -748,24 +778,33 @@ class ElementType:
     # -- coefficients, kernels, terms --
 
     def coefficient(self, text, context):
-        if text is None or not "".join(text.split()):
-            return {"kind": "One", "name": None, "type": S, "sign": 1.0}
-        text = "".join(text.split())
+        """[sign] [scalar factor *] [parameter]: the factor ("scale") goes to the integration weights."""
+        text = "".join((text or "").split())
         sign = 1.0
-        if text[0] in "+-":
+        if text[:1] in ("+", "-"):
             sign = -1.0 if text[0] == "-" else 1.0
             text = text[1:]
-        if not text:
-            return {"kind": "One", "name": None, "type": S, "sign": sign}
-        if text in self.parameters:
-            parameter = self.parameters[text]
-            if parameter["source"] == "Point":
-                fail(f"{context}: '{text}' is point data; it can only be the nodal_loads of a dof field.")
-            return {"kind": "Parameter", "name": text, "type": parameter["type"], "sign": sign}
-        fail(f"{context}: '{text}' is not a parameter or expression of the element type.")
+        names = text.split("*") if text else []
+        for name in names:
+            if name not in self.parameters:
+                fail(f"{context}: '{name}' is not a parameter or expression of the element type.")
+            if self.parameters[name]["source"] == "Point":
+                fail(f"{context}: '{name}' is point data; it can only be the nodal_loads of a dof field.")
+        if len(names) > 2:
+            fail(f"{context}: '{text}' is more than a scalar factor and a coefficient: write an expression.")
+        scale = None
+        if len(names) == 2 or names == [self.measure]:
+            scale = names.pop(0)
+            if self.parameters[scale]["type"] != S:
+                fail(f"{context}: the factor '{scale}' is not a scalar.")
+            if scale in self.replacements:
+                fail(f"{context}: the factor '{scale}' is replaced by a law: it must be the coefficient.")
+        if not names:
+            return {"kind": "One", "name": None, "type": S, "sign": sign, "scale": scale}
+        return {"kind": "Parameter", "name": names[0], "type": self.parameters[names[0]]["type"], "sign": sign, "scale": scale}
 
     def kernel(self, trial, coefficient, test, output):
-        key = (trial, test, coefficient["kind"], coefficient["name"], coefficient["sign"])
+        key = (trial, test, coefficient["kind"], coefficient["name"], coefficient["sign"], coefficient["scale"])
         for index, kernel in enumerate(self.kernels):
             if kernel["key"] == key:
                 return index
@@ -774,7 +813,10 @@ class ElementType:
 
     def read_dof_kernels(self, groups):
         check_keys(groups, set(DOF_TARGETS), f"{self.context}, dof_kernels")
-        # The terms of the laws, derived from the K and F kernels whose coefficient a law replaces: Jacobian blocks
+        for target, dt in DOF_TARGETS.items():
+            if target in groups and dt > self.time_order:
+                fail(f"{self.context}, dof_kernels '{target}': more time derivatives than the time_order {self.time_order}.")
+        # The terms of the laws, derived from the kernels whose coefficient a law replaces: Jacobian blocks
         # (the tangent when the trial is the law's own input, the secant otherwise), residual blocks (secant) and
         # residual vectors (- the secant of an F kernel).
         derived = {"Tangent": [], "Residual": [], "RateResidual": [], "ResidualRhs": []}
@@ -796,17 +838,11 @@ class ElementType:
                     for r in parsed["replacements"]:
                         if with_trial:
                             operand = self.law_operand(r["law"], term.get("domain"))
-                            trial = parsed["trial_text"]
-                            # dt() (or dt(dt())) of the law's own state input (dt(T) with H = T - grad(PHI)): the rate
-                            # of the law's output q(u) = S(u) u, by the time scheme on q (as on the DOFs), not S(u)
-                            # times the rate (Stage::RateResidual).
-                            state = trial
-                            while True:
-                                stripped = re.sub(r"dt\(([^()]*)\)", r"\1", state)
-                                if stripped == state:
-                                    break
-                                state = stripped
-                            rate = state != trial and state in operand and not any("dt(" in o for o in operand)
+                            trial = parsed["trial_key"]
+                            # The time derivative of the law's own state input (T with H = T - grad(PHI), in C): the
+                            # rate of the law's output q(u) = S(u) u, by the time scheme on q (as on the DOFs), not
+                            # S(u) times the rate (Stage::RateResidual).
+                            rate = trial[2] > 0 and (*trial[:2], 0) in operand and not any(o[2] for o in operand)
                             own = trial in operand or rate
                             derived["Tangent"].append((parsed, r["tangent"] if own and r["tangent"] else r["secant"],
                                                        parsed["sign"], r["law_id"]))
@@ -835,8 +871,8 @@ class ElementType:
             self.field_terms[(kind, name)] = terms
             evaluation = {"kind": evaluation_kind, "field": field, "first_term": len(self.terms), "mass_kernel": -1}
             if evaluation_kind == "L2Projection":
-                identity, _ = self.nabla(field, "Identity", context)
-                evaluation["mass_kernel"] = self.kernel(identity, self.coefficient(None, context), identity, None)
+                identity, _ = self.operand(field, "Identity", context)
+                evaluation["mass_kernel"] = self.kernel(identity, self.coefficient(self.measure, context), identity, None)
             # A kernel whose coefficient a law replaces has a variant with the law's secant, used where the law is.
             for position, term in enumerate(terms):
                 parsed = self.read_term(term, kind, field, f"{context}, kernel {position}")
@@ -845,7 +881,7 @@ class ElementType:
             evaluation["n_terms"] = len(self.terms) - evaluation["first_term"]
             self.evaluations.append(evaluation)
         for field in self.fields:
-            if field["kind"] == kind and (kind, field["name"]) not in self.field_terms:
+            if field["kind"] == kind and (kind, field["label"]) not in self.field_terms:
                 fail(f"{self.context}: {kind} field '{field['name']}' has no {kind}_kernels.")
 
     def read_term(self, options, target, field, context):
@@ -860,13 +896,15 @@ class ElementType:
         coefficient = self.coefficient(read_string(options, "coeff", context, required=False), context)
         ctype = coefficient["type"]
 
-        trial = test = None
+        trial = test = trial_key = None
         trial_field = test_field = None
         trial_dt = 0
         domains = read_domain_mask(options, self.domains, context) & (field["domains"] if field else self.all_domains)
         if trial_text is not None:
-            trial_field, operator, trial_dt = self.parse_operand(trial_text, f"{context} trial", True)
-            trial, trial_type = self.nabla(trial_field, operator, f"{context} trial")
+            trial_field, operator, trial_dt = self.parse_operand(trial_text, f"{context} trial", target not in DOF_TARGETS)
+            trial_dt += DOF_TARGETS.get(target, 0)
+            trial_key = (trial_field["label"], operator, trial_dt)
+            trial, trial_type = self.operand(trial_field, operator, f"{context} trial")
             domains &= trial_field["domains"]
 
         output = None
@@ -875,14 +913,14 @@ class ElementType:
             if test_text is None:
                 fail(f"{context}: a dof kernel has a test.")
             test_field, operator, _ = self.parse_operand(test_text, f"{context} test", False)
-            test, test_type = self.nabla(test_field, operator, f"{context} test")
+            test, test_type = self.operand(test_field, operator, f"{context} test")
             domains &= test_field["domains"]
             if trial is not None and (test_type, ctype, trial_type) not in BLOCK_PRODUCTS:
                 fail(f"{context}: no product {test_type} test, {ctype} coefficient, {trial_type} trial.")
             if trial is None and (test_type, ctype) not in SOURCE_PRODUCTS:
                 fail(f"{context}: no product {test_type} test, {ctype} coefficient.")
-            if target == "K" and trial is None:
-                fail(f"{context}: K kernels have a trial.")
+            if target != "F" and trial is None:
+                fail(f"{context}: {target} kernels have a trial.")
             if target == "F" and trial is not None:
                 fail(f"{context}: F kernels have no trial.")
         else:
@@ -892,7 +930,11 @@ class ElementType:
             if output != field["value"]:
                 fail(f"{context}: the kernel gives a {output.lower()}, field '{field['name']}' is a {field['value'].lower()}.")
             if target == "nodal":
-                test, test_type = self.nabla(field, "Identity", context)
+                test, test_type = self.operand(field, "Identity", context)
+                # Weighted least squares: the measure is that of the mass matrix.
+                if coefficient["scale"]:
+                    fail(f"{context}: the parser weights the nodal fields itself: no factor '{coefficient['scale']}'.")
+                coefficient["scale"] = self.measure
                 if test_text is not None:
                     basis = self.field(test_text, f"{context} test", "nodal")
                     if basis["fe"] != field["fe"] or basis["components"] != field["components"]:
@@ -904,6 +946,8 @@ class ElementType:
                 output = None
             elif test_text is not None:
                 fail(f"{context}: an element field kernel has no test.")
+            if target != "nodal" and coefficient["scale"]:
+                fail(f"{context}: a factor ('{coefficient['scale']}') is for the kernels with a test: write an expression.")
 
         if domains == 0:
             fail(f"{context}: the kernel applies in no domain (check the domains of its fields).")
@@ -920,23 +964,21 @@ class ElementType:
             "law": -1, "replaced_by": sum(1 << r["law_id"] for r in replacements),
         }
         self.terms.append(term)
-        return {"trial": trial, "test": test, "output": output, "sign": coefficient["sign"], "term": term,
-                "replacements": replacements, "trial_text": "".join(trial_text.split()) if trial_text else None}
+        return {"trial": trial, "test": test, "output": output, "sign": coefficient["sign"], "scale": coefficient["scale"], "term": term,
+                "replacements": replacements, "trial_key": trial_key}
 
     def law_variant(self, parsed, output_name, sign, stage, law_id):
         """The term `parsed` with the law output `output_name` as coefficient, used where law `law_id` is."""
         output = self.law_outputs[output_name]
-        coefficient = {"kind": "LawOutput", "name": output_name, "type": output["type"], "sign": sign}
+        coefficient = {"kind": "LawOutput", "name": output_name, "type": output["type"], "sign": sign, "scale": parsed["scale"]}
         self.terms.append(dict(parsed["term"], kernel=self.kernel(parsed["trial"], coefficient, parsed["test"], parsed["output"]),
                                stage=stage, law=law_id, replaced_by=0))
 
     def check_coefficient_domains(self, coefficient, domains, context):
-        if coefficient["kind"] == "One":
-            return
-        name = coefficient["name"]
-        missing = domains & ~self.parameters[name]["domains"]
-        if missing:
-            fail(f"{context}: '{name}' is not defined in {domain_names(missing, self.domains)}, where the kernel applies.")
+        for name in filter(None, (coefficient["name"], coefficient["scale"])):
+            missing = domains & ~self.parameters[name]["domains"]
+            if missing:
+                fail(f"{context}: '{name}' is not defined in {domain_names(missing, self.domains)}, where the kernel applies.")
 
 
 def resolve_inheritance(definitions):
@@ -1019,6 +1061,8 @@ def read_registries(resource_dir):
     for element_type in types.values():
         mask_of = {entry["name"]: entry["domains"] for entry in element_type.entries}
         element_type.masks = [mask_of.get(p["name"], 0) for p in parameters]
+        point = {entry["name"] for entry in element_type.entries if entry.get("point")}
+        element_type.points = [p["name"] in point for p in parameters]
 
     # Curves: one per law that has one, given with the law in the "nonlinear_laws" section of the model data.
     all_curves = [c for law in laws.values() for c in ([law["curve"]] if law["curve"] else []) +
@@ -1126,7 +1170,7 @@ def emit_expressions(out, types):
     out.append("/**")
     out.append(" * @brief Value of the Expression parameter @p id of the element type @p type.")
     out.append(" *")
-    out.append(" * Source gives axisymmetric() and the value of the parameters, get_scalar(), get_vector() and get_tensor()")
+    out.append(" * Source gives axisymmetric(), r() (point expressions) and the value of the parameters, get_scalar(), get_vector() and get_tensor()")
     out.append(" * by ParameterId. A parameter is read where the expression names it, so one in a branch that is not taken")
     out.append(" * is not read.")
     out.append(" */")
@@ -1331,6 +1375,16 @@ def render_registries(registries):
     out.append("{")
     out.append("    return kParameterDomains[static_cast<std::size_t>(type)][static_cast<std::size_t>(id)];")
     out.append("}")
+    out.append("/// The point expressions of each element type: evaluated at each quadrature point (they depend on r).")
+    out.append("inline constexpr std::array<std::array<bool, kNumParameterId>, kNumElementTypeId> kPointParameters = {{")
+    for type_name, element_type in types.items():
+        out.append(f"    {{{{{', '.join('true' if p else 'false' for p in element_type.points)}}}}}, // {type_name}")
+    out.append("}};")
+    out.append("inline constexpr bool is_point(ElementTypeId type, ParameterId id)")
+    out.append("{")
+    out.append("    return kPointParameters[static_cast<std::size_t>(type)][static_cast<std::size_t>(id)];")
+    out.append("}")
+    out.append("")
     out.append("inline constexpr bool defined(ElementTypeId type, ParameterId id) { return parameter_domains(type, id) != 0; }")
     out.append("inline constexpr bool defined(ElementTypeId type, ParameterId id, Domain domain)")
     out.append("{")
@@ -1520,8 +1574,21 @@ def render_formulations(registries):
         if t.nablas:
             out.append(f"inline constexpr NablaSpec {p}Nablas[] = {{")
             for n in t.nablas:
-                out.append(f"    {{{n['fe']}, Operator::{n['op']}, {n['component']}, {'true' if n['out_of_plane'] else 'false'}, "
-                           f"ValueType::{n['output']}}},")
+                out.append(f"    {{{n['fe']}, Operator::{n['op']}, ValueType::{n['output']}}},")
+            out.append("};")
+        for index, operand in enumerate(t.operands):
+            for form, pieces in operand["forms"].items():
+                out.append(f"inline constexpr PieceSpec {p}Operand{index}{form}[] = {{ // {operand['text']}")
+                for nabla, map_, constant, over_r in pieces:
+                    values = ", ".join(repr(c) for c in (*constant, *[0.0] * (9 - len(constant))))
+                    out.append(f"    {{{nabla}, PieceMap::{map_}, {{{{{values}}}}}, {'true' if over_r else 'false'}}},")
+                out.append("};")
+        if t.operands:
+            out.append(f"inline constexpr OperandSpec {p}Operands[] = {{")
+            for index, operand in enumerate(t.operands):
+                forms = ", ".join(span(f"{p}Operand{index}{form}", len(operand["forms"].get(form, ())))
+                                  for form in ("planar", "axisymmetric"))
+                out.append(f"    {{{operand['fe']}, ValueType::{operand['output']}, {forms}}}, // {operand['text']}")
             out.append("};")
         if t.kernels:
             out.append(f"inline constexpr KernelSpec {p}Kernels[] = {{")
@@ -1536,8 +1603,9 @@ def render_formulations(registries):
                 trial = k["trial"] if k["trial"] is not None else -1
                 test = k["test"] if k["test"] is not None else -1
                 output = k["output"] or S
-                out.append(f"    {{{trial}, {test}, {{CoefficientKind::{c['kind']}, {index}, ValueType::{c['type']}, {c['sign']}}}, "
-                           f"ValueType::{output}}}, // {c['name'] or '1'}")
+                scale = registries["parameter_index"][c["scale"]] if c["scale"] else -1
+                out.append(f"    {{{trial}, {test}, {{CoefficientKind::{c['kind']}, {index}, ValueType::{c['type']}, {c['sign']}, {scale}}}, "
+                           f"ValueType::{output}}}, // {c['scale'] + ' * ' if c['scale'] else ''}{c['name'] or '1'}")
             out.append("};")
         if t.terms:
             out.append(f"inline constexpr TermSpec {p}Terms[] = {{")
@@ -1569,9 +1637,10 @@ def render_formulations(registries):
     out.append("inline constexpr std::array<ElementTypeSpec, registry::kNumElementTypeId> kElementTypes = {{")
     for type_name, t in types.items():
         p = f"generated::k{type_name}"
-        length = registries["parameter_index"][t.length] if t.length else -1
-        out.append(f"    {{registry::ElementTypeId::{type_name}, {t.dimension}, {t.time_order}, {length}, "
+        measure = registries["parameter_index"][t.measure] if t.measure else -1
+        out.append(f"    {{registry::ElementTypeId::{type_name}, {t.dimension}, {t.time_order}, {measure}, "
                    f"{span(p + 'Fields', len(t.fields))}, {span(p + 'FEs', len(t.fes))}, {span(p + 'Nablas', len(t.nablas))}, "
+                   f"{span(p + 'Operands', len(t.operands))}, "
                    f"{span(p + 'Kernels', len(t.kernels))}, {span(p + 'Terms', len(t.terms))}, "
                    f"{span(p + 'Evaluations', len(t.evaluations))}, {span(p + 'Laws', len(t.laws))}}},")
     out.append("}};")

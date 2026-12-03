@@ -102,6 +102,10 @@ namespace pytec3d
             fail(context + ": order must be >= 1.");
         if (options.axisymmetric && dimension() != 2)
             fail(context + ": axisymmetric requires a 2D element type.");
+        if (options.axisymmetric)
+            for (const formulation::OperandSpec &operand : spec_->operands)
+                if (operand.axisymmetric.empty())
+                    fail(context + ": an operator of its kernels is not defined on axisymmetric elements.");
         if (spec_->fes.empty())
             fail(context + " has no finite element.");
 
@@ -154,11 +158,11 @@ namespace pytec3d
                     bool computes = false;
                     const auto add_kernel = [&](std::size_t k)
                     {
-                        for (const int nabla : {spec_->kernels[k].trial, spec_->kernels[k].test})
+                        for (const int operand : {spec_->kernels[k].trial, spec_->kernels[k].test})
                         {
-                            if (nabla < 0)
+                            if (operand < 0)
                                 continue;
-                            const std::size_t fe = spec_->nablas[static_cast<std::size_t>(nabla)].fe;
+                            const std::size_t fe = spec_->operands[static_cast<std::size_t>(operand)].fe;
                             if (std::find(needed.begin(), needed.end(), fe) == needed.end())
                                 needed.push_back(fe);
                         }
@@ -293,7 +297,7 @@ namespace pytec3d
         }
         work->nablas.reserve(spec_->nablas.size());
         for (const formulation::NablaSpec &nabla : spec_->nablas)
-            work->nablas.emplace_back(nabla, *work->fes[nabla.fe], dimension(), options_.axisymmetric);
+            work->nablas.emplace_back(nabla, *work->fes[nabla.fe]);
         return *work;
     }
 
