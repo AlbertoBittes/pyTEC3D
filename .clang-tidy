@@ -1,4 +1,4 @@
-# Static analysis of the solver: `clang-tidy -p build/pytec3d-<method> src/pytec3d_solver/core/*.cpp`
+# Static analysis of the solver: `clang-tidy -p <build folder> solver/src/*.cpp`
 # (CMake writes compile_commands.json into the build directory).
 Checks: >
   -*,
@@ -16,5 +16,5 @@ Checks: >
   readability-redundant-smartptr-get,
   misc-unused-using-decls,
   misc-redundant-expression
-HeaderFilterRegex: '(include|src/pytec3d_solver/core)/.*'
+HeaderFilterRegex: 'solver/(include|src|tests)/.*'
 FormatStyle: file

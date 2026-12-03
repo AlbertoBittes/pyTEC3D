@@ -1,4 +1,4 @@
-# Style of the C++ sources (include/, src/pytec3d_solver/core/): Allman braces, 4 spaces, indented namespaces.
+# Style of the C++ sources (solver/): Allman braces, 4 spaces, indented namespaces.
 BasedOnStyle: Microsoft
 Language: Cpp
 Standard: c++17
