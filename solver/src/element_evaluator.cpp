@@ -21,6 +21,7 @@
 #include "kernels.h"
 #include "logging.h"
 #include "model_data.h"
+#include "operand.h"
 
 namespace pytec3d
 {
@@ -571,6 +572,18 @@ namespace pytec3d
 
             // ---- operands, coefficients, laws -----------------------------------------------------------------
 
+            /** @brief 1 / r at the quadrature points: the coefficient of the cylindrical terms. */
+            const std::vector<Real> &inverse_radius()
+            {
+                if (inverse_radius_.size() != nq_)
+                {
+                    inverse_radius_.resize(nq_);
+                    for (std::size_t qp = 0; qp < nq_; ++qp)
+                        inverse_radius_[qp] = 1.0 / radius_[qp];
+                }
+                return inverse_radius_;
+            }
+
             /** @brief The table of an operand: the sum of its pieces. */
             const ValueTable &operand(std::size_t index)
             {
@@ -581,7 +594,7 @@ namespace pytec3d
                     const auto pieces = type_.options().axisymmetric ? o.axisymmetric : o.planar;
                     table.type = o.output;
                     for (std::size_t p = 0; p < pieces.size(); ++p)
-                        type_.nabla(pieces[p].nabla).add(pieces[p], radius_, p == 0, table);
+                        add_piece(pieces[p], type_.nabla(pieces[p].nabla), pieces[p].over_r ? &inverse_radius() : nullptr, p == 0, table);
                     table_done_[index] = true;
                 }
                 return table;
@@ -985,7 +998,8 @@ namespace pytec3d
             const ElementType &type_;
             std::size_t nq_ = 0;
             std::vector<Real> weights_;
-            std::vector<Real> radius_; ///< 2D elements.
+            std::vector<Real> radius_;         ///< 2D elements.
+            std::vector<Real> inverse_radius_; ///< On first use.
             std::vector<Real> scaled_weights_;
             int scaled_by_ = -1;
             std::vector<std::pair<registry::ParameterId, std::unique_ptr<std::vector<ParameterValue>>>> point_parameters_;

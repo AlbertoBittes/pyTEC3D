@@ -94,6 +94,7 @@ set(SOURCES
   "${SOURCE_DIR}/model_data.cpp"
   "${SOURCE_DIR}/model_input.cpp"
   "${SOURCE_DIR}/nabla.cpp"
+  "${SOURCE_DIR}/operand.cpp"
   "${SOURCE_DIR}/parameter_value.cpp"
   "${SOURCE_DIR}/pytec3d_equation_systems.cpp"
   "${SOURCE_DIR}/pytec3d_model.cpp"

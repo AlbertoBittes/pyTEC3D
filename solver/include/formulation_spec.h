@@ -145,7 +145,7 @@ namespace pytec3d::formulation
         unsigned char nabla;
         PieceMap map;
         std::array<libMesh::Real, 9> constant;
-        bool over_r; ///< Divided by the radius of the quadrature point: a term of the cylindrical frame.
+        bool over_r; ///< Its coefficient is 1 / r at the quadrature point (a term of the cylindrical frame), else 1.
     };
 
     /** @brief An operator on a field, e.g. curl(A_z): the sum of its pieces, by geometry; none where it is not defined. */

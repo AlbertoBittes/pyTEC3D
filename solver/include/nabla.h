@@ -4,9 +4,9 @@
  *
  *  - scalar FE (FEBase):       phi Real, dphi RealVectorValue;
  *  - vector FE (FEVectorBase): phi RealVectorValue, div_phi Real, curl_phi RealVectorValue, dphi RealTensorValue.
- * Evaluated on the element the FE was last reinit()ed on, it gives a table [quadrature point][shape function]. It knows
+ * Evaluated on the element the FE was last reinit()ed on, it gives libMesh's values [shape function][quadrature point]. It knows
  * nothing of the geometry (axisymmetric, out of plane): the operands of the kernels, curl(A_z) for instance, are sums
- * of nablas times constants or constants over r, which the parser of the element library writes (OperandSpec).
+ * of nablas times coefficients, which the parser of the element library writes (OperandSpec; operand.h).
  *
  * The shape functions are in libMesh's order: for a vector Lagrange FE, node by node and component by
  * component within a node (shape i is the scalar shape i / dim on component i % dim), the order of the DOFs of a
@@ -16,16 +16,12 @@
 
 #include <vector>
 
+#include <libmesh/fe_base.h>
 #include <libmesh/libmesh_common.h>
 #include <libmesh/tensor_value.h>
 #include <libmesh/vector_value.h>
 
 #include "formulation_spec.h"
-
-namespace libMesh
-{
-    class FEAbstract;
-}
 
 namespace pytec3d
 {
@@ -71,15 +67,43 @@ namespace pytec3d
 
         const formulation::NablaSpec &spec() const { return *spec_; }
 
+        unsigned int n_quadrature_points() const { return fe_->n_quadrature_points(); }
+
         /**
-         * @brief out += the piece of an operand (= it when @p first), on the element the FE was last reinit()ed on.
-         * @param radius Of the quadrature points, read by the pieces over r only.
+         * @brief fn(values), libMesh's values [shape function][quadrature point] on the element the FE was last
+         * reinit()ed on, not copied; false: the operator is not defined on the FE.
          */
-        void add(const formulation::PieceSpec &piece, const std::vector<libMesh::Real> &radius, bool first, ValueTable &out) const;
+        template <typename Fn>
+        bool visit(Fn &&fn) const
+        {
+            using formulation::Operator;
+            if (vector_)
+            {
+                const auto &fe = static_cast<const libMesh::FEVectorBase &>(*fe_);
+                if (spec_->op == Operator::Identity)
+                    fn(fe.get_phi());
+                else if (spec_->op == Operator::Curl)
+                    fn(fe.get_curl_phi());
+                else if (spec_->op == Operator::Div)
+                    fn(fe.get_div_phi());
+                else
+                    fn(fe.get_dphi());
+                return true;
+            }
+            const auto &fe = static_cast<const libMesh::FEBase &>(*fe_);
+            if (spec_->op == Operator::Identity)
+                fn(fe.get_phi());
+            else if (spec_->op == Operator::Grad)
+                fn(fe.get_dphi());
+            else
+                return false;
+            return true;
+        }
 
     private:
         const formulation::NablaSpec *spec_;
         libMesh::FEAbstract *fe_;
+        bool vector_;
     };
 
 } // namespace pytec3d
