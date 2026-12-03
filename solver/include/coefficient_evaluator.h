@@ -82,6 +82,16 @@ namespace pytec3d
 
         std::size_t nq() const { return nq_; }
 
+        /** @brief The radius at the quadrature points (2D elements). */
+        const std::vector<Real> &radius() const { return radius_; }
+
+        /** @brief The quadrature points without an FE: their number and radius, kept from an evaluator that had one. */
+        void set_points(std::size_t nq, const std::vector<Real> &radius)
+        {
+            nq_ = nq;
+            radius_ = radius;
+        }
+
         /** @brief JxW. */
         const std::vector<Real> &weights() const { return weights_; }
 

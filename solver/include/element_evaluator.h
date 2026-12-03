@@ -21,9 +21,10 @@
  *
  * A nodal or element field is static where none of its terms is a law variant used on the element: it is then a
  * linear operator on the solution, F u + F_dt du/dt + ..., computed once with the element matrices
- * (field_operators) and only applied at output, plus its terms without trial (a load or parameter alone, e.g.
- * Jt = Js), evaluated at every output so that they follow the current loads. Dynamic fields are evaluated at output
- * (field_values).
+ * (field_operators) and only applied at output, plus its source terms, the terms without trial (a load or parameter
+ * alone, e.g. Jt = Js): G c, with G computed once too (field_projection) and c the coefficients at the quadrature points,
+ * read at every output so that they follow the current loads. Dynamic fields are evaluated at output (field_values),
+ * the nodal ones as G times their values at the points.
  *
  * Integration weights are JxW, times the scalar factor of the kernel's coefficient: dl, the out-of-plane measure of
  * the 2D element types, which their kernels name. In field terms, a dt()
@@ -119,16 +120,45 @@ namespace pytec3d
          * @brief Operators of the static nodal or element fields (Matrices operation): the terms with a trial give
          * F[0] u + F[1] du/dt + F[2] d2u/dt2, F of size (field system element DOFs, DOF system element DOFs).
          * All the fields of a kind collapse into these three matrices; those the spec cannot fill on the element
-         * (ElementType::field_operators) are left empty. The terms without trial are not stored: field_values adds them.
+         * (ElementType::field_operators) are left empty. The terms without trial: add_field_sources().
          */
         void field_operators(FieldKind kind, const ElementType::FieldIndices &indices, std::array<Matrix, 3> &F);
 
         /**
-         * @brief At output (NodalFields / ElementFields operation): writes the values of the dynamic fields at their
-         * positions @p indices in @p values, and adds the terms without trial of the static ones (e.g. Jt = Js), from
-         * the current parameters, to the values of their stored operators.
+         * @brief From the quadrature points to the fields of one kind: a component of a field is G v, v that component of
+         * its value at the quadrature points. Only the geometry: computed once, for the values known at output alone,
+         * the source terms (the terms without trial, e.g. Js, -nu_br) of the static fields and the dynamic nodal fields.
+         * One G for all the components, and for all the fields projected onto the same FE. Empty where not needed.
          */
-        void field_values(FieldKind kind, const ElementType::FieldIndices &indices, Vector &values);
+        struct FieldProjection
+        {
+            struct Table
+            {
+                short mass_kernel = -1;        ///< Nodal fields: of the projection; -1: the element means.
+                std::vector<libMesh::Real> g;  ///< [row][quadrature point]: M^-1 N_i w (nodal), w / sum(w) (element, one row).
+            };
+            std::vector<Table> tables;
+            std::size_t nq = 0;
+            std::vector<libMesh::Real> radius; ///< At the quadrature points; only for the source terms that depend on it.
+        };
+        /** @brief G of the fields of a kind (Matrices operation). */
+        void field_projection(FieldKind kind, FieldProjection &projection);
+        /** @brief Adds the source terms of the static fields to @p values: G times the current coefficients
+         * (Parameters operation: no FE). */
+        void add_field_sources(const FieldProjection &projection, FieldKind kind, const ElementType::FieldIndices &indices, Vector &values);
+
+        /** @brief What is stored of the static fields of one kind on an element. */
+        struct StaticFields
+        {
+            std::vector<Matrix> operators; ///< F (field_operators()); empty matrices where zero.
+            FieldProjection projection;
+        };
+
+        /**
+         * @brief At output (NodalFields / ElementFields operation): writes the values of the dynamic fields at their
+         * positions @p indices in @p values; the nodal ones are G (of @p projection) times the values at the points.
+         */
+        void field_values(const FieldProjection &projection, FieldKind kind, const ElementType::FieldIndices &indices, Vector &values);
 
         /** @brief Reads every parameter the terms active in the domain need, so that a missing one aborts now. */
         void check_parameters();
@@ -145,7 +175,11 @@ namespace pytec3d
             virtual void add_nonlinear(Matrix &J, Vector &R) = 0;
             virtual void add_law_output(Vector &R, const std::array<libMesh::Real, 3> &scale) = 0;
             virtual void field_operators(FieldKind kind, const ElementType::FieldIndices &indices, std::array<Matrix, 3> &F) = 0;
-            virtual void field_values(FieldKind kind, const ElementType::FieldIndices &indices, Vector &values) = 0;
+            virtual void field_projection(FieldKind kind, FieldProjection &projection) = 0;
+            virtual void add_field_sources(const FieldProjection &projection, FieldKind kind, const ElementType::FieldIndices &indices,
+                                           Vector &values) = 0;
+            virtual void field_values(const FieldProjection &projection, FieldKind kind, const ElementType::FieldIndices &indices,
+                                      Vector &values) = 0;
             virtual void check_parameters() = 0;
         };
 

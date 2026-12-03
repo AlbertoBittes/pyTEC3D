@@ -135,6 +135,66 @@ namespace pytec3d
                     } });
             }
 
+            void field_projection(FieldKind kind, ElementEvaluator::FieldProjection &projection) override
+            {
+                if (in_.operation != Operation::Matrices)
+                    fail("the evaluator was built for another operation.");
+                projection = {};
+                if (nq_ == 0)
+                    return;
+                bool radius = false;
+                // Nodal fields: M^-1 of the projection; element fields: the weights of the mean.
+                const auto add_table = [&](auto e)
+                {
+                    constexpr formulation::EvaluationSpec evaluation = spec.evaluations[e];
+                    if (table_of(projection, evaluation.mass_kernel))
+                        return;
+                    ElementEvaluator::FieldProjection::Table table;
+                    table.mass_kernel = evaluation.mass_kernel;
+                    if constexpr (evaluation.kind == EvaluationKind::Average)
+                        table.g = mean_weights();
+                    else
+                        table.g = projection_table<e>();
+                    projection.tables.push_back(std::move(table));
+                };
+                for_source_terms(kind, [&](auto e, const auto &c)
+                                 {
+                    radius = radius || Coefficients::is_point(c);
+                    add_table(e); });
+                if (kind == FieldKind::Nodal)
+                    static_for<kEvaluations>([&](auto e)
+                                             {
+                        constexpr formulation::EvaluationSpec evaluation = spec.evaluations[e];
+                        if constexpr (evaluation.kind == EvaluationKind::L2Projection)
+                            if (ElementType::active(spec.fields[static_cast<std::size_t>(evaluation.field)], in_.domain) &&
+                                type_.dynamic(evaluation, in_.domain, in_.laws))
+                                add_table(e); });
+                if (!projection.tables.empty())
+                    projection.nq = nq_;
+                if (radius)
+                    projection.radius = coefficients_.radius();
+            }
+
+            void add_field_sources(const ElementEvaluator::FieldProjection &projection, FieldKind kind,
+                                   const ElementType::FieldIndices &indices, Vector &values) override
+            {
+                if (in_.operation != Operation::Parameters)
+                    fail("the evaluator was built for another operation.");
+                coefficients_.set_points(projection.nq, projection.radius);
+                const std::size_t nq = projection.nq;
+                for_source_terms(kind, [&](auto e, const auto &spec_c)
+                                 {
+                    constexpr formulation::EvaluationSpec evaluation = spec.evaluations[e];
+                    constexpr formulation::FieldSpec field = spec.fields[static_cast<std::size_t>(evaluation.field)];
+                    const auto *table = table_of(projection, evaluation.mass_kernel);
+                    if (!table)
+                        fail("the source terms of a field were not computed.");
+                    const CoefficientValues<cpp_t<field.value>> values_c = coefficient<cpp_t<field.value>>(spec_c);
+                    const auto c = values_c.view();
+                    add_projected<e>(*table, nq, indices.field[static_cast<std::size_t>(evaluation.field)], [&](std::size_t qp) -> const auto &
+                                     { return c[qp]; }, values); });
+            }
+
             void add_rhs(Vector &F) override
             {
                 for_terms(Operation::Rhs, [&](auto term_index)
@@ -274,7 +334,8 @@ namespace pytec3d
                     } });
             }
 
-            void field_values(FieldKind kind, const ElementType::FieldIndices &indices, Vector &values) override
+            void field_values(const ElementEvaluator::FieldProjection &projection, FieldKind kind,
+                              const ElementType::FieldIndices &indices, Vector &values) override
             {
                 const Operation operation = kind == FieldKind::Nodal ? Operation::NodalFields : Operation::ElementFields;
                 if (operation != in_.operation)
@@ -288,24 +349,14 @@ namespace pytec3d
                     if constexpr (evaluation.kind == EvaluationKind::Average || evaluation.kind == EvaluationKind::L2Projection)
                     {
                         constexpr formulation::FieldSpec field = spec.fields[static_cast<std::size_t>(evaluation.field)];
-                        if (field.kind != kind || !ElementType::active(field, in_.domain))
+                        if (field.kind != kind || !ElementType::active(field, in_.domain) ||
+                            !type_.dynamic(evaluation, in_.domain, in_.laws))
                             return;
                         const auto &ids = indices.field[static_cast<std::size_t>(evaluation.field)];
-                        const bool dynamic = type_.dynamic(evaluation, in_.domain, in_.laws);
                         if constexpr (evaluation.kind == EvaluationKind::Average)
-                        {
-                            if (dynamic)
-                                average<e>(ids, values);
-                            else
-                                add_constant_average<e>(ids, values);
-                        }
+                            average<e>(ids, values);
                         else
-                        {
-                            if (dynamic)
-                                project<e>(ids, values);
-                            else
-                                add_constant_projection<e>(ids, values);
-                        }
+                            project<e>(projection, ids, values);
                     } });
             }
 
@@ -339,6 +390,35 @@ namespace pytec3d
                     const auto &evaluation = spec.evaluations[evaluation_of(spec, term_index)];
                     if (type_.uses(evaluation, spec.terms[term_index], operation, in_.laws, in_.domain))
                         fn(term_index); });
+            }
+
+            /** @brief fn(evaluation index, coefficient) for the source terms (without trial) of the static
+             * fields of @p kind on the element. */
+            template <typename Fn>
+            void for_source_terms(FieldKind kind, Fn &&fn)
+            {
+                static_for<kTerms>([&](auto term_index)
+                                   {
+                    constexpr formulation::TermSpec term = spec.terms[term_index];
+                    constexpr std::size_t e = evaluation_of(spec, term_index);
+                    constexpr formulation::EvaluationSpec evaluation = spec.evaluations[e];
+                    if constexpr ((evaluation.kind == EvaluationKind::Average || evaluation.kind == EvaluationKind::L2Projection) &&
+                                  term.trial_field < 0 &&
+                                  spec.kernels[term.kernel].coefficient.kind != CoefficientKind::LawOutput)
+                    {
+                        constexpr formulation::FieldSpec field = spec.fields[static_cast<std::size_t>(evaluation.field)];
+                        if (field.kind == kind && ElementType::active(field, in_.domain) && used(term) &&
+                            !type_.dynamic(evaluation, in_.domain, in_.laws))
+                            fn(std::integral_constant<std::size_t, e>{}, spec.kernels[term.kernel].coefficient);
+                    } });
+            }
+
+            static const ElementEvaluator::FieldProjection::Table *table_of(const ElementEvaluator::FieldProjection &projection, short mass_kernel)
+            {
+                for (const auto &table : projection.tables)
+                    if (table.mass_kernel == mass_kernel)
+                        return &table;
+                return nullptr;
             }
 
             void scatter(const Matrix &m, const formulation::TermSpec &term, Matrix &target, Real scale = 1.0) const
@@ -541,37 +621,53 @@ namespace pytec3d
                 }
             }
 
+            /** @brief A dynamic nodal field: G times its values at the points. */
             template <std::size_t E>
-            void project(const ElementType::FieldRange &ids, Vector &values)
+            void project(const ElementEvaluator::FieldProjection &projection, const ElementType::FieldRange &ids, Vector &values)
             {
                 constexpr formulation::EvaluationSpec evaluation = spec.evaluations[E];
-                constexpr auto mass_kernel = static_cast<std::size_t>(evaluation.mass_kernel);
-                Vector rhs(static_cast<unsigned int>(ids.size()));
+                constexpr formulation::FieldSpec field = spec.fields[static_cast<std::size_t>(evaluation.field)];
+                using Out = cpp_t<field.value>;
+                const auto *table = table_of(projection, evaluation.mass_kernel);
+                if (!table || projection.nq != nq_)
+                    fail("the projection of a field was not computed.");
+                std::vector<Out> points(nq_, Out{});
                 static_for<evaluation.n_terms>([&](auto i)
                                                {
                     constexpr formulation::TermSpec term = spec.terms[evaluation.first_term + i];
                     if (!used(term))
                         return;
+                    constexpr formulation::KernelSpec ks = spec.kernels[term.kernel];
+                    const auto values_c = coefficient<cpp_t<ks.coefficient.type>>(ks.coefficient);
                     if constexpr (term.trial_field < 0)
-                        rhs += kernel<term.kernel>().vector;
+                        kernel::add_source(values_c.view(), points);
                     else
                     {
-                        // The kernel applied to the solution at the quadrature points, without its matrix.
-                        constexpr formulation::KernelSpec ks = spec.kernels[term.kernel];
-                        constexpr formulation::OperandSpec tn = spec.operands[static_cast<std::size_t>(ks.test)];
                         constexpr formulation::OperandSpec un = spec.operands[static_cast<std::size_t>(ks.trial)];
-                        using C = cpp_t<ks.coefficient.type>;
-                        using Test = cpp_t<tn.output>;
-                        using Trial = cpp_t<un.output>;
-                        const CoefficientValues<C> c = coefficient<C>(ks.coefficient);
-                        kernel::applied(operand(ks.test).template get<Test>(), c.view(), operand(ks.trial).template get<Trial>(),
-                                        trial_solution(term), coefficients_.scaled_weights(ks.coefficient), rhs);
+                        kernel::add_applied(values_c.view(), operand(ks.trial).template get<cpp_t<un.output>>(), trial_solution(term), points);
                     } });
+                for (std::size_t i = 0; i < ids.size(); ++i)
+                    values(ids[i]) = 0.0;
+                add_projected<E>(*table, nq_, ids, [&](std::size_t qp) -> const Out &
+                                 { return points[qp]; }, values);
+            }
 
-                Vector x;
-                mass_factors<mass_kernel>().cholesky_solve(rhs, x);
-                for (std::size_t r = 0; r < ids.size(); ++r)
-                    values(ids[r]) = x(static_cast<unsigned int>(r));
+            /** @brief values += G v of the field of evaluation E, v(qp) its value at the points. */
+            template <std::size_t E, typename V>
+            static void add_projected(const ElementEvaluator::FieldProjection::Table &table, std::size_t nq,
+                                      const ElementType::FieldRange &ids, V &&v, Vector &values)
+            {
+                // Value i of the field: row i / n_components of G, component i % n_components (nabla.h).
+                constexpr formulation::FieldSpec field = spec.fields[static_cast<std::size_t>(spec.evaluations[E].field)];
+                for (std::size_t i = 0; i < ids.size(); ++i)
+                {
+                    const unsigned int component = field.components[i % field.n_components];
+                    const Real *g = table.g.data() + (i / field.n_components) * nq;
+                    Real sum = 0.0;
+                    for (std::size_t qp = 0; qp < nq; ++qp)
+                        sum += g[qp] * component_of(v(qp), component);
+                    values(ids[i]) += sum;
+                }
             }
 
             /** @brief Component @p c of the field of a value. */
@@ -584,51 +680,41 @@ namespace pytec3d
                     return value;
             }
 
-            /** @brief The terms without trial of a static element field: their quadrature mean, added to @p values. */
+            /**
+             * @brief G of a nodal field: M^-1 (N_i w), one row per scalar shape function, one column per quadrature
+             * point. From the rows and columns of the first component, in the mass matrix and in the test functions: the
+             * components are not coupled and have the same shape functions.
+             */
             template <std::size_t E>
-            void add_constant_average(const ElementType::FieldRange &ids, Vector &values)
+            std::vector<Real> projection_table()
             {
                 constexpr formulation::EvaluationSpec evaluation = spec.evaluations[E];
                 constexpr formulation::FieldSpec field = spec.fields[static_cast<std::size_t>(evaluation.field)];
-                using Out = cpp_t<field.value>;
-                const std::vector<Real> &w = mean_weights();
-                static_for<evaluation.n_terms>([&](auto i)
-                                               {
-                    constexpr formulation::TermSpec term = spec.terms[evaluation.first_term + i];
-                    if constexpr (term.trial_field < 0)
-                    {
-                        if (!used(term))
-                            return;
-                        const KernelResult &k = kernel<term.kernel>();
-                        for (std::size_t c = 0; c < ids.size(); ++c)
-                            for (std::size_t qp = 0; qp < nq_; ++qp)
-                                values(ids[c]) += w[qp] * component_of(k.values[qp].template get<Out>(), field.components[c]);
-                    } });
-            }
+                constexpr auto mass_kernel = static_cast<std::size_t>(evaluation.mass_kernel);
+                constexpr formulation::KernelSpec ks = spec.kernels[mass_kernel];
+                static_assert(field.family == libMesh::L2_LAGRANGE_VEC || field.family == libMesh::L2_LAGRANGE,
+                              "the nodal fields have the same shape functions for each component");
+                constexpr unsigned int nc = field.n_components;
+                const Matrix &full = kernel<mass_kernel>().matrix;
+                const unsigned int n = full.m() / nc;
+                Matrix mass(n, n);
+                for (unsigned int i = 0; i < n; ++i)
+                    for (unsigned int j = 0; j < n; ++j)
+                        mass(i, j) = full(i * nc, j * nc);
 
-            /** @brief The terms without trial of a static nodal field: M^-1 of their sum, added to @p values. */
-            template <std::size_t E>
-            void add_constant_projection(const ElementType::FieldRange &ids, Vector &values)
-            {
-                constexpr formulation::EvaluationSpec evaluation = spec.evaluations[E];
-                Vector y;
-                static_for<evaluation.n_terms>([&](auto i)
-                                               {
-                    constexpr formulation::TermSpec term = spec.terms[evaluation.first_term + i];
-                    if constexpr (term.trial_field < 0)
-                    {
-                        if (!used(term))
-                            return;
-                        if (y.size() == 0)
-                            y.resize(static_cast<unsigned int>(ids.size()));
-                        y += kernel<term.kernel>().vector;
-                    } });
-                if (y.size() == 0)
-                    return;
-                Vector x;
-                mass_factors<static_cast<std::size_t>(evaluation.mass_kernel)>().cholesky_solve(y, x);
-                for (std::size_t r = 0; r < ids.size(); ++r)
-                    values(ids[r]) += x(static_cast<unsigned int>(r));
+                const auto &test = operand(static_cast<std::size_t>(ks.test)).template get<cpp_t<spec.operands[static_cast<std::size_t>(ks.test)].output>>();
+                const std::vector<Real> &w = coefficients_.scaled_weights(ks.coefficient);
+                std::vector<Real> g(n * nq_);
+                Vector rhs(n), x;
+                for (std::size_t qp = 0; qp < nq_; ++qp)
+                {
+                    for (unsigned int i = 0; i < n; ++i)
+                        rhs(i) = w[qp] * component_of(test[qp][i * nc], field.components[0]);
+                    mass.cholesky_solve(rhs, x);
+                    for (unsigned int i = 0; i < n; ++i)
+                        g[i * nq_ + qp] = x(i);
+                }
+                return g;
             }
 
             /** @brief Rows of an element field: the quadrature mean of each term with a trial, by number of dt() on it. */
@@ -811,9 +897,21 @@ namespace pytec3d
         impl_->field_operators(kind, indices, F);
     }
 
-    void ElementEvaluator::field_values(FieldKind kind, const ElementType::FieldIndices &indices, Vector &values)
+    void ElementEvaluator::field_projection(FieldKind kind, FieldProjection &projection)
     {
-        impl_->field_values(kind, indices, values);
+        impl_->field_projection(kind, projection);
+    }
+
+    void ElementEvaluator::add_field_sources(const FieldProjection &projection, FieldKind kind,
+                                             const ElementType::FieldIndices &indices, Vector &values)
+    {
+        impl_->add_field_sources(projection, kind, indices, values);
+    }
+
+    void ElementEvaluator::field_values(const FieldProjection &projection, FieldKind kind, const ElementType::FieldIndices &indices,
+                                        Vector &values)
+    {
+        impl_->field_values(projection, kind, indices, values);
     }
 
     void ElementEvaluator::check_parameters()

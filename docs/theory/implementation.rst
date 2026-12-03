@@ -137,9 +137,12 @@ After each solve the derived fields of the element types are computed from the s
   so that :math:`\sum_e \bar J_e\,|e|` over a cross-section is the current through it. Where a field varies strongly
   inside a cell the mean hides the variation, and it differs from the value at the cell centroid.
 * The terms of a field that depend on the solution are linear operators computed with the element matrices; the terms
-  without trial (a load or a parameter alone, e.g. ``Jt = Js`` of a stranded conductor) are evaluated at every output
-  from the current loads.
-* Where a law applies, its secant is used (e.g. :math:`\mathbf{H}=\nu_s(B)\,\mathbf{B}`).
+  without trial (a load or a parameter alone, e.g. ``Jt = Js`` of a stranded conductor) are :math:`G\,\mathbf{c}`, with
+  :math:`\mathbf{c}` the coefficient at the quadrature points, read at every output from the current loads, and
+  :math:`G` computed once: :math:`G_{iq}=\sum_j (M_e^{-1})_{ij}\,\phi_j(x_q)\,w_q` for the nodal fields and
+  :math:`JxW_q/\sum_q JxW_q` for the element fields.
+* Where a law applies, its secant is used (e.g. :math:`\mathbf{H}=\nu_s(B)\,\mathbf{B}`). The nodal fields are then
+  :math:`G` times their values at the quadrature points, with the same :math:`G`.
 * ``H`` is :math:`\nu\nabla\times\mathbf{A}`: in a magnetized cell the magnetization is not subtracted.
 * The time derivatives of the output (e.g. :math:`\partial_t\mathbf{A}` in the eddy current density) are the
   velocity :math:`\mathbf{v}^{n+1}` (and acceleration :math:`\mathbf{a}^{n+1}`) of the time scheme, those of the

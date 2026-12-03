@@ -260,19 +260,20 @@ void ElementBuilder::build_element()
     if (type.spec().time_order >= 2)
         matrices[MatricesSet::DOF_SOLUTION_MATRICES].push_back(std::move(mass));
 
-    // The operators of the static nodal and element fields: {F u, F du/dt, F d2u/dt2} per kind. Their terms without
-    // trial (a load alone, e.g. Jt = Js) are not stored: build_fields evaluates them at every output.
-    for (const auto &[kind, set, system] : {std::make_tuple(pytec3d::FieldKind::Nodal, MatricesSet::NODAL_SOLUTION_MATRICES, nodal_solution_system_),
-                                            std::make_tuple(pytec3d::FieldKind::Element, MatricesSet::ELEMENT_SOLUTION_MATRICES, element_solution_system_)})
+    // The static nodal and element fields: their operators {F u, F du/dt, F d2u/dt2} and the geometry of their source
+    // terms (a load alone, e.g. Jt = Js), whose coefficients build_fields reads at every output.
+    for (const auto &[kind, system] : {std::make_pair(pytec3d::FieldKind::Nodal, nodal_solution_system_),
+                                       std::make_pair(pytec3d::FieldKind::Element, element_solution_system_)})
     {
         const auto field_indices = type.element_indices(*system, *elem_data.elem, kind, elem_data.entry->domain);
         std::array<DenseMatrix<Number>, 3> F;
         evaluator.field_operators(kind, field_indices, F);
-
-        std::vector<DenseMatrix<Number>> &stored = matrices[set];
-        stored = {std::move(F[0]), std::move(F[1]), std::move(F[2])};
-        for (DenseMatrix<Number> &m : stored)
+        for (DenseMatrix<Number> &m : F)
             drop_if_zero(m);
+
+        pytec3d::ElementEvaluator::StaticFields &fields = static_fields(kind);
+        fields.operators = {std::move(F[0]), std::move(F[1]), std::move(F[2])};
+        evaluator.field_projection(kind, fields.projection);
     }
 }
 
@@ -414,11 +415,10 @@ void ElementBuilder::build_fields(pytec3d::FieldKind kind, System &system)
     const auto field_indices = type.element_indices(system, *elem_data.elem, kind, domain);
 
     // The static fields: their operators, stored with the element matrices (build_element), applied to the solution.
-    const auto &stored = field_operators_ ? *field_operators_
-                                          : matrices[kind == pytec3d::FieldKind::Nodal ? MatricesSet::NODAL_SOLUTION_MATRICES
-                                                                                       : MatricesSet::ELEMENT_SOLUTION_MATRICES];
+    if (!static_fields_in_)
+        fail("the static fields were not computed.");
+    const auto &stored = static_fields_in_->operators;
     const bool dynamic = type.has_dynamic_fields(kind, domain, elem_data.laws);
-    const bool constants = (type.field_operators(kind, domain) & 8u) != 0;
     const auto needs = [&](std::size_t k) { return dynamic || (k < stored.size() && stored[k].m() > 0); };
 
     // The solution and, where a field reads them, its rates: the velocity and acceleration of the time scheme, the
@@ -434,9 +434,15 @@ void ElementBuilder::build_fields(pytec3d::FieldKind kind, System &system)
         if (stored[k].m() > 0)
             stored[k].vector_mult_add(field_values, 1.0, *solutions[k]);
 
-    // Evaluated now: the dynamic fields (a law selected on the element), which depend on the solution, and the terms
-    // without trial of the static ones, which read the current loads.
-    if (dynamic || constants)
+    // Their source terms, with the current loads: the coefficients only, no FE.
+    if (!static_fields_in_->projection.tables.empty())
+    {
+        pytec3d::ElementEvaluator evaluator(evaluator_inputs(pytec3d::Operation::Parameters, values, dofs));
+        evaluator.add_field_sources(static_fields_in_->projection, kind, field_indices, field_values);
+    }
+
+    // The dynamic fields (a law selected on the element), which depend on the solution.
+    if (dynamic)
     {
         auto inputs = evaluator_inputs(kind == pytec3d::FieldKind::Nodal ? pytec3d::Operation::NodalFields : pytec3d::Operation::ElementFields,
                                        values, dofs);
@@ -444,7 +450,7 @@ void ElementBuilder::build_fields(pytec3d::FieldKind kind, System &system)
         inputs.solution_dt = &u_dt;
         inputs.solution_ddt = &u_ddt;
         pytec3d::ElementEvaluator evaluator(inputs);
-        evaluator.field_values(kind, field_indices, field_values);
+        evaluator.field_values(static_fields_in_->projection, kind, field_indices, field_values);
     }
 
     std::vector<dof_id_type> system_dofs;

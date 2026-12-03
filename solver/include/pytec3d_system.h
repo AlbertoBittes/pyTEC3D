@@ -50,11 +50,11 @@ public:
     virtual void apply_solver_settings(const SolverSettings &settings) = 0;
     virtual const NodalLoadInjectorElemByVarMap *ensure_nodal_load_injector_map() = 0;
 
-    /** @brief The operators of the static nodal / element fields of each active local element (in the order of the
-     * mesh's local elements), kept in memory from the assembly of the operators: {F u, F du/dt, F d2u/dt2}. */
-    using FieldOperators = std::vector<std::vector<libMesh::DenseMatrix<libMesh::Number>>>;
-    virtual const FieldOperators &nodal_field_operators() const = 0;
-    virtual const FieldOperators &element_field_operators() const = 0;
+    /** @brief The static nodal / element fields of each active local element (in the order of the mesh's local
+     * elements), kept in memory from the assembly of the operators. */
+    using StaticFields = std::vector<pytec3d::ElementEvaluator::StaticFields>;
+    virtual const StaticFields &static_nodal_fields() const = 0;
+    virtual const StaticFields &static_element_fields() const = 0;
 };
 
 template <typename SysLike>
@@ -132,15 +132,15 @@ protected:
     std::unique_ptr<PetscSolverConfiguration> solver_config_;
     std::unique_ptr<NodalLoadInjectorElemByVarMap> nodal_load_injector_map_;
     std::vector<const libMesh::Elem *> local_elements_;
-    FieldOperators nodal_operators_, element_operators_;
+    StaticFields nodal_fields_, element_fields_;
     /// The rhs bases of the local elements (ElementEvaluator::rhs_basis()), computed with the operators; an element
     /// without one (rhs_cached_ false) has its rhs built with its FEs at every step.
     std::vector<pytec3d::ElementEvaluator::RhsBasis> rhs_bases_;
     std::vector<char> rhs_cached_;
 
 public:
-    const FieldOperators &nodal_field_operators() const override { return nodal_operators_; }
-    const FieldOperators &element_field_operators() const override { return element_operators_; }
+    const StaticFields &static_nodal_fields() const override { return nodal_fields_; }
+    const StaticFields &static_element_fields() const override { return element_fields_; }
 
 protected:
     bool element_matrices_written_ = false; ///< K, C, M assembled, the field operators stored (once per model).

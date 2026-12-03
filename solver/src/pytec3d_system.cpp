@@ -462,10 +462,10 @@ void pyTEC3DDOFSystem<ImplicitSys>::write_element_matrices()
                                         &report.seconds_element_matrices);
 
     // K, C, M once, global and unconstrained (the constraints are applied to the global systems, ReducedPetscLinearSolver);
-    // the operators of the static nodal and element fields kept in memory, applied at each output; the rhs bases of the
+    // the static nodal and element fields kept in memory, applied at each output; the rhs bases of the
     // elements (the integrated test functions of their rhs terms), on which the loads of each step are evaluated.
-    nodal_operators_.assign(elements.size(), {});
-    element_operators_.assign(elements.size(), {});
+    nodal_fields_.assign(elements.size(), {});
+    element_fields_.assign(elements.size(), {});
     rhs_bases_.assign(elements.size(), {});
     rhs_cached_.assign(elements.size(), 0);
     libMesh::SparseMatrix<libMesh::Number> &K = this->effective_matrix();
@@ -481,7 +481,7 @@ void pyTEC3DDOFSystem<ImplicitSys>::write_element_matrices()
     struct Built
     {
         std::vector<libMesh::dof_id_type> dofs;
-        std::vector<libMesh::DenseMatrix<libMesh::Number>> dof, nodal, element;
+        std::vector<libMesh::DenseMatrix<libMesh::Number>> dof;
     };
     std::vector<Built> built;
     for (std::size_t begin = 0; begin < elements.size(); begin += kChunk)
@@ -499,8 +499,8 @@ void pyTEC3DDOFSystem<ImplicitSys>::write_element_matrices()
                               this->get_dof_map().dof_indices(elements[i], out.dofs);
                               auto &m = builder.get_matrices();
                               out.dof = std::move(m[ElementBuilder::MatricesSet::DOF_SOLUTION_MATRICES]);
-                              out.nodal = std::move(m[ElementBuilder::MatricesSet::NODAL_SOLUTION_MATRICES]);
-                              out.element = std::move(m[ElementBuilder::MatricesSet::ELEMENT_SOLUTION_MATRICES]);
+                              nodal_fields_[i] = std::move(builder.static_fields(pytec3d::FieldKind::Nodal));
+                              element_fields_[i] = std::move(builder.static_fields(pytec3d::FieldKind::Element));
                           });
         for (std::size_t i = begin; i < end; ++i)
         {
@@ -516,9 +516,6 @@ void pyTEC3DDOFSystem<ImplicitSys>::write_element_matrices()
                 M->add_matrix(out.dof[2], out.dofs);
                 local_mass = true;
             }
-            // A zero operator is stored empty (0 x 0, ElementBuilder::build_element()): no memory for it.
-            nodal_operators_[i] = std::move(out.nodal);
-            element_operators_[i] = std::move(out.element);
         }
     }
     K.close();
@@ -1219,16 +1216,16 @@ pyTEC3DExplicitSystem::pyTEC3DExplicitSystem(libMesh::EquationSystems &es, const
 
 namespace
 {
-    /** @brief The nodal or element fields of the local elements, from their operators kept by the DOF system, on the
+    /** @brief The nodal or element fields of the local elements, from what the DOF system keeps of the static ones, on the
      * threads. */
-    void build_field_system(pyTEC3DEquationSystems &eq_sys, const pyTEC3DDOFSystemBase::FieldOperators &operators, bool nodal)
+    void build_field_system(pyTEC3DEquationSystems &eq_sys, const pyTEC3DDOFSystemBase::StaticFields &fields, bool nodal)
     {
         const libMesh::MeshBase &mesh = eq_sys.get_mesh();
         std::vector<const libMesh::Elem *> elements;
         for (const libMesh::Elem *elem : mesh.active_local_element_ptr_range())
             elements.push_back(elem);
-        if (operators.size() != elements.size())
-            pytec3d::logging::error_and_abort("Field operators: not computed for the local elements of the mesh.");
+        if (fields.size() != elements.size())
+            pytec3d::logging::error_and_abort("Static fields: not computed for the local elements of the mesh.");
         // The local array of the field system, written in place by the threads (each DOF by its only element).
         libMesh::System &system = eq_sys.get_system(pyTEC3DSystemBase::system_name_from_type(
             nodal ? pyTEC3DSystemBase::NODAL_SOLUTION : pyTEC3DSystemBase::ELEMENT_SOLUTION));
@@ -1243,7 +1240,7 @@ namespace
                           [&](ElementBuilder &builder, std::size_t i)
                           {
                               builder.set_element_data(elements[i]);
-                              builder.set_field_operators(&operators[i]);
+                              builder.set_static_fields(&fields[i]);
                               if (nodal)
                                   builder.build_nodal_solution();
                               else
@@ -1257,7 +1254,7 @@ void pyTEC3DNodalSolutionSystem::assemble_system()
 {
     auto &eq_sys = this->typed_equation_systems();
     pytec3d::logging::ScopedTimer timer("Nodal fields computed", &eq_sys.step_report().seconds_nodal_fields);
-    build_field_system(eq_sys, eq_sys.get_dof_solution_system().nodal_field_operators(), true);
+    build_field_system(eq_sys, eq_sys.get_dof_solution_system().static_nodal_fields(), true);
     this->solution->close();
 }
 
@@ -1265,7 +1262,7 @@ void pyTEC3DElementSolutionSystem::assemble_system()
 {
     auto &eq_sys = this->typed_equation_systems();
     pytec3d::logging::ScopedTimer timer("Element fields computed", &eq_sys.step_report().seconds_element_fields);
-    build_field_system(eq_sys, eq_sys.get_dof_solution_system().element_field_operators(), false);
+    build_field_system(eq_sys, eq_sys.get_dof_solution_system().static_element_fields(), false);
     this->solution->close();
 }
 

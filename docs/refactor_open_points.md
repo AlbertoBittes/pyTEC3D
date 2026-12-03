@@ -191,11 +191,10 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
 
 ### Performance
 
-- **Output fields are computed after every solve**, also in every Picard iteration. `ITER_2D_fine2` (17876 elements, 65
-  solves, 1 thread): 4.1 s of 11.4 s, 64 ms per solve, against 23 ms for a linear solve that reuses its factorization.
-  About half of the time of the fields goes to terms without trial (`-nu_br`, `Js`), evaluated in full (FE reinit, mass
-  matrix) on 56 % of the elements, even where the source is zero. Fixes: skip zero sources; store their integrals once,
-  as the rhs basis does; compute fields only when they are read.
+- **Output fields are computed after every solve**, also in every Picard iteration. At the review they took 4.1 s of
+  11.4 s of `ITER_2D_fine2`, half of it on terms without trial evaluated in full. Since then, G (`FieldProjection`) is
+  stored: nodal fields -40 %, element fields -26 %, whole run -13 %; nodal fields of `coil_3D_avoltemf_edge_ferr` (B-H
+  curve) -62 %. Left: compute fields only when they are read; skip zero sources.
 - 3D edge coil, matrices, 1 / 4 / 8 threads: 1.03 / 0.27 / 0.20 s. `ITER_2D_fine2`, whole run: 11.4 / 7.0 / 7.4 s.
 - LU is used for symmetric matrices: on the 3D edge coil Cholesky factorized in 0.022 s against 0.074 s (results not
   compared).

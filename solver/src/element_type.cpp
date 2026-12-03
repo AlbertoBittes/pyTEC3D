@@ -71,22 +71,19 @@ namespace pytec3d
         switch (operation)
         {
         case Operation::Matrices:
-            // The operators of the static fields, stored with the element matrices: the terms with a trial only.
+            // The operators of the static fields and the geometry of their source terms, stored with the element matrices.
             if (field)
-                return !dynamic(evaluation, domain, laws) && term.trial_field >= 0;
+                return !dynamic(evaluation, domain, laws);
             return evaluation.kind == EvaluationKind::Block && term.stage == Stage::Linear;
         case Operation::Rhs:
             return evaluation.kind == EvaluationKind::Rhs && term.stage == Stage::Linear;
         case Operation::Nonlinear:
             return term.stage == Stage::Tangent || term.stage == Stage::Residual || term.stage == Stage::RateResidual;
-        // At output: the dynamic fields, and the terms without trial of every field (e.g. Jt = Js), which read
-        // the current loads.
+        // At output: the dynamic fields.
         case Operation::NodalFields:
-            return evaluation.kind == EvaluationKind::L2Projection &&
-                   (dynamic(evaluation, domain, laws) || term.trial_field < 0);
+            return evaluation.kind == EvaluationKind::L2Projection && dynamic(evaluation, domain, laws);
         case Operation::ElementFields:
-            return evaluation.kind == EvaluationKind::Average &&
-                   (dynamic(evaluation, domain, laws) || term.trial_field < 0);
+            return evaluation.kind == EvaluationKind::Average && dynamic(evaluation, domain, laws);
         case Operation::Parameters:
             // The law variants are evaluated from the solution; their parameters are read there.
             return evaluation.kind != EvaluationKind::Quadrature && term.law < 0;
@@ -138,8 +135,8 @@ namespace pytec3d
                 for (unsigned int t = evaluation.first_term; t < evaluation.first_term + evaluation.n_terms; ++t)
                 {
                     const formulation::TermSpec &term = spec_->terms[t];
-                    if (active(term, static_cast<registry::Domain>(d)) && selected(term, 0))
-                        field_operators_[nodal ? 0 : 1][d] |= term.trial_field < 0 ? 8u : 1u << term.trial_dt;
+                    if (term.trial_field >= 0 && active(term, static_cast<registry::Domain>(d)) && selected(term, 0))
+                        field_operators_[nodal ? 0 : 1][d] |= 1u << term.trial_dt;
                 }
         }
 
@@ -158,7 +155,9 @@ namespace pytec3d
                     bool computes = false;
                     const auto add_kernel = [&](std::size_t k)
                     {
-                        for (const int operand : {spec_->kernels[k].trial, spec_->kernels[k].test})
+                        // The nodal fields at output: the values at the points alone, projected by a stored G.
+                        const int test = operation == Operation::NodalFields ? -1 : spec_->kernels[k].test;
+                        for (const int operand : {static_cast<int>(spec_->kernels[k].trial), test})
                         {
                             if (operand < 0)
                                 continue;
@@ -171,12 +170,18 @@ namespace pytec3d
                         for (unsigned int t = evaluation.first_term; t < evaluation.first_term + evaluation.n_terms; ++t)
                         {
                             const formulation::TermSpec &term = spec_->terms[t];
+                            // G of the nodal fields, dynamic ones included: its mass matrix.
+                            if (operation == Operation::Matrices && evaluation.mass_kernel >= 0 && active(term, domain))
+                            {
+                                computes = true;
+                                add_kernel(static_cast<std::size_t>(evaluation.mass_kernel));
+                            }
                             if (!uses(evaluation, term, operation, 0, domain) &&
                                 !(nonlinear && uses(evaluation, term, operation, laws_, domain)))
                                 continue;
                             computes = true;
                             add_kernel(term.kernel);
-                            if (evaluation.mass_kernel >= 0)
+                            if (evaluation.mass_kernel >= 0 && operation != Operation::NodalFields)
                                 add_kernel(static_cast<std::size_t>(evaluation.mass_kernel));
 
                             // A law output is computed from the law's input.
