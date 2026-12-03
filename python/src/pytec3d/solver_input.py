@@ -89,15 +89,6 @@ def _typed_view(array: Any, dtype: np.dtype, what: str) -> np.ndarray:
     return values
 
 
-def _cell_types_array(mesh: vtkUnstructuredGrid) -> Any:
-    """The VTK cell type array of the mesh (``GetCellTypes()`` from VTK 9.6, ``GetCellTypesArray()`` before)."""
-    try:
-        array = mesh.GetCellTypes()
-    except TypeError:  # VTK < 9.6: GetCellTypes(vtkCellTypes) fills its argument
-        array = None
-    return array if array is not None and hasattr(array, "GetNumberOfTuples") else mesh.GetCellTypesArray()
-
-
 def mesh_views(mesh: vtkUnstructuredGrid) -> dict[str, np.ndarray]:
     """Views of the points (float64), the cell offsets and connectivity (int64) and the cell types (uint8).
 
@@ -111,7 +102,7 @@ def mesh_views(mesh: vtkUnstructuredGrid) -> dict[str, np.ndarray]:
         "points": _typed_view(mesh.GetPoints().GetData(), REAL, "The points of the mesh"),
         "offsets": _typed_view(cells.GetOffsetsArray(), INDEX, "The cell offsets of the mesh"),
         "connectivity": _typed_view(cells.GetConnectivityArray(), INDEX, "The cell connectivity of the mesh"),
-        "cell_types": _typed_view(_cell_types_array(mesh), CELL_TYPE, "The cell types of the mesh"),
+        "cell_types": _typed_view(meshes.cell_types_array(mesh), CELL_TYPE, "The cell types of the mesh"),
     }
 
 
