@@ -222,6 +222,19 @@ target_compile_definitions(pytec3d_core PUBLIC
   pyTEC3D_BUILD_TYPE="$<CONFIG>"
 )
 
+# Checks of the weekly CI job: "address,undefined" (memory errors, undefined behaviour), and gcov coverage.
+set(PYTEC3D_SANITIZE "" CACHE STRING "Sanitizers compiled in (-fsanitize=), e.g. address,undefined")
+option(PYTEC3D_COVERAGE "Compile with coverage counters (gcov)" OFF)
+if(PYTEC3D_SANITIZE)
+  target_compile_options(pytec3d_core PUBLIC -fsanitize=${PYTEC3D_SANITIZE} -fno-sanitize-recover=undefined
+                         -fno-omit-frame-pointer -g)
+  target_link_options(pytec3d_core PUBLIC -fsanitize=${PYTEC3D_SANITIZE})
+endif()
+if(PYTEC3D_COVERAGE)
+  target_compile_options(pytec3d_core PUBLIC --coverage)
+  target_link_options(pytec3d_core PUBLIC --coverage)
+endif()
+
 if(PETSC_CFLAGS_OTHER)
   target_compile_options(pytec3d_core PUBLIC ${PETSC_CFLAGS_OTHER})
 endif()

@@ -1,0 +1,179 @@
+# Once a week (and by hand): the slow checks of the solver, on Linux.
+#
+#   packages     the conda packages, as conda.yml builds them (libMesh compiled in the recipe)
+#   sanitizers   the solver compiled with the address and undefined behaviour sanitizers: C++ tests, Python tests
+#   coverage     the lines that the C++ and the Python tests run: the report is an artifact
+#   performance  tools/performance.py, compared with the last good run (kept in the cache)
+name: weekly checks
+
+on:
+  schedule:
+    - cron: "0 3 * * 0" # Sunday, 3:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash -el {0}
+
+env:
+  # One machine: no UCX; no patched memory functions (they crash the address sanitizer).
+  OMPI_MCA_pml: ob1
+  OMPI_MCA_btl: self,sm,tcp
+  OMPI_MCA_osc: ^ucx
+  OMPI_MCA_memory: ^patcher
+  OMPI_MCA_rmaps_base_oversubscribe: "1"
+  OMP_NUM_THREADS: "1"
+  # What compiles and runs the solver from the sources.
+  DEV_PACKAGES: >-
+    python=3.12 pytec3d-base pytec3d-libmesh cxx-compiler cmake ninja pkg-config openmpi openmpi-mpicxx
+    petsc=3.26.*=real_* spdlog fmt nlohmann_json pybind11 pytest libsanitizer
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: build
+          create-args: rattler-build rattler-index
+          condarc: |
+            channels: [conda-forge]
+      - run: rattler-build build --recipe conda/recipe.yaml -c conda-forge --output-dir output --variant "python=3.12"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weekly-linux-64
+          path: |
+            output/noarch/*.conda
+            output/linux-64/*.conda
+          if-no-files-found: error
+
+  sanitizers:
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-linux-64
+          path: channel
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: index
+          create-args: rattler-index
+          condarc: |
+            channels: [conda-forge]
+      - name: Build
+        run: |
+          rattler-index fs channel
+          micromamba create -y -n dev -c "file://${GITHUB_WORKSPACE}/channel" -c conda-forge ${DEV_PACKAGES}
+          micromamba activate dev
+          cmake -S solver -B build-check -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBMESH_DIR="${CONDA_PREFIX}" \
+            -DMPI_CXX_COMPILER="${CONDA_PREFIX}/bin/mpicxx" -DCMAKE_PREFIX_PATH="${CONDA_PREFIX}" \
+            -DPython3_EXECUTABLE="${CONDA_PREFIX}/bin/python" -DCMAKE_INSTALL_PREFIX="${PWD}/site" \
+            -DPYTEC3D_BUILD_TESTS=ON -DPYTEC3D_BUILD_CPP_EXAMPLES=ON -DPYTEC3D_SANITIZE=address,undefined
+          cmake --build build-check
+          cmake --install build-check
+      # Leaks are not checked: MPI, PETSc and Python keep memory until the end of the process.
+      - name: Tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          micromamba activate dev
+          ctest --test-dir build-check --output-on-failure
+          export PYTHONPATH="${PWD}/site:${PWD}/python/src:${PWD}/element_library"
+          python -c "import pytest, pytec3d; print(pytec3d.__file__)"
+          LD_PRELOAD="${CONDA_PREFIX}/lib/libasan.so ${CONDA_PREFIX}/lib/libubsan.so ${CONDA_PREFIX}/lib/libstdc++.so.6" \
+            python -m pytest tests --ignore tests/test_benchmarks.py -rs | tee tests.log
+          ! grep -aE "ERROR: AddressSanitizer|runtime error:" tests.log
+          ! grep -a "could not import 'pytec3d_solver" tests.log   # the solver tests were not skipped
+
+  coverage:
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-linux-64
+          path: channel
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: index
+          create-args: rattler-index
+          condarc: |
+            channels: [conda-forge]
+      - name: Build
+        run: |
+          rattler-index fs channel
+          micromamba create -y -n dev -c "file://${GITHUB_WORKSPACE}/channel" -c conda-forge ${DEV_PACKAGES} coverage gcovr
+          micromamba activate dev
+          cmake -S solver -B build-check -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBMESH_DIR="${CONDA_PREFIX}" \
+            -DMPI_CXX_COMPILER="${CONDA_PREFIX}/bin/mpicxx" -DCMAKE_PREFIX_PATH="${CONDA_PREFIX}" \
+            -DPython3_EXECUTABLE="${CONDA_PREFIX}/bin/python" -DCMAKE_INSTALL_PREFIX="${PWD}/site" \
+            -DPYTEC3D_BUILD_TESTS=ON -DPYTEC3D_BUILD_CPP_EXAMPLES=ON -DPYTEC3D_COVERAGE=ON
+          cmake --build build-check
+          cmake --install build-check
+      - name: Tests and report
+        run: |
+          micromamba activate dev
+          ctest --test-dir build-check --output-on-failure
+          export PYTHONPATH="${PWD}/site:${PWD}/python/src:${PWD}/element_library"
+          python -m coverage run --source=python/src/pytec3d -m pytest tests --ignore tests/test_benchmarks.py
+          mkdir -p report
+          python -m coverage report | tee report/python.txt
+          python -m coverage html -d report/python
+          gcovr --root solver --filter 'solver/(src|include)/' --object-directory build-check --gcov-executable "${GCOV:-gcov}" \
+            --txt report/cpp.txt --html-details report/cpp.html build-check
+          tail -n 4 report/cpp.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: report
+
+  performance:
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: weekly-linux-64
+          path: channel
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: index
+          create-args: rattler-index
+          condarc: |
+            channels: [conda-forge]
+      - name: The last good run
+        uses: actions/cache/restore@v4
+        with:
+          path: performance.json
+          key: performance-${{ github.run_id }}
+          restore-keys: performance-
+      - name: Measure and compare
+        run: |
+          rattler-index fs channel
+          micromamba create -y -n test -c "file://${GITHUB_WORKSPACE}/channel" -c conda-forge python=3.12 pytec3d
+          if [ -f performance.json ]; then mv performance.json old.json; fi
+          micromamba run -n test python tools/performance.py performance.json --old old.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance
+          path: performance.json
+      # Only after a good comparison: a slow run does not become the reference. To accept one, delete the caches
+      # "performance-*" of the repository.
+      - uses: actions/cache/save@v4
+        with:
+          path: performance.json
+          key: performance-${{ github.run_id }}
