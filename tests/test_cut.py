@@ -138,3 +138,37 @@ def test_current(tmp_path, monkeypatch, drive):
         wire = mesh.array_values(grid, "TYPE", "elem") == 2
         net = mesh.array_values(grid, "Jt", "elem")[wire, 2] @ mesh.cell_sizes(grid)[wire]
         assert net == pytest.approx(wanted, rel=1e-6)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("pytec3d_solver") is None, reason="needs the solver")
+@pytest.mark.parametrize("drive", ["current", "voltage"])
+@pytest.mark.parametrize("n", [3, 15])
+def test_power_law_current(tmp_path, monkeypatch, n, drive):
+    """Steady state of a nonlinear conductor: E and J are uniform, on the E-J curve."""
+    monkeypatch.chdir(tmp_path)
+    grid = quad8(N)
+    distort(grid)
+    jc, ec = 1e4, 1e-4
+    j_table = np.concatenate(([0.0], jc * np.geomspace(1e-2, 3.0, 800)))
+    table = np.column_stack((j_table, 1e-12 * j_table + ec * (j_table / jc) ** n))
+    section, j_wanted = (2 * HALF) ** 2, 1.1 * jc
+    e_wanted = np.interp(j_wanted, *table.T)
+    with Solver.from_grid(grid, mesh_name="cut") as solver:
+        cells, points = make_model(solver.model)
+        solver.model.set_power_law(2, table)
+        select_cut(solver.model, cells, points)
+        the_cut = cut.cut(solver.model, current=j_wanted * section if drive == "current" else None)
+        if drive == "voltage":
+            selection.select(grid, selection.ID, the_cut.crossing[0])
+            selection.set_value_on_selection(grid, "VLTG", the_cut.sign[0] * e_wanted)
+        solver.solver_settings = {"nonlinear": {"require_residual_reduction": True, "max_iterations": 200,
+                                                "absolute_residual_tolerance": 1e-16,
+                                                "relative_residual_tolerance": 1e-12, "absolute_step_tolerance": 1e-30,
+                                                "relative_step_tolerance": 1e-12}}
+        solver.load_model_into_solver()
+        for k in range(1, 5):
+            solver.time_step.update(time=k * 1e9, theta=1.0, transient_effects=True)
+            solver.solve()
+        wire = mesh.array_values(grid, "TYPE", "elem") == 2
+        assert np.allclose(mesh.array_values(grid, "Jt", "elem")[wire, 2], j_wanted, rtol=1e-4)
+        assert np.allclose(mesh.array_values(grid, "E", "elem")[wire, 2], e_wanted, rtol=1e-3)

@@ -121,7 +121,8 @@ Nonlinear solver
 
 Used when at least one cell has a nonlinear law (:doc:`nonlinear`, :ref:`theory-newton`). The defaults suit B-H
 curves; superconductor power laws need other settings (absolute tolerance, ``require_residual_reduction`` depending on
-the problem, Picard does not converge): :ref:`superconductor-settings`.
+the problem, Picard does not converge): :ref:`superconductor-settings`. Advice for each setting,
+with numbers: :ref:`nonlinear-settings-practice`.
 
 .. list-table::
    :header-rows: 1
@@ -132,7 +133,8 @@ the problem, Picard does not converge): :ref:`superconductor-settings`.
    * - ``max_iterations``
      - Maximum Newton iterations per step.
    * - ``absolute_residual_tolerance`` / ``relative_residual_tolerance``
-     - Converged when the residual norm, or its ratio to the initial one, is below.
+     - Converged when the residual norm, or its ratio to the initial one, is below (any one of the four tolerances stops
+       the iterations).
    * - ``absolute_step_tolerance`` / ``relative_step_tolerance``
      - Converged when the update norm, or its ratio to the solution norm, is below.
    * - ``require_residual_reduction``

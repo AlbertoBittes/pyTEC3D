@@ -63,3 +63,20 @@ def hex20(n, size=1.0):
              (0, 0, 1), (2, 0, 1), (2, 2, 1), (0, 2, 1)]
     points, cells = _block((n, n, n), corners, edges, size)
     return grid_of(points, VTK_QUADRATIC_HEXAHEDRON, cells)
+
+
+def box(*axes):
+    """Second-order quadrilaterals or hexahedra on the product of the corner coordinates of each axis."""
+    shape = tuple(len(a) - 1 for a in axes)
+    if len(shape) == 2:
+        points, cells = _block(shape, [(0, 0), (2, 0), (2, 2), (0, 2)], [(1, 0), (2, 1), (1, 2), (0, 1)], 1.0)
+        cell_type = VTK_QUADRATIC_QUAD
+    else:
+        corners = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 2), (2, 0, 2), (2, 2, 2), (0, 2, 2)]
+        edges = [(1, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0), (1, 0, 2), (2, 1, 2), (1, 2, 2), (0, 1, 2),
+                 (0, 0, 1), (2, 0, 1), (2, 2, 1), (0, 2, 1)]
+        points, cells = _block(shape, corners, edges, 1.0)
+        cell_type = VTK_QUADRATIC_HEXAHEDRON
+    for k, (axis, n) in enumerate(zip(axes, shape, strict=True)):
+        points[:, k] = np.interp(0.5 * (points[:, k] + 1.0) * n, np.arange(n + 1), axis)
+    return grid_of(points, cell_type, cells)

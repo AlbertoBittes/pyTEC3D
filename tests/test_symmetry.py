@@ -33,9 +33,10 @@ def solve(tmp_path, monkeypatch, pc_type, formulation):
             grid, start, end, lambda p: 0.5 * np.column_stack((-p[:, 1], p[:, 0], np.zeros(len(p)))))
         mesh.array_values(grid, "_A", "node")[edges[on_face], 2] = field[on_face]
         tree_gauge.tree_gauge(grid, start_surface_point_ids=np.flatnonzero(outer),
-                              excluded_cell_ids=np.flatnonzero(inside))
+                              # A, V-A is free by a gradient in the conductor too, A*-A is not
+                              excluded_cell_ids=np.flatnonzero(inside) if formulation == "AA3D_edge" else None)
         if formulation == "AVA3D_edge":  # V is free by a constant
-            mesh.array_values(grid, "_VOLT", "node")[np.abs(mesh.points(grid)).max(axis=1) < 1e-9] = 0.0
+            mesh.array_values(grid, "_V", "node")[np.abs(mesh.points(grid)).max(axis=1) < 1e-9] = 0.0
         solver.solver_settings = {"linear": {"pc_type": pc_type}}
         solver.load_model_into_solver()
         solver.time_step.update(time=1e-3, theta=1.0, transient_effects=True)
