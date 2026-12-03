@@ -53,7 +53,8 @@ def run(n_threads, path):
 def test_threads(tmp_path):
     results = []
     for n in (1, 4):
-        code = f"import sys; sys.path.insert(0, {os.path.dirname(__file__)!r}); import test_threads as t; t.run({n}, 'r{n}.npz')"
+        code = (f"import sys; sys.path.insert(0, {os.path.dirname(__file__)!r}); "
+                f"import test_threads as t; t.run({n}, 'r{n}.npz')")
         done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True)
         assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
         results.append(np.load(tmp_path / f"r{n}.npz"))

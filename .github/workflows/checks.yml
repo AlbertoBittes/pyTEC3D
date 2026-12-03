@@ -1,0 +1,29 @@
+# Checks of the sources, without a compiler: ruff and mypy on the Python code.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the API and the tools
+        run: pip install ruff mypy ./element_library ./python
+      - name: ruff
+        run: ruff check .
+      - name: mypy
+        working-directory: python
+        run: mypy

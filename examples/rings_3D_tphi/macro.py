@@ -67,12 +67,16 @@ def run(connection):
         rest = [t for t in others if t != ring]
         # 1. Gauges of the ring: _T = 0 on the midside nodes of its surface (shared with other cells), _PHI = 0 at its
         #    inner corner nodes.
-        selection.select(grid, "TYPE", ring, location="elem"); selection.nsle(grid)
-        selection.select(grid, "TYPE", rest, location="elem"); selection.nsle(grid, mode="r")
+        selection.select(grid, "TYPE", ring, location="elem")
+        selection.nsle(grid)
+        selection.select(grid, "TYPE", rest, location="elem")
+        selection.nsle(grid, mode="r")
         selection.select(grid, "MidsideNodes", 1, mode="r")
         selection.set_value_on_selection(grid, "_T", 0.0, 2)
-        selection.select(grid, "TYPE", ring, location="elem"); selection.nsle(grid)
-        selection.select(grid, "TYPE", rest, location="elem"); selection.nsle(grid, mode="u")
+        selection.select(grid, "TYPE", ring, location="elem")
+        selection.nsle(grid)
+        selection.select(grid, "TYPE", rest, location="elem")
+        selection.nsle(grid, mode="u")
         selection.select(grid, "MidsideNodes", 0, mode="r")
         selection.set_value_on_selection(grid, "_PHI", 0.0)
         # 2. Its cut: the cells of its layer and the points of the lower face of the layer. Series: the same coupling id
@@ -85,7 +89,8 @@ def run(connection):
             selection.select(grid, "ID", int(cuts[k].crossing[0]))
             selection.set_value_on_selection(grid, "VLTG", cuts[k].sign[0] * V0)
     # 4. The box: PHI = 0 (no applied field).
-    selection.select_all(grid); selection.nsel_ext(grid)
+    selection.select_all(grid)
+    selection.nsel_ext(grid)
     selection.set_value_on_selection(grid, "_PHI", 0.0)
 
     # 5. Load; backward Euler; the current of each ring from Jt_y across its section x > 0.5, 0 < y < 0.25.

@@ -476,6 +476,7 @@ class Solver:
         self.load_model_into_solver()
         for name in ("OLD_TIME_STEP", "LAW_SIZES", "LAW_RATES"):
             state.setdefault(name, np.empty(0))
+        assert self._session is not None  # of the load
         self._session.set_state(state)
         end, theta, beta, gamma, transient = state["TIME_STEP"][:5].tolist()
         self.time_step.update(time=end, theta=theta, beta=beta, gamma=gamma, transient_effects=bool(transient))

@@ -38,8 +38,8 @@ KSP_TYPES = frozenset({
 })
 #: PC types accepted in the solver settings (auto, lu and cholesky use MUMPS).
 PC_TYPES = frozenset({
-    "auto", "lu", "cholesky", "ilu", "icc", "asm", "gasm", "bjacobi", "jacobi", "sor", "eisenstat", "hypre", "ml", "gamg",
-    "mg", "ksp", "none",
+    "auto", "lu", "cholesky", "ilu", "icc", "asm", "gasm", "bjacobi", "jacobi", "sor", "eisenstat", "hypre", "ml",
+    "gamg", "mg", "ksp", "none",
 })
 
 #: Shapes a parameter of each type may have: a number stands for a vector with equal components.
@@ -639,7 +639,8 @@ class _ModelChecker:
                 if cell_ids[source].size and row_id not in set(np.unique(cell_ids[source]).tolist()):
                     LOGGER.warning("%s: no cell has the %s id %d.", label, source.rstrip("s").replace("_", " "), row_id)
 
-    def curve(self, entry: Mapping[str, Any], x_key: str, y_key: str, label: str, args: list[str] | None = None) -> None:
+    def curve(self, entry: Mapping[str, Any], x_key: str, y_key: str, label: str,
+              args: list[str] | None = None) -> None:
         """A curve of a law (curve.h): the x and y arrays (numeric, finite, same length >= 2, x strictly increasing);
         with arguments a table (the axes x and the arguments, each strictly increasing, y of their shape); or an
         analytic law, y and its x derivative "d<y>" expressions (strings; parsed by the solver)."""

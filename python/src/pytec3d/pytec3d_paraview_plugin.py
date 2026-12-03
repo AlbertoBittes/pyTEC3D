@@ -477,6 +477,7 @@ def set_value_on_selection(names: list[str], value: float, component: int = 0) -
     """
     grid = _current_grid()
     selected = paraview_selection(_mesh_proxy(create=True))
+    cell_ids: np.ndarray | None  # None: the ParaView selection has points only
     if selected is None:
         source = "the pyTEC3D selection arrays"
         point_ids, cell_ids = selection.selected_ids(grid, "node"), selection.selected_ids(grid, "elem")

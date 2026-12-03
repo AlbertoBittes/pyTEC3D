@@ -1,6 +1,6 @@
 """Build the meshes of the scalar-potential examples (core_3D_phi, ring_3D_tphi, ring_3D_astar, rings_3D_tphi,
-coil_core_3D_tphi, wire_2D_tphi, bulk_2D_tphi_axisym): structured quadratic grids (HEX20, QUAD8) with their TYPE and MATERIAL cell arrays, written as
-<case>/<case>.vtu next to this folder. Only numpy and vtk.
+coil_core_3D_tphi, wire_2D_tphi, bulk_2D_tphi_axisym): structured quadratic grids (HEX20, QUAD8) with their TYPE and
+MATERIAL cell arrays, written as <case>/<case>.vtu next to this folder. Only numpy and vtk.
 
     cd examples/files && python formulation_meshes.py          # all of them
     python formulation_meshes.py wire_2D_tphi                  # one of them
@@ -187,7 +187,7 @@ def rings_3D_tphi() -> None:
     r = np.maximum(np.abs(x), np.abs(y))
     types = np.ones(len(r), dtype=int)
     for k, zc in ((0, -0.5), (1, 0.5)):
-        types[(0.5 < r) & (r < 1.0) & (np.abs(z - zc) < 0.25)] = 2 + k
+        types[(r > 0.5) & (r < 1.0) & (np.abs(z - zc) < 0.25)] = 2 + k
         types[(r < 0.5) & (zc < z) & (z < zc + D)] = 4 + k
     write("rings_3D_tphi", msh, types)
 
@@ -226,8 +226,8 @@ def bulk_2D_tphi_axisym() -> None:
     write("bulk_2D_tphi_axisym", msh, np.where((c[:, 0] < 10e-3) & (np.abs(c[:, 1]) < 5e-3), 2, 1))
 
 
-CASES = {f.__name__: f for f in (core_3D_phi, ring_3D_tphi, ring_3D_astar, rings_3D_tphi, coil_core_3D_tphi, wire_2D_tphi,
-                                 bulk_2D_tphi_axisym)}
+CASES = {f.__name__: f for f in (core_3D_phi, ring_3D_tphi, ring_3D_astar, rings_3D_tphi, coil_core_3D_tphi,
+                                 wire_2D_tphi, bulk_2D_tphi_axisym)}
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or CASES:
