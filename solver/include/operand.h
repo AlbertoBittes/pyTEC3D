@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "nabla.h"
+#include "value_table.h"
 
 namespace pytec3d
 {

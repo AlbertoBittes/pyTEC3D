@@ -291,7 +291,7 @@ namespace pytec3d
                     if (!definition.contains(required))
                         fail(context + " needs '" + required + "'.");
 
-                ElementTypeSpec spec;
+                ElementTypeRow spec;
                 spec.type = read_registry_entry<registry::ElementTypeId>(
                     definition["element_type"], registry::kNumElementTypeId, [](const std::string &n)
                     { return registry::parse_ElementTypeId(n); },

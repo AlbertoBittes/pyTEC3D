@@ -63,7 +63,7 @@ namespace pytec3d
     using ConstantRow = PropertyRow<registry::RealConstant, registry::kNumRealConstant>;
 
     /** @brief What a TYPE id of the mesh stands for. */
-    struct ElementTypeSpec
+    struct ElementTypeRow
     {
         registry::ElementTypeId type = registry::ElementTypeId::COUNT;
         registry::Domain domain = registry::Domain::COUNT;
@@ -87,7 +87,7 @@ namespace pytec3d
         static ModelData parse(const std::string &json_text);
 
         /** @brief By TYPE id. */
-        const std::map<unsigned int, ElementTypeSpec> &element_types() const { return element_types_; }
+        const std::map<unsigned int, ElementTypeRow> &element_types() const { return element_types_; }
 
         /** @brief The material or constants @p id; null when the model does not define it. */
         const MaterialRow *material(unsigned int id) const;
@@ -114,7 +114,7 @@ namespace pytec3d
         std::string summary() const;
 
     private:
-        std::map<unsigned int, ElementTypeSpec> element_types_;
+        std::map<unsigned int, ElementTypeRow> element_types_;
         std::map<unsigned int, MaterialRow> materials_;
         std::map<unsigned int, ConstantRow> constants_;
         std::array<std::map<unsigned int, CurveData>, registry::kNumCurveId> curves_; ///< By CurveId, then row id.

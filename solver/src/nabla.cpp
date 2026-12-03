@@ -11,20 +11,6 @@ namespace pytec3d
 {
     using formulation::Operator;
 
-    std::size_t ValueTable::n_dofs() const
-    {
-        switch (type)
-        {
-        case formulation::ValueType::Scalar:
-            return scalar.empty() ? 0 : scalar.front().size();
-        case formulation::ValueType::Vector:
-            return vector.empty() ? 0 : vector.front().size();
-        case formulation::ValueType::Tensor:
-            return tensor.empty() ? 0 : tensor.front().size();
-        }
-        return 0;
-    }
-
     Nabla::Nabla(const formulation::NablaSpec &spec, libMesh::FEAbstract &fe) : spec_(&spec), fe_(&fe),
           vector_(libMesh::FEInterface::field_type(fe.get_fe_type().family) == libMesh::TYPE_VECTOR)
     {

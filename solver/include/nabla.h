@@ -4,7 +4,8 @@
  *
  *  - scalar FE (FEBase):       phi Real, dphi RealVectorValue;
  *  - vector FE (FEVectorBase): phi RealVectorValue, div_phi Real, curl_phi RealVectorValue, dphi RealTensorValue.
- * Evaluated on the element the FE was last reinit()ed on, it gives libMesh's values [shape function][quadrature point]. It knows
+ * Evaluated on the element the FE was last reinit()ed on, it gives libMesh's values [shape function][quadrature
+ * point]. It knows
  * nothing of the geometry (axisymmetric, out of plane): the operands of the kernels, curl(A_z) for instance, are sums
  * of nablas times coefficients, which the parser of the element library writes (OperandSpec; operand.h).
  *
@@ -14,51 +15,12 @@
  */
 #pragma once
 
-#include <vector>
-
 #include <libmesh/fe_base.h>
-#include <libmesh/libmesh_common.h>
-#include <libmesh/tensor_value.h>
-#include <libmesh/vector_value.h>
 
 #include "formulation_spec.h"
 
 namespace pytec3d
 {
-    /** @brief Values [quadrature point][shape function]. */
-    template <typename T>
-    using QpDofTable = std::vector<std::vector<T>>;
-
-    /** @brief A table of one of the three value types. */
-    struct ValueTable
-    {
-        formulation::ValueType type = formulation::ValueType::Scalar;
-        QpDofTable<libMesh::Real> scalar;
-        QpDofTable<libMesh::RealVectorValue> vector;
-        QpDofTable<libMesh::RealTensorValue> tensor;
-
-        template <typename T>
-        const QpDofTable<T> &get() const;
-        template <typename T>
-        QpDofTable<T> &get();
-
-        /** @brief Number of shape functions (columns). */
-        std::size_t n_dofs() const;
-    };
-
-    template <>
-    inline const QpDofTable<libMesh::Real> &ValueTable::get() const { return scalar; }
-    template <>
-    inline const QpDofTable<libMesh::RealVectorValue> &ValueTable::get() const { return vector; }
-    template <>
-    inline const QpDofTable<libMesh::RealTensorValue> &ValueTable::get() const { return tensor; }
-    template <>
-    inline QpDofTable<libMesh::Real> &ValueTable::get() { return scalar; }
-    template <>
-    inline QpDofTable<libMesh::RealVectorValue> &ValueTable::get() { return vector; }
-    template <>
-    inline QpDofTable<libMesh::RealTensorValue> &ValueTable::get() { return tensor; }
-
     class Nabla
     {
     public:
