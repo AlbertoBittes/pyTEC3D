@@ -79,6 +79,11 @@ public:
     /** @brief The next factorization is a full one (other settings). */
     void invalidate_pattern() { pattern_valid_ = false; }
 
+    /** @brief Check whether the reduced matrix is symmetric each time it changes. */
+    void set_check_symmetry(bool check) { check_symmetry_ = check; }
+    /** @brief The reduced matrix was checked and is symmetric (to round-off). */
+    bool symmetric() const { return symmetric_; }
+
     Factorization last_factorization() const { return last_; }
     const Counts &counts() const { return counts_; }
 
@@ -90,6 +95,8 @@ public:
     PetscInt n_free_local() const { return n_free_local_; }
 
 private:
+    /** @brief Updates symmetric_ for the new values of the reduced matrix. */
+    void update_symmetry(Factorization level);
     /** @brief A new KSP (the reduced matrix of a full factorization). */
     void reset_ksp();
 
@@ -104,6 +111,8 @@ private:
     PetscInt n_free_local_ = 0;
     bool homogeneous_ = false;
     bool pattern_valid_ = false;
+    bool check_symmetry_ = false;
+    bool symmetric_ = false;
     std::string prefix_;
     bool has_prefix_ = false;
     Factorization last_ = Factorization::full;

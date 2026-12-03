@@ -36,19 +36,19 @@ BACKEND_MODULE = "pytec3d_solver.pytec3d_solver"
 #: Version of the interface with the solver module (its ``INTERFACE_VERSION``): the model input, the Session methods.
 SOLVER_INTERFACE_VERSION = 4
 
-#: Default solver settings. ``linear``: the PETSc KSP (a direct LU factorisation with MUMPS by default), used alone
+#: Default solver settings. ``linear``: the PETSc KSP (a direct factorization with MUMPS by default), used alone
 #: or inside each Newton iteration. ``nonlinear``: the libMesh Newton solver of the models with nonlinear laws.
 #: ``petsc_options``: PETSc options set before each linear solve ("" for a flag); None removes a default one.
 DEFAULT_SOLVER_SETTINGS: dict[str, Any] = {
     "linear": {
         "ksp_type": "preonly",
-        "pc_type": "lu",
+        "pc_type": "auto",  # cholesky (LDL^T, MUMPS) for a symmetric matrix, else lu
         "relative_tolerance": 1e-6,
         "absolute_tolerance": 1e-10,
         "divergence_tolerance": None,  # the PETSc default
         "max_iterations": 100,
         "initial_guess_nonzero": False,
-        "factor_solver_type": "mumps",  # of lu / cholesky; None for the PETSc default
+        "factor_solver_type": "mumps",  # of auto / lu / cholesky; None for the PETSc default
     },
     "nonlinear": {
         "max_iterations": 50,

@@ -68,6 +68,9 @@ namespace pytec3d::diagnostics
             return value;
         };
         report.available = true;
+        PetscBool cholesky = PETSC_FALSE;
+        LibmeshPetscCallA(PETSC_COMM_WORLD, PetscObjectTypeCompare(reinterpret_cast<PetscObject>(pc), PCCHOLESKY, &cholesky));
+        report.symmetric = cholesky == PETSC_TRUE;
         report.status = static_cast<int>(infog(1));
         report.status_detail = static_cast<int>(infog(2));
         if (report.status < 0)

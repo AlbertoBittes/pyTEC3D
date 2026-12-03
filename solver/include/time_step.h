@@ -52,6 +52,7 @@ struct TimeStep
 struct FactorizationReport
 {
     bool available = false;        ///< The preconditioner is a MUMPS factorization.
+    bool symmetric = false;        ///< LDL^T of a symmetric matrix, else LU.
     int status = 0;                ///< INFOG(1): 0 ok, < 0 error, > 0 warning.
     int status_detail = 0;         ///< INFOG(2).
     double flops = 0.0;            ///< RINFOG(3): of the elimination.

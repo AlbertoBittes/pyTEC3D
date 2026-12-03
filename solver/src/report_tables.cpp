@@ -570,7 +570,7 @@ namespace pytec3d::report
         const FactorizationReport &f = report.factorization;
         if (f.available)
         {
-            table.section(std::string("Factorization (MUMPS)") + (report.system_matrix_updated ? "" : ", reused"))
+            table.section(std::string("Factorization (MUMPS, ") + (f.symmetric ? "LDL^T of a symmetric matrix)" : "LU)") + (report.system_matrix_updated ? "" : ", reused"))
                 .row({"Status INFOG(1), INFOG(2)", std::to_string(f.status) + ", " + std::to_string(f.status_detail) +
                                                        (f.status == 0 ? " (ok)" : f.status < 0 ? " (error)" : " (warning)")});
             if (f.status >= 0)

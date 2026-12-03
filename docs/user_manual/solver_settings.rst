@@ -17,13 +17,13 @@ libMesh (:libmesh:`NewtonSolver`) [Kirk2006]_.
    solver.solver_settings = {
        "linear": {                       # PETSc KSP, alone or inside each Newton iteration
            "ksp_type": "preonly",        # a supported PETSc KSP name
-           "pc_type": "lu",              # a supported PETSc PC name
+           "pc_type": "auto",            # cholesky if the matrix is symmetric, else lu; or a PETSc PC name
            "relative_tolerance": 1e-6,   # finite, > 0
            "absolute_tolerance": 1e-10,  # finite, > 0, <= relative_tolerance
            "divergence_tolerance": None, # None (PETSc default) or > 0
            "max_iterations": 100,        # integer >= 1
            "initial_guess_nonzero": False,
-           "factor_solver_type": "mumps",  # package of lu / cholesky; None for the PETSc default
+           "factor_solver_type": "mumps",  # package of auto / lu / cholesky; None for the PETSc default
        },
        "nonlinear": {                    # libMesh Newton solver (models with nonlinear laws)
            "max_iterations": 50,
@@ -60,11 +60,18 @@ and lists the settings that differ from the defaults.
 Linear solver
 -------------
 
-The default is a **direct** solve: ``preonly`` + ``lu`` (:petsc:`KSPPREONLY <KSP/KSPPREONLY>`, :petsc:`PCLU
-<PC/PCLU>`) with **MUMPS** (`MUMPS <https://mumps-solver.org/>`_, the parallel multifrontal solver [Amestoy2001]_,
+The default is a **direct** solve: ``preonly`` + ``auto`` (:petsc:`KSPPREONLY <KSP/KSPPREONLY>`) with **MUMPS** (`MUMPS <https://mumps-solver.org/>`_, the parallel multifrontal solver [Amestoy2001]_,
 through :petsc:`MATSOLVERMUMPS <Mat/MATSOLVERMUMPS>`), robust for the indefinite and ill-conditioned systems of
 eddy-current problems (curl-curl operators, coupled electric unknowns, edge elements), in serial and in parallel. Its
 memory grows quickly with the size of 3D models.
+
+``auto`` looks at the matrix: it is compared with its transpose each time it changes. A symmetric matrix is factorized as
+LDL\ :sup:`T` (:petsc:`PCCHOLESKY <PC/PCCHOLESKY>`; MUMPS pivots, so the matrix need not be positive definite), which stores
+about half of the factors and takes about half of the operations; any other matrix as LU (:petsc:`PCLU <PC/PCLU>`). The
+step report says which one was used. Symmetric: static fields without circuit unknowns, plasma equilibria, A\*-A, the
+time-integrated 2D coil types. Not symmetric: the coils with circuit unknowns, the transient T-phi steps and the PHI types
+with Hs (one field drives the other, not the reverse), the transient A-V types in 3D. Set
+``lu`` or ``cholesky`` to choose; ``cholesky`` reads only one half of the matrix, whatever the other half is.
 
 Iterative solvers (``ksp_type`` ``gmres`` [SaadSchultz1986]_, ``fgmres``, ``bcgs``... with ``pc_type`` ``ilu``,
 ``asm``, ``bjacobi``, ``hypre``, ``gamg``...) use less memory but need a preconditioner suited to the problem; generic
@@ -74,7 +81,7 @@ preconditioners converge poorly on curl-curl operators, which need auxiliary-spa
 <KSP/KSPSetTolerances>`.
 
 Accepted ``ksp_type`` (:petsc:`KSPType <KSP/KSPType>`): ``preonly gmres fgmres bcgs bcgsl cgs cg minres symmlq lgmres
-ibcgs gcr tfqmr tcqmr cr lsqr bicg richardson chebyshev``. Accepted ``pc_type`` (:petsc:`PCType <PC/PCType>`): ``lu
+ibcgs gcr tfqmr tcqmr cr lsqr bicg richardson chebyshev``. Accepted ``pc_type`` (:petsc:`PCType <PC/PCType>`): ``auto lu
 cholesky ilu icc asm gasm bjacobi jacobi sor eisenstat hypre ml gamg mg ksp none``.
 
 A linear solve that does not converge, or whose factorization fails, stops the run: ``solve()`` raises

@@ -14,11 +14,14 @@
 #include <libmesh/linear_solver.h>
 #include <libmesh/solver_configuration.h>
 
+/** @brief pc_type of a direct solve that follows the matrix: cholesky (LDL^T) with MUMPS when it is symmetric, else lu. */
+constexpr const char *kAutoPcType = "auto";
+
 /** @brief Settings of the PETSc linear solver (KSP), used alone or inside each Newton iteration. */
 struct LinearSolverSettings
 {
     std::string ksp_type = "preonly";
-    std::string pc_type = "lu";
+    std::string pc_type = kAutoPcType;
     double relative_tolerance = 1e-6;
     double absolute_tolerance = 1e-10;
     double divergence_tolerance = 0.0; ///< <= 0: the PETSc default.

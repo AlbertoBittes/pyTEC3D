@@ -379,6 +379,7 @@ namespace
         if (f.available)
         {
             py::dict factorization;
+            factorization["symmetric"] = f.symmetric;
             factorization["status"] = f.status;
             factorization["status_detail"] = f.status_detail;
             factorization["flops"] = f.flops;

@@ -36,9 +36,9 @@ KSP_TYPES = frozenset({
     "preonly", "gmres", "fgmres", "bcgs", "bcgsl", "cgs", "cg", "minres", "symmlq", "lgmres", "ibcgs", "gcr",
     "tfqmr", "tcqmr", "cr", "lsqr", "bicg", "richardson", "chebyshev",
 })
-#: PC types accepted in the solver settings (lu and cholesky use MUMPS).
+#: PC types accepted in the solver settings (auto, lu and cholesky use MUMPS).
 PC_TYPES = frozenset({
-    "lu", "cholesky", "ilu", "icc", "asm", "gasm", "bjacobi", "jacobi", "sor", "eisenstat", "hypre", "ml", "gamg",
+    "auto", "lu", "cholesky", "ilu", "icc", "asm", "gasm", "bjacobi", "jacobi", "sor", "eisenstat", "hypre", "ml", "gamg",
     "mg", "ksp", "none",
 })
 
