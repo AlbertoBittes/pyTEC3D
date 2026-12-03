@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "solver_state.h"
 #include "model_input.h"
 #include "solver_configuration.h"
 #include "time_step.h"
@@ -73,6 +74,10 @@ public:
 
     /** @brief Writes the solution of the system @p system_name into the output arrays. */
     void write_system_output(const std::string &system_name);
+
+    /** @brief The status vectors after the last solve (solver_state.h), and back to them; collective. */
+    pytec3d::SolverState get_state();
+    void set_state(const pytec3d::SolverState &state);
 
     /** @brief What the last solve() did. */
     const StepReport &last_step_report() const;

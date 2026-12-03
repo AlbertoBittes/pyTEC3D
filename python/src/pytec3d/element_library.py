@@ -187,6 +187,17 @@ def grid_arrays(types: ElementTypes = None) -> list[GridArray]:
     return list(arrays.values())
 
 
+def result_arrays(types: ElementTypes = None) -> list[GridArray]:
+    """Grid arrays the solver writes: the DOF, nodal and element fields of the element types."""
+    names = {
+        (location, _field(field))
+        for type_name in _names(types)
+        for kind, location in (("dof_fields", "node"), ("nodal_fields", "node"), ("element_fields", "elem"))
+        for field in element_types()[type_name].get(kind, {})
+    }
+    return [a for a in grid_arrays(types) if (a.location, a.name) in names]
+
+
 def load_arrays(types: ElementTypes = None) -> list[GridArray]:
     """Load arrays of the element types (all of the library when None): their ``me.`` and ``mn.`` parameters."""
     arrays: dict[tuple[str, str], GridArray] = {}

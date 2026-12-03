@@ -192,6 +192,53 @@ void pyTEC3DEquationSystems::prepare_time_step_solve(const TimeStepInput &time_s
     pytec3d::logging::error_and_abort("pyTEC3DEquationSystems::prepare_time_step_solve: received time smaller than current time step.");
 }
 
+namespace
+{
+    /** @brief A time step as values, empty for none; and back. */
+    std::vector<double> time_step_values(const TimeStep *step)
+    {
+        if (!step)
+            return {};
+        return {step->time, step->theta, step->beta, step->gamma, step->transient_effects ? 1.0 : 0.0,
+                static_cast<double>(step->time_step_idx), step->dt};
+    }
+
+    std::unique_ptr<TimeStep> time_step_of(const std::vector<double> &values, const std::string &name)
+    {
+        if (values.empty())
+            return nullptr;
+        if (values.size() != 7)
+            pytec3d::logging::error_and_abort("Solver state: '" + name + "' is not a time step.");
+        auto step = std::make_unique<TimeStep>();
+        step->time = values[0];
+        step->theta = values[1];
+        step->beta = values[2];
+        step->gamma = values[3];
+        step->transient_effects = values[4] != 0.0;
+        step->time_step_idx = static_cast<unsigned int>(values[5]);
+        step->dt = values[6];
+        return step;
+    }
+} // namespace
+
+pytec3d::SolverState pyTEC3DEquationSystems::get_state()
+{
+    pytec3d::SolverState state;
+    state["TIME_STEP"] = time_step_values(time_step_.get());
+    state["OLD_TIME_STEP"] = time_step_values(old_time_step_.get());
+    get_dof_solution_system().get_state(state);
+    return state;
+}
+
+void pyTEC3DEquationSystems::set_state(const pytec3d::SolverState &state)
+{
+    auto step = time_step_of(pytec3d::state_vector(state, "TIME_STEP"), "TIME_STEP");
+    auto old_step = time_step_of(pytec3d::state_vector(state, "OLD_TIME_STEP"), "OLD_TIME_STEP");
+    get_dof_solution_system().set_state(state);
+    time_step_ = std::move(step);
+    old_time_step_ = std::move(old_step);
+}
+
 void pyTEC3DEquationSystems::solve_equation_systems(const TimeStepInput &time_step, const SolverSettings &settings)
 {
     auto &system = get_dof_solution_system();

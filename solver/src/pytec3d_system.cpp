@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -266,14 +267,19 @@ void pyTEC3DSystem<SysLike>::assemble_dispatch(libMesh::EquationSystems &es, con
 
 // ---- pyTEC3DDOFSystem -------------------------------------------------------------------------------------
 
+namespace
+{
+    constexpr const char *kRateVectors[] = {pyTEC3DSystemBase::kVelocity, pyTEC3DSystemBase::kAcceleration,
+                                            pyTEC3DSystemBase::kOldVelocity, pyTEC3DSystemBase::kOldAcceleration};
+} // namespace
+
 template <typename ImplicitSys>
 pyTEC3DDOFSystem<ImplicitSys>::pyTEC3DDOFSystem(libMesh::EquationSystems &es, const std::string &name, unsigned int number)
     : pyTEC3DSystem<libMesh::TransientSystem<ImplicitSys>>(es, name, number)
 {
     global_constraints_object_ = std::make_unique<GlobalConstraintsObject<ImplicitSys>>(*this);
     this->attach_constraint_object(*global_constraints_object_);
-    for (const char *vector_name : {pyTEC3DSystemBase::kVelocity, pyTEC3DSystemBase::kAcceleration,
-                                    pyTEC3DSystemBase::kOldVelocity, pyTEC3DSystemBase::kOldAcceleration})
+    for (const char *vector_name : kRateVectors)
         this->add_vector(vector_name, true, libMesh::GHOSTED);
 }
 
@@ -355,9 +361,33 @@ void pyTEC3DDOFSystem<ImplicitSys>::update_time_derivatives()
 }
 
 template <typename ImplicitSys>
+void pyTEC3DDOFSystem<ImplicitSys>::get_state(pytec3d::SolverState &state) const
+{
+    state["SOLUTION"] = pytec3d::point_values(*this, *this->current_local_solution);
+    state["OLD_SOLUTION"] = pytec3d::point_values(*this, *this->old_local_solution);
+    for (const char *name : kRateVectors)
+        state[name] = pytec3d::point_values(*this, this->get_vector(name));
+}
+
+template <typename ImplicitSys>
+void pyTEC3DDOFSystem<ImplicitSys>::set_state(const pytec3d::SolverState &state)
+{
+    const auto set = [&](const char *name, libMesh::NumericVector<libMesh::Number> &vector)
+    { pytec3d::set_point_values(*this, pytec3d::state_vector(state, name), name, vector); };
+    set("SOLUTION", *this->solution);
+    this->update(); // current_local_solution
+    set("OLD_SOLUTION", *this->old_local_solution);
+    for (const char *name : kRateVectors)
+        set(name, this->get_vector(name));
+    state_restored_ = true;
+    element_matrices_written_ = false;
+}
+
+template <typename ImplicitSys>
 bool pyTEC3DDOFSystem<ImplicitSys>::check_update_system_matrix()
 {
     const bool settings_changed = solver_settings_changed_;
+    const bool state_restored = std::exchange(state_restored_, false);
     if (settings_changed)
     {
         solver_settings_changed_ = false;
@@ -376,6 +406,11 @@ bool pyTEC3DDOFSystem<ImplicitSys>::check_update_system_matrix()
     }
     if (settings_changed)
         return true;
+    if (state_restored)
+    {
+        pytec3d::logging::info("State restored: updating system matrix");
+        return true;
+    }
 
     bool update_matrix = false;
     const auto *current_step = this->current_time_step();
@@ -1066,6 +1101,70 @@ void pyTEC3DNonLinearSystem::update_time_derivatives()
         }
         law_rates_.emplace(elem->id(), std::move(rates));
     }
+}
+
+void pyTEC3DNonLinearSystem::get_state(pytec3d::SolverState &state) const
+{
+    pyTEC3DDOFSystem<libMesh::NonlinearImplicitSystem>::get_state(state);
+    // By element id: the number of element DOFs n (0: no rates), and 8 n values, v and a of the two orders, new and old.
+    const std::size_t n_elem = this->get_mesh().max_elem_id();
+    std::vector<double> sizes(n_elem, 0.0);
+    for (const auto *map : {&law_rates_, &old_law_rates_})
+        for (const auto &[id, rates] : *map)
+            sizes[id] = static_cast<double>(rates.v[0].size());
+    this->comm().sum(sizes);
+    std::vector<std::size_t> offset(n_elem + 1, 0);
+    for (std::size_t e = 0; e < n_elem; ++e)
+        offset[e + 1] = offset[e] + 8 * static_cast<std::size_t>(sizes[e]);
+    std::vector<double> values(offset[n_elem], 0.0);
+    std::size_t shift = 0;
+    for (const auto *map : {&law_rates_, &old_law_rates_})
+    {
+        for (const auto &[id, rates] : *map)
+        {
+            std::size_t k = offset[id] + shift * static_cast<std::size_t>(sizes[id]);
+            for (const auto *vector : {&rates.v[0], &rates.v[1], &rates.a[0], &rates.a[1]})
+                for (const libMesh::Number x : vector->get_values())
+                    values[k++] = x;
+        }
+        shift = 4;
+    }
+    this->comm().sum(values);
+    state["LAW_SIZES"] = std::move(sizes);
+    state["LAW_RATES"] = std::move(values);
+}
+
+void pyTEC3DNonLinearSystem::set_state(const pytec3d::SolverState &state)
+{
+    const std::size_t n_elem = this->get_mesh().max_elem_id();
+    const std::vector<double> &sizes = pytec3d::state_vector(state, "LAW_SIZES", static_cast<long long>(n_elem));
+    std::vector<std::size_t> offset(n_elem + 1, 0);
+    for (std::size_t e = 0; e < n_elem; ++e)
+        offset[e + 1] = offset[e] + 8 * static_cast<std::size_t>(sizes[e]);
+    const std::vector<double> &values = pytec3d::state_vector(state, "LAW_RATES", static_cast<long long>(offset[n_elem]));
+    pyTEC3DDOFSystem<libMesh::NonlinearImplicitSystem>::set_state(state);
+
+    law_rates_.clear();
+    old_law_rates_.clear();
+    for (const libMesh::Elem *elem : this->local_elements())
+    {
+        const std::size_t n = static_cast<std::size_t>(sizes[elem->id()]);
+        if (n == 0)
+            continue;
+        std::size_t k = offset[elem->id()];
+        for (auto *map : {&law_rates_, &old_law_rates_})
+        {
+            LawRates rates;
+            for (auto *vector : {&rates.v[0], &rates.v[1], &rates.a[0], &rates.a[1]})
+            {
+                vector->resize(static_cast<unsigned int>(n));
+                for (unsigned int i = 0; i < n; ++i)
+                    (*vector)(i) = values[k++];
+            }
+            map->emplace(elem->id(), std::move(rates));
+        }
+    }
+    residual_ready_from_matvec_ = false;
 }
 
 void pyTEC3DNonLinearSystem::record_newton_iterate(libMesh::Real residual)

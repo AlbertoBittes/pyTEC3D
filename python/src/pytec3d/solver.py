@@ -20,8 +20,8 @@ from typing import Any, TextIO
 import numpy as np
 from vtkmodules.vtkCommonDataModel import vtkUnstructuredGrid
 
+from . import element_library, solver_input
 from . import mesh as meshes
-from . import solver_input
 from ._logging import close_log_file, get_logger, message_counts, open_log_file, world_rank
 from ._report import Table, print_table, provenance_table
 from ._typing import Location, PathType
@@ -34,7 +34,7 @@ LOGGER = get_logger("pytec3d.solver")
 #: Name of the compiled solver module (pybind11 extension, distribution ``pytec3d-solver``).
 BACKEND_MODULE = "pytec3d_solver.pytec3d_solver"
 #: Version of the interface with the solver module (its ``INTERFACE_VERSION``): the model input, the Session methods.
-SOLVER_INTERFACE_VERSION = 3
+SOLVER_INTERFACE_VERSION = 4
 
 #: Default solver settings. ``linear``: the PETSc KSP (a direct LU factorisation with MUMPS by default), used alone
 #: or inside each Newton iteration. ``nonlinear``: the libMesh Newton solver of the models with nonlinear laws.
@@ -113,6 +113,17 @@ def _backend() -> ModuleType:
     return module
 
 
+class SolverState:
+    """The state of a solver session after a solve (:meth:`Solver.get_state`), to go back to it: opaque."""
+
+    def __init__(
+        self, session: Any, vectors: dict[str, np.ndarray], results: dict[tuple[Location, str], np.ndarray]
+    ) -> None:
+        self._session = session
+        self._vectors = vectors
+        self._results = results
+
+
 class Solver:
     """A pyTEC3D model, the settings of its solution and the C++ solver session that solves it.
 
@@ -171,6 +182,7 @@ class Solver:
         self.solver_settings: dict[str, Any] = copy.deepcopy(DEFAULT_SOLVER_SETTINGS)
         self._mesh_filepath: str | None = None
         self._session: Any | None = None
+        self._restarted = False
         self._load_time_arrays: dict[tuple[Location, str], np.ndarray] = {}  # copies taken at the load
         self._saved_stdio: tuple[TextIO, TextIO] | None = None
         self._closed = False
@@ -300,7 +312,8 @@ class Solver:
         path = os.path.abspath(f"{self._model.mesh_name}.log" if option is True else os.fspath(option))
         if self.rank == 0:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, "w", encoding="utf-8").close()  # noqa: SIM115 - truncate the log of a previous run
+            if not self._restarted:
+                open(path, "w", encoding="utf-8").close()  # noqa: SIM115 - truncate the log of a previous run
         open_log_file(path)
         self._log_file = path
         try:
@@ -331,9 +344,11 @@ class Solver:
             csv_path = os.path.join(directory, f"{self._model.mesh_name}_steps.csv")
             columns = ["index", "time", "nonlinear", "newton_iterations", "linear_iterations", "convergence",
                        "true_residual", "max_law_input", "wall_seconds", "output"]
-            with open(csv_path, "w", newline="", encoding="utf-8") as handle:
+            append = self._restarted and os.path.isfile(csv_path)
+            with open(csv_path, "a" if append else "w", newline="", encoding="utf-8") as handle:
                 writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-                writer.writeheader()
+                if not append:
+                    writer.writeheader()
                 writer.writerows(self._steps)
 
         table = Table(f"Run summary: {self._model.mesh_name}")
@@ -399,6 +414,98 @@ class Solver:
         file_path = os.path.abspath(os.fspath(path) if path is not None else f"{self.model.mesh_name}.vtu")
         self.model.save_model(file_path, binary=True)
         LOGGER.info("Model saved to '%s'.", file_path)
+
+    def save_restart(self, path: PathType | None = None) -> str:
+        """Save the model and the state of the last solve to a ``.vtu`` file, to go on from there in another run
+        (:meth:`read_restart`): :meth:`save_model` with the status vectors (solution, rates, history of the laws, time
+        step) in the field data, whether the solve converged or not. Call it on every rank.
+
+        Args:
+            path: File to write; ``<mesh_name>_restart.vtu`` in the working directory by default.
+
+        Returns:
+            The path of the file.
+
+        Raises:
+            SolverStateError: If the model is not loaded, or nothing was solved.
+        """
+        file_path = os.path.abspath(os.fspath(path) if path is not None else f"{self.model.mesh_name}_restart.vtu")
+        if self._session is None:
+            raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        vectors = self._session.get_state()
+        if vectors["TIME_STEP"].size == 0:
+            raise SolverStateError("Nothing has been solved yet: there is no state to save.")
+        self.model._state = vectors
+        try:
+            self.save_model(file_path)
+        finally:
+            self.model._state = {}
+        return file_path
+
+    def read_restart(self, path: PathType) -> None:
+        """Read a file of :meth:`save_restart` and load it into a solver session, in the state it was saved in.
+
+        Replaces the model (mesh, arrays and model data of the file, nothing reset) and :attr:`time_step` (that of the
+        last solve: set the next ``time``). The solver settings are not in the file. The
+        number of processes may differ. The outputs, the steps table and the log of the previous run, when in the same
+        folders, are continued.
+
+        Raises:
+            FileNotFoundError: If the file does not exist.
+            ValueError: If the file is not a valid mesh, or not a restart file.
+        """
+        file_path = os.path.abspath(os.fspath(path))
+        model = Model.read_model(file_path, reset_arrays=False)
+        state = model._remove_state_arrays()
+        if "TIME_STEP" not in state:
+            raise ValueError(f"'{file_path}' has no state: it was not written by save_restart().")
+        model.mesh_name = model._stored_name() or model.mesh_name  # of the run, not of the file
+        self.model = model
+        self._mesh_filepath = file_path
+        self._restarted = True
+        self._cleared_outputs.add(model.mesh_name)
+        self._open_log_file()
+        LOGGER.info(meshes.summary(model.mesh, model.mesh_name, file_path))
+        # An empty vector (no older step, no rates) is not kept by the file.
+        self.load_model_into_solver()
+        for name in ("OLD_TIME_STEP", "LAW_SIZES", "LAW_RATES"):
+            state.setdefault(name, np.empty(0))
+        self._session.set_state(state)
+        end, theta, beta, gamma, transient = state["TIME_STEP"][:5].tolist()
+        self.time_step.update(time=end, theta=theta, beta=beta, gamma=gamma, transient_effects=bool(transient))
+        LOGGER.info("Restart from t = %g, '%s'.", end, file_path)
+
+    def get_state(self) -> SolverState:
+        """The state after the last solve, kept in memory, to go back to it (:meth:`set_state`), e.g. to try a step that
+        failed again with a smaller time step. Call it on every rank.
+
+        Raises:
+            SolverStateError: If the model is not loaded.
+        """
+        if self._session is None:
+            raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        results = {
+            (a.location, a.name): np.array(meshes.array_values(self.model.mesh, a.name, a.location), copy=True)
+            for a in element_library.result_arrays(self.model.element_type_names() or None)
+        }
+        return SolverState(self._session, self._session.get_state(), results)
+
+    def set_state(self, state: SolverState) -> None:
+        """Go back to a state of this session (:meth:`get_state`): the solution, its rates, the history of the laws, the
+        time and the result arrays of the mesh. The loads, the Dirichlet values and :attr:`time_step` are left as they
+        are. The next solve computes the matrices and their factorization again.
+        Call it on every rank.
+
+        Raises:
+            SolverStateError: If the model is not loaded, or was loaded again since the state was taken.
+        """
+        if self._session is None or state._session is not self._session:
+            raise SolverStateError("The state is not of this solver session: get_state() after the model is loaded.")
+        self._session.set_state(state._vectors)
+        for (location, name), values in state._results.items():
+            meshes.array_values(self.model.mesh, name, location)[...] = values
+        self.model.mesh.Modified()
+        LOGGER.info("Back to the state of a previous solve.")
 
     def write_output(self) -> str | None:
         """Save the model as ``output/<mesh_name>_out_<n>.vtu`` in the working directory, on rank 0 only.

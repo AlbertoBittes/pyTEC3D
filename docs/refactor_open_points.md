@@ -88,8 +88,6 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
 - **Edge values by the user.** Cuts, fixed-T coils and given Hs need the edge values in the solver's orientation:
   `tree_gauge.edges()` / `edge_circulations()` give them, and `set_value_on_selection` takes one value per selected
   id. No helper builds a cut layer or classifies its edges (the examples do it by position).
-- **No restart from a saved state**: a new session starts from zero fields (and the stored rates of the law outputs,
-  RateResidual, start at zero).
 - **Integrals from cell means** (Joule power, AC loss as sum E . J V) are slightly low where the fields vary inside a
   cell (2 % on the ring of tutorial_tphi_cuts, 4 cells across); no quadrature-point integration of products is offered.
 - **A, V-A with power_law_e** does not converge or oscillates at real superconductor parameters (slab benchmark):
@@ -167,9 +165,8 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
 
 ### Robustness
 
-- **A step cannot be retried with a smaller dt**: an earlier time is refused (measured). Needs the state at the start of
-  the step (solution, rates, law history) and a rollback. Adaptive time stepping depends on it.
-- **No restart file**: solution, rates and law history are not saved.
+- A step that failed can be retried (`get_state()` / `set_state()`) and a run restarted (`save_restart()` /
+  `read_restart()`); the choice of the step and of the loads is left to the user.
 - **PETSc options leak between solvers of a process**: the options of a closed `Solver` stay set for the next one
   (measured with `-mat_mumps_icntl_23`).
 
@@ -204,6 +201,6 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
 
 ### Gaps against general FEM codes
 
-High: adaptive time steps, scalable 3D solver, restart, automatic cuts for T-phi. Medium: circuits of T-phi, thermal and
+High: adaptive time steps, scalable 3D solver, automatic cuts for T-phi. Medium: circuits of T-phi, thermal and
 force coupling on `main` (branch `thermomech`), temperature-dependent laws and quench, frequency domain, hysteresis,
 error estimates and adaptive meshes, infinite domain, second-order T-phi. Low: moving parts, GPU and matrix-free.

@@ -104,6 +104,7 @@ set(SOURCES
   "${SOURCE_DIR}/report_tables.cpp"
   "${SOURCE_DIR}/solver_configuration.cpp"
   "${SOURCE_DIR}/solver_diagnostics.cpp"
+  "${SOURCE_DIR}/solver_state.cpp"
   "${SOURCE_DIR}/time_step.cpp"
   "${SOURCE_DIR}/variables_map.cpp"
 )

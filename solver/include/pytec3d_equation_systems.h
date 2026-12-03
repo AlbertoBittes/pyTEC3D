@@ -18,6 +18,7 @@
 #include "model_data.h"
 #include "model_input.h"
 #include "solver_configuration.h"
+#include "solver_state.h"
 #include "time_step.h"
 
 class ModelElementTypes;
@@ -70,6 +71,11 @@ public:
     /** @brief Executes a single time-step solve with @p settings: prepares constraints, assembles, solves, and updates
      * post-processing fields. */
     void solve_equation_systems(const TimeStepInput &time_step, const SolverSettings &settings);
+
+    /** @brief The status vectors after the last solve and its time step; collective. */
+    pytec3d::SolverState get_state();
+    /** @brief Back to @p state: the next solve advances from its time. Collective. */
+    void set_state(const pytec3d::SolverState &state);
 
     /** @brief Registers each system type with the EquationSystems container. */
     void configure_systems();

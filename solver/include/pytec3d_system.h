@@ -27,6 +27,7 @@
 
 #include "constraints.h"
 #include "element_evaluator.h"
+#include "solver_state.h"
 #include "pytec3d_system_base.h"
 #include "reduced_linear_solver.h"
 #include "solver_configuration.h"
@@ -41,6 +42,10 @@ public:
     virtual void prepare_time_step_solve(const TimeStepInput &time_step) = 0;
     /** @brief Computes the time derivatives of the solution at the end of the step from the time scheme. */
     virtual void update_time_derivatives() = 0;
+    /** @brief Adds to @p state the solution and its rates, at the start and at the end of the last step. */
+    virtual void get_state(pytec3d::SolverState &state) const = 0;
+    /** @brief Back to @p state (get_state()); the next solve computes the matrices and their factorization. */
+    virtual void set_state(const pytec3d::SolverState &state) = 0;
     virtual bool check_update_system_matrix() = 0;
     virtual bool check_update_element_matrices() = 0;
     /** @brief Computes and stores the element matrices of the local elements, once per model. */
@@ -98,6 +103,8 @@ public:
     void prepare_time_step_solve(const TimeStepInput &time_step) override;
     void init_time_step(const TimeStepInput &time_step) override;
     void update_time_derivatives() override;
+    void get_state(pytec3d::SolverState &state) const override;
+    void set_state(const pytec3d::SolverState &state) override;
 
     void solve() override;
     void post_init() override;
@@ -144,6 +151,7 @@ public:
 
 protected:
     bool element_matrices_written_ = false; ///< K, C, M assembled, the field operators stored (once per model).
+    bool state_restored_ = false;           ///< set_state(): the system matrix may be the one of another step.
     bool solver_settings_changed_ = false;  ///< The linear solver settings changed: update the system matrix.
     bool has_damping_ = false, has_mass_ = false; ///< C (M) has entries.
     libMesh::Real keff_c_v_ = 0.0, keff_c_a_ = 0.0; ///< The coefficients of C and M in effective_matrix().
@@ -186,6 +194,9 @@ public:
     void init_time_step(const TimeStepInput &time_step) override;
     /** @brief As pyTEC3DDOFSystem, and the rates of the law outputs under dt() (law_rates_). */
     void update_time_derivatives() override;
+    /** @brief As pyTEC3DDOFSystem, and the rates of the law outputs. */
+    void get_state(pytec3d::SolverState &state) const override;
+    void set_state(const pytec3d::SolverState &state) override;
 
 protected:
     libMesh::SparseMatrix<libMesh::Number> &effective_matrix() override { return this->get_matrix("linear_stiffness"); }

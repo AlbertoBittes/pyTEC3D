@@ -25,6 +25,8 @@ LOGGER = get_logger("pytec3d.model")
 FIELD_PREFIX = "pyTEC3D_"
 #: Field-data array holding the model data as JSON text.
 DATA_ARRAY_NAME = f"{FIELD_PREFIX}MODEL_DATA"
+#: Prefix of the field data arrays with the state of a restart file.
+STATE_PREFIX = f"{FIELD_PREFIX}STATE_"
 #: Field-data array holding the model name.
 NAME_ARRAY_NAME = f"{FIELD_PREFIX}META_MESH_NAME"
 
@@ -170,6 +172,7 @@ class Model:
         self._data: dict[str, Any] = empty_model_data()
         #: Absolute path of the JSON file the model data was read from (:meth:`read_json`); None once it is replaced.
         self.data_file: str | None = None
+        self._state: dict[str, np.ndarray] = {}  # written by save_model(): Solver.save_restart()
         self._locked = False
         self._frozen_data: dict[str, Any] | None = None
         if mesh is not None:
@@ -226,6 +229,8 @@ class Model:
     def save_model(self, path: PathType, binary: bool = True) -> None:
         """Write the mesh, with the name and the model data in its field data, to a ``.vtu`` file.
 
+        The state of a restart file (:meth:`pytec3d.Solver.save_restart`) is not kept.
+
         Raises:
             SolverStateError: If the model has no mesh.
             ValueError, TypeError: If the model data cannot be written as JSON (see :meth:`data_json`).
@@ -236,7 +241,13 @@ class Model:
         self._remove_field_arrays(field_data)
         self._add_string(field_data, NAME_ARRAY_NAME, self.mesh_name)
         self._add_string(field_data, DATA_ARRAY_NAME, self.data_json())
+        for name, values in self._state.items():
+            if values.size:
+                array = vtknp.numpy_to_vtk(values)
+                array.SetName(STATE_PREFIX + name)
+                field_data.AddArray(array)
         meshes.save_mesh(mesh, path, binary=binary)
+        self._remove_state_arrays()
 
     # ------------------------------------------------------------------------------------------- lock
 
@@ -644,6 +655,17 @@ class Model:
             if name and name.startswith(FIELD_PREFIX):
                 field_data.RemoveArray(name)
 
+    def _remove_state_arrays(self) -> dict[str, np.ndarray]:
+        """Take the state of a restart file out of the field data of the mesh; empty when there is none."""
+        field_data = self.mesh.GetFieldData()
+        names = [field_data.GetArrayName(i) for i in range(field_data.GetNumberOfArrays())]
+        state = {}
+        for name in names:
+            if name and name.startswith(STATE_PREFIX):
+                state[name[len(STATE_PREFIX):]] = np.array(vtknp.vtk_to_numpy(field_data.GetArray(name)), dtype=float)
+                field_data.RemoveArray(name)
+        return state
+
     @staticmethod
     def _add_string(field_data: vtkFieldData, name: str, text: str) -> None:
         array = vtkStringArray()
@@ -657,10 +679,14 @@ class Model:
         array = vtkStringArray.SafeDownCast(field_data.GetAbstractArray(name))
         return None if array is None or array.GetNumberOfValues() == 0 else array.GetValue(0)
 
+    def _stored_name(self) -> str | None:
+        """The name stored in the field data of the mesh, if any."""
+        return self._read_string(self.mesh.GetFieldData(), NAME_ARRAY_NAME)
+
     def _read_field_data(self) -> None:
         """Take the name and the model data stored in the field data of the mesh, if any."""
         field_data = self.mesh.GetFieldData()
-        name = self._read_string(field_data, NAME_ARRAY_NAME)
+        name = self._stored_name()
         if name:
             self.mesh_name = name
         text = self._read_string(field_data, DATA_ARRAY_NAME)

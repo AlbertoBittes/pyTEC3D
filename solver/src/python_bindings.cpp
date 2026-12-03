@@ -41,7 +41,7 @@ namespace
 {
     /// Version of the interface between the Python package and this module (the model input dict, the Session
     /// methods); pytec3d checks it when it imports the module.
-    constexpr int kInterfaceVersion = 3;
+    constexpr int kInterfaceVersion = 4;
 
     /** @brief On several ranks, logs the error and aborts all ranks; in a serial run the exception goes on to Python. */
     void abort_if_parallel(const char *context, const char *what)
@@ -584,5 +584,30 @@ PYBIND11_MODULE(pytec3d_solver, module)
              [](const Session &self)
              { return guarded("Session.last_step_report", [&] { return step_report_dict(self.session.last_step_report()); }); },
              "What the last solve did: iterations, residuals, factorization, Newton history, law ranges, timings.")
+        .def("get_state",
+             [](Session &self)
+             {
+                 return guarded("Session.get_state", [&]
+                                {
+                                    py::dict out;
+                                    for (const auto &[name, values] : self.session.get_state())
+                                        out[py::str(name)] = py::array_t<double>(static_cast<py::ssize_t>(values.size()), values.data());
+                                    return out; });
+             },
+             "The status vectors after the last solve, {name: float64 array}, in the order of the mesh (solver_state.h). Collective.")
+        .def("set_state",
+             [](Session &self, const py::dict &state)
+             {
+                 guarded("Session.set_state", [&]
+                         {
+                             pytec3d::SolverState in;
+                             for (const auto &[name, values] : state)
+                             {
+                                 const auto array = values.cast<py::array_t<double, py::array::c_style | py::array::forcecast>>();
+                                 in[name.cast<std::string>()] = std::vector<double>(array.data(), array.data() + array.size());
+                             }
+                             self.session.set_state(in); });
+             },
+             py::arg("state"), "Back to the status vectors of get_state(). Collective.")
         .def("is_loaded", [](const Session &self) { return self.session.is_loaded(); });
 }

@@ -135,6 +135,18 @@ void pyTEC3DModel::solve(const TimeStepInput &time_step, const SolverSettings &s
     pytec3d::logging::table_root(pytec3d::report::format_step_report_table(report));
 }
 
+pytec3d::SolverState pyTEC3DModel::get_state()
+{
+    require_loaded();
+    return equation_systems_->get_state();
+}
+
+void pyTEC3DModel::set_state(const pytec3d::SolverState &state)
+{
+    require_loaded();
+    equation_systems_->set_state(state);
+}
+
 const StepReport &pyTEC3DModel::last_step_report() const
 {
     require_loaded();

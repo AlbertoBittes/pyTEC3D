@@ -223,6 +223,18 @@ void pyTEC3DSession::write_system_output(const std::string &system_name)
     model_->write_system_output(system_name);
 }
 
+pytec3d::SolverState pyTEC3DSession::get_state()
+{
+    require_loaded();
+    return model_->get_state();
+}
+
+void pyTEC3DSession::set_state(const pytec3d::SolverState &state)
+{
+    require_loaded();
+    model_->set_state(state);
+}
+
 const StepReport &pyTEC3DSession::last_step_report() const
 {
     require_loaded();
