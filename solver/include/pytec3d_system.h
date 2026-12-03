@@ -4,18 +4,16 @@
  *
  * pyTEC3DSystem<SysLike> adds the pyTEC3DSystemBase interface to a libMesh system. The DOF system
  * (pyTEC3DDOFSystem, linear or nonlinear) solves the time step; the nodal and element solution systems are explicit
- * systems holding the fields computed from it. The templates are instantiated explicitly in pytec3d_system.cpp
- * for the libMesh systems used here.
+ * systems holding the fields computed from it (field_output.cpp). The DOF system has an OperatorAssembler (K, C, M, the
+ * right-hand side), a TimeIntegrator (the rates of the solution) and, with laws, a LawHistory. The templates are
+ * instantiated explicitly in pytec3d_system.cpp for the libMesh systems used here.
  */
 #pragma once
 
-#include <array>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
-#include <libmesh/dense_vector.h>
 #include <libmesh/explicit_system.h>
 #include <libmesh/linear_implicit_system.h>
 #include <libmesh/linear_solver.h>
@@ -26,11 +24,13 @@
 #include <petscksp.h>
 
 #include "constraints.h"
-#include "element_evaluator.h"
-#include "solver_state.h"
+#include "law_history.h"
+#include "operator_assembler.h"
 #include "pytec3d_system_base.h"
 #include "reduced_linear_solver.h"
 #include "solver_configuration.h"
+#include "solver_state.h"
+#include "time_integrator.h"
 #include "time_step.h"
 
 class pyTEC3DDOFSystemBase
@@ -47,19 +47,12 @@ public:
     /** @brief Back to @p state (get_state()); the next solve computes the matrices and their factorization. */
     virtual void set_state(const pytec3d::SolverState &state) = 0;
     virtual bool check_update_system_matrix() = 0;
-    virtual bool check_update_element_matrices() = 0;
-    /** @brief Computes and stores the element matrices of the local elements, once per model. */
-    virtual void write_element_matrices() = 0;
+    /** @brief Computes the operators of the model (K, C, M), once. */
+    virtual void assemble_operators() = 0;
+    virtual const pytec3d::OperatorAssembler &operators() const = 0;
     virtual libMesh::LinearSolver<libMesh::Number> *get_linear_solver() const = 0;
     /** @brief The solver settings of the next solve; a change of the linear solver settings updates the system matrix. */
     virtual void apply_solver_settings(const SolverSettings &settings) = 0;
-    virtual const NodalLoadInjectorElemByVarMap *ensure_nodal_load_injector_map() = 0;
-
-    /** @brief The static nodal / element fields of each active local element (in the order of the mesh's local
-     * elements), kept in memory from the assembly of the operators. */
-    using StaticFields = std::vector<pytec3d::ElementEvaluator::StaticFields>;
-    virtual const StaticFields &static_nodal_fields() const = 0;
-    virtual const StaticFields &static_element_fields() const = 0;
 };
 
 template <typename SysLike>
@@ -110,8 +103,8 @@ public:
     void post_init() override;
 
     bool check_update_system_matrix() override;
-    bool check_update_element_matrices() override;
-    void write_element_matrices() override;
+    void assemble_operators() override;
+    const pytec3d::OperatorAssembler &operators() const override { return operators_; }
 
     GlobalConstraintsObject<ImplicitSys> *get_global_constraints_object() const;
     libMesh::LinearSolver<libMesh::Number> *get_linear_solver() const override;
@@ -122,39 +115,15 @@ public:
     /** @brief The solver of the linear systems: of the system, or of the Newton iterations. */
     virtual ReducedPetscLinearSolver &reduced_linear_solver() = 0;
 
-    const NodalLoadInjectorElemByVarMap *ensure_nodal_load_injector_map() override;
-
 protected:
     /** @brief The matrix holding K_eff = K + c_v C + c_a M: the system matrix (linear) or linear_stiffness (Newton). */
     virtual libMesh::SparseMatrix<libMesh::Number> &effective_matrix() = 0;
-    /** @brief K_eff of the scheme of the current step, from the K_eff of the previous scheme (+ dc_v C + dc_a M). */
-    void update_effective_matrix();
-    /** @brief The right-hand side F - C h_v - M h_a of the step: the element right-hand sides (loads, magnetization,
-     * nodal loads) and the history of the step as global products. */
-    void assemble_rhs(libMesh::NumericVector<libMesh::Number> &F);
-    /** @brief The active local elements, in order (the element loops run over them on the threads). */
-    const std::vector<const libMesh::Elem *> &local_elements();
-
     std::unique_ptr<GlobalConstraintsObject<ImplicitSys>> global_constraints_object_;
     std::unique_ptr<PetscSolverConfiguration> solver_config_;
-    std::unique_ptr<NodalLoadInjectorElemByVarMap> nodal_load_injector_map_;
-    std::vector<const libMesh::Elem *> local_elements_;
-    StaticFields nodal_fields_, element_fields_;
-    /// The rhs bases of the local elements (ElementEvaluator::rhs_basis()), computed with the operators; an element
-    /// without one (rhs_cached_ false) has its rhs built with its FEs at every step.
-    std::vector<pytec3d::ElementEvaluator::RhsBasis> rhs_bases_;
-    std::vector<char> rhs_cached_;
-
-public:
-    const StaticFields &static_nodal_fields() const override { return nodal_fields_; }
-    const StaticFields &static_element_fields() const override { return element_fields_; }
-
-protected:
-    bool element_matrices_written_ = false; ///< K, C, M assembled, the field operators stored (once per model).
-    bool state_restored_ = false;           ///< set_state(): the system matrix may be the one of another step.
-    bool solver_settings_changed_ = false;  ///< The linear solver settings changed: update the system matrix.
-    bool has_damping_ = false, has_mass_ = false; ///< C (M) has entries.
-    libMesh::Real keff_c_v_ = 0.0, keff_c_a_ = 0.0; ///< The coefficients of C and M in effective_matrix().
+    pytec3d::OperatorAssembler operators_;
+    pytec3d::TimeIntegrator time_;
+    bool state_restored_ = false;          ///< set_state(): the system matrix may be the one of another step.
+    bool solver_settings_changed_ = false; ///< The linear solver settings changed: update the system matrix.
 };
 
 class pyTEC3DLinearSystem : public pyTEC3DDOFSystem<libMesh::LinearImplicitSystem>
@@ -192,7 +161,7 @@ public:
 
     /** @brief As pyTEC3DDOFSystem, and the law-output rates of the new step become the old ones. */
     void init_time_step(const TimeStepInput &time_step) override;
-    /** @brief As pyTEC3DDOFSystem, and the rates of the law outputs under dt() (law_rates_). */
+    /** @brief As pyTEC3DDOFSystem, and the rates of the law outputs under dt() (law_history_). */
     void update_time_derivatives() override;
     /** @brief As pyTEC3DDOFSystem, and the rates of the law outputs. */
     void get_state(pytec3d::SolverState &state) const override;
@@ -202,15 +171,7 @@ protected:
     libMesh::SparseMatrix<libMesh::Number> &effective_matrix() override { return this->get_matrix("linear_stiffness"); }
 
 private:
-    /** @brief The first and second time derivatives of the law outputs under dt() of one element (q' and q'' of
-     * ElementBuilder::law_output), for the terms with 1 and 2 dt() (index 0 and 1): the history of the time scheme. */
-    struct LawRates
-    {
-        std::array<libMesh::DenseVector<libMesh::Number>, 2> v; ///< q'
-        std::array<libMesh::DenseVector<libMesh::Number>, 2> a; ///< q''
-    };
-    std::unordered_map<libMesh::dof_id_type, LawRates> law_rates_;     ///< At the end of the step, by element id.
-    std::unordered_map<libMesh::dof_id_type, LawRates> old_law_rates_; ///< At the start of the step.
+    pytec3d::LawHistory law_history_;
 
     /** @brief Newton callbacks of libMesh: assemble the Jacobian and / or the residual at the current solution. */
     static void matvec_callback(const libMesh::NumericVector<libMesh::Number> &X,

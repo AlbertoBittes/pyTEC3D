@@ -257,7 +257,7 @@ void pyTEC3DEquationSystems::solve_equation_systems(const TimeStepInput &time_st
     step_report_.elements = get_mesh().n_active_elem();
     step_report_.total_dofs = get_system(pyTEC3DSystemBase::system_name_from_type(pyTEC3DSystemBase::DOF_SOLUTION_SYSTEM)).n_dofs();
 
-    system.write_element_matrices();
+    system.assemble_operators();
     this->solve();
     if (use_nonlinear_system_)
         compute_law_ranges();
