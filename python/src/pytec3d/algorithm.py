@@ -459,7 +459,7 @@ class Algorithm(PlasmaPart):
             self.toroidal_projection("Js", "elem")
             self._maps.swap_projected_js_components()
             self.toroidal_projection("AMPS", "node")
-            self.solver.solve()
+            self.solver.solve(output_fields=False)
             self.calculate_poloidal_flux()
             self.toroidal_average("PSI", "node")
             self.toroidal_average("PSIe", "elem")
@@ -470,6 +470,7 @@ class Algorithm(PlasmaPart):
             self._first_absolute_iteration = False
             LOGGER.info("%s Picard iteration %d done in %.2f s.", label, iteration, time.perf_counter() - started)
             if converged:
+                self.solver.compute_output_fields()
                 LOGGER.info("%s solve converged at iteration %d (max |dPSI| = %s).", label, iteration,
                             self.status["flux_norm"])
                 return True

@@ -258,7 +258,13 @@ void pyTEC3DEquationSystems::solve_equation_systems(const TimeStepInput &time_st
     step_report_.total_dofs = get_system(pyTEC3DSystemBase::system_name_from_type(pyTEC3DSystemBase::DOF_SOLUTION_SYSTEM)).n_dofs();
 
     system.assemble_operators();
-    this->solve();
+    get_system(pyTEC3DSystemBase::system_name_from_type(pyTEC3DSystemBase::DOF_SOLUTION_SYSTEM)).solve();
+}
+
+void pyTEC3DEquationSystems::compute_output_fields()
+{
+    for (const auto type : {pyTEC3DSystemBase::NODAL_SOLUTION, pyTEC3DSystemBase::ELEMENT_SOLUTION})
+        get_system(pyTEC3DSystemBase::system_name_from_type(type)).solve();
     if (use_nonlinear_system_)
         compute_law_ranges();
 }

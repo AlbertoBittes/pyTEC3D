@@ -33,7 +33,7 @@ class pyTEC3DDOFSystemBase;
  * Responsible for:
  *   - Registering and configuring DOF/nodal/element solution systems.
  *   - Driving variable and physics initialisation (variable adds, mesh prepare, DOF distribute).
- *   - Executing the per-time-step solve via solve_equation_systems().
+ *   - Executing the per-time-step solve via solve_equation_systems(), and compute_output_fields() after it.
  */
 class pyTEC3DEquationSystems
     : public libMesh::EquationSystems
@@ -68,9 +68,12 @@ public:
     /** @brief Updates time-step state and decides whether this solve advances time. */
     void prepare_time_step_solve(const TimeStepInput &time_step);
 
-    /** @brief Executes a single time-step solve with @p settings: prepares constraints, assembles, solves, and updates
-     * post-processing fields. */
+    /** @brief Solves the DOFs of a single time step with @p settings: prepares constraints, assembles, solves. The output
+     * fields are left as they are: compute_output_fields(). */
     void solve_equation_systems(const TimeStepInput &time_step, const SolverSettings &settings);
+
+    /** @brief The nodal and element fields, and the law ranges, of the last solve. */
+    void compute_output_fields();
 
     /** @brief The status vectors after the last solve and its time step; collective. */
     pytec3d::SolverState get_state();

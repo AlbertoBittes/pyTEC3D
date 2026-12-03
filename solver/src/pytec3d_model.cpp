@@ -117,22 +117,40 @@ void pyTEC3DModel::check_outputs() const
         pytec3d::logging::error_and_abort("The solution systems write fields the element types do not declare: " + missing + ".");
 }
 
-void pyTEC3DModel::solve(const TimeStepInput &time_step, const SolverSettings &settings)
+void pyTEC3DModel::solve(const TimeStepInput &time_step, const SolverSettings &settings, bool output_fields)
 {
     require_loaded();
 
+    solved_ = false;
     equation_systems_->solve_equation_systems(time_step, settings);
-
+    solved_ = true;
     {
-        pytec3d::logging::ScopedTimer timer("Solution written to the output arrays",
+        pytec3d::logging::ScopedTimer timer("Unknowns written to the output arrays",
                                             &equation_systems_->step_report().seconds_output);
-        for (const auto type : output_systems)
-            write_system_output(pyTEC3DSystemBase::system_name_from_type(type));
+        write_system_output(pyTEC3DSystemBase::system_name_from_type(pyTEC3DSystemBase::DOF_SOLUTION_SYSTEM));
     }
+    if (output_fields)
+        compute_output_fields();
     const StepReport &report = equation_systems_->step_report();
     if (!report.newton_history.empty())
         pytec3d::logging::table_root(pytec3d::report::format_newton_history_table(report));
     pytec3d::logging::table_root(pytec3d::report::format_step_report_table(report));
+}
+
+void pyTEC3DModel::compute_output_fields()
+{
+    require_loaded();
+    if (!solved_)
+        pytec3d::logging::error_and_abort("The output fields need a solve first.");
+    equation_systems_->compute_output_fields();
+    StepReport &report = equation_systems_->step_report();
+    double seconds = 0.0;
+    {
+        pytec3d::logging::ScopedTimer timer("Output fields written to the output arrays", &seconds);
+        for (const auto type : {pyTEC3DSystemBase::NODAL_SOLUTION, pyTEC3DSystemBase::ELEMENT_SOLUTION})
+            write_system_output(pyTEC3DSystemBase::system_name_from_type(type));
+    }
+    report.seconds_output += seconds;
 }
 
 pytec3d::SolverState pyTEC3DModel::get_state()
@@ -144,6 +162,7 @@ pytec3d::SolverState pyTEC3DModel::get_state()
 void pyTEC3DModel::set_state(const pytec3d::SolverState &state)
 {
     require_loaded();
+    solved_ = false; // the element quantities the fields are computed from are those of another step
     equation_systems_->set_state(state);
 }
 

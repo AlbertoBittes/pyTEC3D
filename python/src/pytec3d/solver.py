@@ -117,11 +117,13 @@ class SolverState:
     """The state of a solver session after a solve (:meth:`Solver.get_state`), to go back to it: opaque."""
 
     def __init__(
-        self, session: Any, vectors: dict[str, np.ndarray], results: dict[tuple[Location, str], np.ndarray]
+        self, session: Any, vectors: dict[str, np.ndarray], results: dict[tuple[Location, str], np.ndarray],
+        fields_pending: bool,
     ) -> None:
         self._session = session
         self._vectors = vectors
         self._results = results
+        self._fields_pending = fields_pending
 
 
 class Solver:
@@ -183,6 +185,8 @@ class Solver:
         self._mesh_filepath: str | None = None
         self._session: Any | None = None
         self._restarted = False
+        self._solved = False  # the session holds a solve: compute_output_fields() can be called
+        self._fields_pending = False  # the derived fields on the mesh are not those of the last solve
         self._load_time_arrays: dict[tuple[Location, str], np.ndarray] = {}  # copies taken at the load
         self._saved_stdio: tuple[TextIO, TextIO] | None = None
         self._closed = False
@@ -427,11 +431,13 @@ class Solver:
             The path of the file.
 
         Raises:
-            SolverStateError: If the model is not loaded, or nothing was solved.
+            SolverStateError: If the model is not loaded, nothing was solved, or after ``solve(output_fields=False)``
+                without :meth:`compute_output_fields`.
         """
         file_path = os.path.abspath(os.fspath(path) if path is not None else f"{self.model.mesh_name}_restart.vtu")
         if self._session is None:
             raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        self._require_fields()
         vectors = self._session.get_state()
         if vectors["TIME_STEP"].size == 0:
             raise SolverStateError("Nothing has been solved yet: there is no state to save.")
@@ -488,7 +494,7 @@ class Solver:
             (a.location, a.name): np.array(meshes.array_values(self.model.mesh, a.name, a.location), copy=True)
             for a in element_library.result_arrays(self.model.element_type_names() or None)
         }
-        return SolverState(self._session, self._session.get_state(), results)
+        return SolverState(self._session, self._session.get_state(), results, self._fields_pending)
 
     def set_state(self, state: SolverState) -> None:
         """Go back to a state of this session (:meth:`get_state`): the solution, its rates, the history of the laws, the
@@ -502,10 +508,16 @@ class Solver:
         if self._session is None or state._session is not self._session:
             raise SolverStateError("The state is not of this solver session: get_state() after the model is loaded.")
         self._session.set_state(state._vectors)
+        self._solved, self._fields_pending = False, state._fields_pending
         for (location, name), values in state._results.items():
             meshes.array_values(self.model.mesh, name, location)[...] = values
         self.model.mesh.Modified()
         LOGGER.info("Back to the state of a previous solve.")
+
+    def _require_fields(self) -> None:
+        if self._fields_pending:
+            raise SolverStateError("The derived fields on the mesh are not those of the last solve "
+                                   "(solve(output_fields=False)): call compute_output_fields() first.")
 
     def write_output(self) -> str | None:
         """Save the model as ``output/<mesh_name>_out_<n>.vtu`` in the working directory, on rank 0 only.
@@ -521,10 +533,12 @@ class Solver:
             The path written (None on the other ranks).
 
         Raises:
-            SolverStateError: If the model has no mesh.
+            SolverStateError: If the model has no mesh, or after ``solve(output_fields=False)`` without
+                :meth:`compute_output_fields`.
         """
         if not self.model.has_mesh:
             raise SolverStateError("The model has no mesh: nothing to write.")
+        self._require_fields()
         if self.rank != 0:
             return None
         name = self.model.mesh_name
@@ -623,6 +637,7 @@ class Solver:
             session.close()
             raise
         self._session = session
+        self._solved = self._fields_pending = False
         # Only the session holds the named arrays now; the mesh views and the rotations, read by the load only, are
         # freed with model_input.
         del model_input
@@ -631,9 +646,14 @@ class Solver:
         LOGGER.info("Model '%s' loaded into the solver session in %.2f s.", self.model.mesh_name,
                     time.perf_counter() - start)
 
-    def solve(self) -> None:
+    def solve(self, output_fields: bool = True) -> None:
         """Solve the time step :attr:`time_step` with the :attr:`solver_settings`; the solution is written into the
         mesh arrays.
+
+        Args:
+            output_fields: Also compute the fields derived from the unknowns (B, H, Jt, ...). When False only the
+                unknowns (A, V, T, PHI, ...) are written and the derived fields keep their old values, until
+                :meth:`compute_output_fields` is called: for repeated solves of one step that do not need them.
 
         The session is first handed views of the current arrays of the mesh (:func:`pytec3d.solver_input.model_arrays`),
         so that an array replaced since the load is the one the solver reads and writes.
@@ -659,7 +679,9 @@ class Solver:
         )
         start = time.perf_counter()
         self._session.set_arrays(solver_input.model_arrays(self.model))
-        self._session.solve(step, settings)
+        self._solved, self._fields_pending = False, True  # if the solve is interrupted
+        self._session.solve(step, settings, output_fields)
+        self._solved, self._fields_pending = True, not output_fields
         self.model.mesh.Modified()
         seconds = time.perf_counter() - start
         LOGGER.info("t = %g solved in %.2f s.", step["time"], seconds)
@@ -678,9 +700,30 @@ class Solver:
                 "iterations, tolerances), the loads and the nonlinear laws."
             )
 
+    def compute_output_fields(self) -> None:
+        """Compute the fields derived from the unknowns (B, H, Jt, ...) of the last solve and write them into the mesh
+        arrays: after ``solve(output_fields=False)``; :meth:`solve` does it by default. Call it on every rank, before
+        changing the loads.
+
+        Raises:
+            SolverStateError: If the model is not loaded, or not solved since the load or the last :meth:`set_state`.
+        """
+        if self._session is None:
+            raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        if not self._solved:
+            raise SolverStateError("The output fields need a solve first.")
+        start = time.perf_counter()
+        self._session.set_arrays(solver_input.model_arrays(self.model))
+        self._session.compute_output_fields()
+        self._fields_pending = False
+        self.model.mesh.Modified()
+        report = self._session.last_step_report()
+        last = self._steps[-1]
+        last.update(report=report, max_law_input=_max_law_input(report),
+                    wall_seconds=last["wall_seconds"] + time.perf_counter() - start)
+
     def _record_step(self, report: dict[str, Any], seconds: float) -> None:
         nonlinear = bool(report["nonlinear"])
-        ranges = report["law_ranges"]
         self._steps.append({
             "index": report["index"],
             "time": report["time"],
@@ -689,9 +732,7 @@ class Solver:
             "linear_iterations": report["linear_iterations"],
             "convergence": report["newton_result"] if nonlinear else report["linear_reason"],
             "true_residual": report["true_residual"],
-            "max_law_input": "; ".join(
-                f"{r['law']} {r['source']} {r['id']}: {r['max_input']:.4g}" for r in ranges
-            ),
+            "max_law_input": _max_law_input(report),
             "wall_seconds": seconds,
             "output": None,
             "report": report,
@@ -701,6 +742,10 @@ class Solver:
 #: Newton results (``newton_result`` of the step report) that mean convergence, and those that mean failure.
 _NEWTON_CONVERGED = ("absolute residual", "relative residual", "absolute step", "relative step")
 _NEWTON_FAILED = ("maximum iterations reached", "line search failed", "linear solver failed", "diverged")
+
+
+def _max_law_input(report: dict[str, Any]) -> str:
+    return "; ".join(f"{r['law']} {r['source']} {r['id']}: {r['max_input']:.4g}" for r in report["law_ranges"])
 
 
 def _newton_converged(result: str) -> bool:

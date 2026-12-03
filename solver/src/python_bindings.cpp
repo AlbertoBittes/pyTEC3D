@@ -568,13 +568,18 @@ PYBIND11_MODULE(pytec3d_solver, module)
              "Replaces the model arrays of the loaded model: {'ids', 'couplings', 'point_fields', 'cell_fields'} of "
              "views (see pytec3d.solver_input.model_arrays).")
         .def("solve",
-             [](Session &self, const py::dict &time_step, const py::object &solver_settings)
+             [](Session &self, const py::dict &time_step, const py::object &solver_settings, bool output_fields)
              {
                  guarded("Session.solve", [&]
-                         { self.session.solve(time_step_of(time_step), solver_settings_of(solver_settings)); });
+                         { self.session.solve(time_step_of(time_step), solver_settings_of(solver_settings), output_fields); });
              },
-             py::arg("time_step"), py::arg("solver_settings") = py::none(),
-             "Solves one time step with the solver settings and writes the solution into the output arrays.")
+             py::arg("time_step"), py::arg("solver_settings") = py::none(), py::arg("output_fields") = true,
+             "Solves one time step with the solver settings and writes the unknowns into the output arrays; with "
+             "output_fields also the nodal and element fields.")
+        .def("compute_output_fields",
+             [](Session &self)
+             { guarded("Session.compute_output_fields", [&] { self.session.compute_output_fields(); }); },
+             "Computes the nodal and element fields of the last solve and writes them into the output arrays.")
         .def("write_system_output",
              [](Session &self, const std::string &system_name)
              { guarded("Session.write_system_output", [&] { self.session.write_system_output(system_name); }); },
