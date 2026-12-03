@@ -4,12 +4,15 @@
  */
 #include "law_history.h"
 
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include <libmesh/mesh_base.h>
 #include <libmesh/numeric_vector.h>
 
 #include "element_builder.h"
+#include "parallel_elements.h"
 #include "pytec3d_equation_systems.h"
 #include "pytec3d_system_base.h"
 
@@ -22,38 +25,48 @@ void pytec3d::LawHistory::update(pyTEC3DEquationSystems &equation_systems)
     const libMesh::System &system =
         equation_systems.get_system(pyTEC3DSystemBase::system_name_from_type(pyTEC3DSystemBase::DOF_SOLUTION_SYSTEM));
     const libMesh::NumericVector<libMesh::Number> &u_start = system.get_vector("_transient_old_local_solution");
-    ElementBuilder builder(&equation_systems);
+    std::vector<const libMesh::Elem *> elements;
+    for (const libMesh::Elem *elem : mesh.active_local_element_ptr_range())
+        elements.push_back(elem);
+
+    // One slot per element, filled by the threads; the map is written by one thread afterwards.
+    std::vector<std::unique_ptr<Rates>> computed(elements.size());
+    parallel_elements(0, elements.size(), [&] { return ElementBuilder(&equation_systems); },
+                      [&](ElementBuilder &builder, std::size_t i)
+                      {
+                          builder.set_element_data(elements[i]);
+                          if (!builder.rate_residual_element())
+                              return;
+                          auto rates = std::make_unique<Rates>();
+                          const auto old = old_rates_.find(elements[i]->id());
+                          for (unsigned int d = 0; d < 2; ++d)
+                          {
+                              const libMesh::DenseVector<libMesh::Number> q =
+                                  builder.law_output(*system.current_local_solution, d + 1);
+                              const libMesh::DenseVector<libMesh::Number> q_n = builder.law_output(u_start, d + 1);
+                              const auto rate = [&](libMesh::Real c, libMesh::Real hu, libMesh::Real hv, libMesh::Real ha)
+                              {
+                                  libMesh::DenseVector<libMesh::Number> x(q.size());
+                                  if (!scheme.transient())
+                                      return x;
+                                  x.add(c, q);
+                                  x.add(hu, q_n);
+                                  if (old != old_rates_.end() && old->second.v[d].size() == x.size())
+                                  {
+                                      x.add(hv, old->second.v[d]);
+                                      x.add(ha, old->second.a[d]);
+                                  }
+                                  return x;
+                              };
+                              rates->v[d] = rate(scheme.c_v, scheme.hu_v, scheme.hv_v, scheme.ha_v);
+                              rates->a[d] = rate(scheme.c_a, scheme.hu_a, scheme.hv_a, scheme.ha_a);
+                          }
+                          computed[i] = std::move(rates);
+                      });
     rates_.clear();
-    for (const auto &elem : mesh.active_local_element_ptr_range())
-    {
-        builder.set_element_data(elem);
-        if (!builder.rate_residual_element())
-            continue;
-        Rates rates;
-        const auto old = old_rates_.find(elem->id());
-        for (unsigned int d = 0; d < 2; ++d)
-        {
-            const libMesh::DenseVector<libMesh::Number> q = builder.law_output(*system.current_local_solution, d + 1);
-            const libMesh::DenseVector<libMesh::Number> q_n = builder.law_output(u_start, d + 1);
-            const auto rate = [&](libMesh::Real c, libMesh::Real hu, libMesh::Real hv, libMesh::Real ha)
-            {
-                libMesh::DenseVector<libMesh::Number> x(q.size());
-                if (!scheme.transient())
-                    return x;
-                x.add(c, q);
-                x.add(hu, q_n);
-                if (old != old_rates_.end() && old->second.v[d].size() == x.size())
-                {
-                    x.add(hv, old->second.v[d]);
-                    x.add(ha, old->second.a[d]);
-                }
-                return x;
-            };
-            rates.v[d] = rate(scheme.c_v, scheme.hu_v, scheme.hv_v, scheme.ha_v);
-            rates.a[d] = rate(scheme.c_a, scheme.hu_a, scheme.hv_a, scheme.ha_a);
-        }
-        rates_.emplace(elem->id(), std::move(rates));
-    }
+    for (std::size_t i = 0; i < elements.size(); ++i)
+        if (computed[i])
+            rates_.emplace(elements[i]->id(), std::move(*computed[i]));
 }
 
 void pytec3d::LawHistory::get_state(const libMesh::MeshBase &mesh, SolverState &state) const
