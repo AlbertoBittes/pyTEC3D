@@ -1,7 +1,8 @@
 """Tree-cotree gauge of edge (H(curl)) fields on second-order meshes.
 
 An edge of a quadratic cell is identified by its midside point, so the gauge is written on point arrays: 1 at the
-midside points of the tree (or cotree) edges. The tree is a spanning forest of the edges of the non-conducting region:
+midside points of the tree (or cotree) edges. The tree is a spanning forest of the edges of the mesh, without those of
+the excluded cells (the conductors of A*-A, where the field is unique):
 a multi-source shortest-path tree (Dijkstra, edge length as cost) grown from the start-surface points, one arbitrary
 root for each connected component without such points. Fixing the edge values of the tree to zero gauges the
 vector potential.
@@ -338,23 +339,40 @@ def _shortest_path_forest(
     return tree_mids, components, roots
 
 
+def _merge_cells(mesh: vtkUnstructuredGrid, canonical_corner: np.ndarray, cell_ids: Iterable[int]) -> np.ndarray:
+    """The point -> master map with every connected group of the cells (joined by their edges) reduced to one point."""
+    _, start, end = edges(mesh, cell_ids)
+    u, v = canonical_corner[start], canonical_corner[end]
+    label = np.arange(canonical_corner.size, dtype=np.int64)
+    while True:
+        low = label.copy()
+        np.minimum.at(low, u, label[v])
+        np.minimum.at(low, v, label[u])
+        low = low[low]
+        if np.array_equal(low, label):
+            return label[canonical_corner]
+        label = low
+
+
 def build_tree_cotree(
     mesh: vtkUnstructuredGrid,
-    non_conducting_point_ids: Iterable[int] | None = None,
+    *,
     start_surface_point_ids: Iterable[int] | None = None,
+    excluded_cell_ids: Iterable[int] | None = None,
     periodic_point_coupling: Any = None,
     tree_name: str = "TREE",
     cotree_name: str = "COTREE",
     periodic_slave_name: str = "PERIODIC_SLAVE",
 ) -> tuple[vtkIntArray, vtkIntArray, dict[str, Any]]:
-    """Build the tree-cotree decomposition of the edges of the non-conducting region.
+    """Build the tree-cotree decomposition of the edges of the mesh, without those of the excluded cells.
 
     Args:
         mesh: Mesh of quadratic cells, with the ``MidsideNodes`` point array (:func:`add_midside_nodes_mask`).
-        non_conducting_point_ids: Points of the non-conducting region (midside points are ignored). Default: the
-            points of the selected cells.
         start_surface_point_ids: Seeds of the shortest-path tree (midside points are ignored). Default: the
             selected points.
+        excluded_cell_ids: Cells whose edges, surface included, must not be in the tree: the conductors of A*-A, or
+            for T everything but the conductors. Each connected group of them counts as one point of the graph: one
+            path of the tree reaches it. Default: none.
         periodic_point_coupling: None, a CP_* point array name, a slave -> master mapping or an (N, 2) array of
             (slave, master) rows; corner and midside pairs together.
         tree_name: Name of the returned tree array.
@@ -376,22 +394,16 @@ def build_tree_cotree(
     start_ids = selected_points if start_surface_point_ids is None else np.fromiter(
         (int(i) for i in start_surface_point_ids), dtype=np.int64
     )
-    if non_conducting_point_ids is None:
-        current = selection.selection_mask(mesh, "node")
-        selection.nsle(mesh, mode="s")
-        region_ids = selection.selected_ids(mesh, "node")
-        selection.apply_mask(mesh, current, "node", "s")
-    else:
-        region_ids = np.fromiter((int(i) for i in non_conducting_point_ids), dtype=np.int64)
-
     midside = meshes.array_values(mesh, MIDSIDE_ARRAY, "node")
-    region_corners = region_ids[midside[region_ids] == 0]
     start_corners = start_ids[midside[start_ids] == 0]
 
     midside_masters, corner_masters = _periodic_maps(periodic_point_coupling, mesh, midside)
     midside_masters = {s: m for s, m in midside_masters.items() if midside[s] == 1 and midside[m] == 1}
     canonical_mid = _canonical_map(n_points, midside_masters)
     canonical_corner = _canonical_map(n_points, corner_masters)
+
+    if excluded_cell_ids is not None:
+        canonical_corner = _merge_cells(mesh, canonical_corner, excluded_cell_ids)
 
     v0, v1, raw_mids, skipped = _cell_edges(mesh)
     if skipped:
@@ -408,24 +420,14 @@ def build_tree_cotree(
     edge_mids = mids[first]
     edge_uv = np.column_stack((canonical_corner[v0[first]], canonical_corner[v1[first]]))
 
-    in_region = np.zeros(n_points, dtype=bool)
-    in_region[np.unique(canonical_corner[region_corners])] = True
-    eligible = in_region[edge_uv[:, 0]] & in_region[edge_uv[:, 1]] if edge_mids.size else np.zeros(0, dtype=bool)
-    eligible_mids, eligible_uv = edge_mids[eligible], edge_uv[eligible]
-
-    raw_in_region = np.zeros(n_points, dtype=bool)
-    raw_in_region[region_corners] = True
-    _, raw_first = np.unique(raw_mids, return_index=True)
-    edges_before_collapse = int(np.count_nonzero(raw_in_region[v0[raw_first]] & raw_in_region[v1[raw_first]]))
-
     state = np.zeros(n_points, dtype=np.int8)  # 1 tree, 2 cotree, by canonical midside point
-    state[eligible_mids] = 2
+    state[edge_mids] = 2
     components = roots = 0
-    if eligible_mids.size:
+    if edge_mids.size:
         start_surface = np.unique(canonical_corner[start_corners])
         coordinates = meshes.points(mesh)
         tree_mids, components, roots = _shortest_path_forest(
-            eligible_mids, eligible_uv, coordinates, n_points, start_surface
+            edge_mids, edge_uv, coordinates, n_points, start_surface
         )
         state[tree_mids] = 1
 
@@ -446,13 +448,13 @@ def build_tree_cotree(
     mesh.GetPointData().AddArray(slave_array)
 
     tree_canonical = int(np.count_nonzero(state == 1))
-    graph_nodes = int(np.unique(eligible_uv).size) if eligible_mids.size else 0
+    graph_nodes = int(np.unique(edge_uv).size) if edge_mids.size else 0
     expected_tree = graph_nodes - roots if graph_nodes else 0
     identity_ok = tree_canonical == expected_tree
     if not identity_ok:
         LOGGER.error(
             "Tree-cotree identity check failed: %d tree edges, expected %d (%d nodes - %d roots in %d components). "
-            "The gauge graph is broken (wrong non-conducting region or periodic coupling): do not trust this gauge.",
+            "The gauge graph is broken (wrong excluded cells or periodic coupling): do not trust this gauge.",
             tree_canonical, expected_tree, graph_nodes, roots, components,
         )
 
@@ -464,8 +466,8 @@ def build_tree_cotree(
         "tree_build_algorithm": "multi_source_dijkstra_edge_length",
         "num_points": n_points,
         "num_cells": mesh.GetNumberOfCells(),
-        "num_edges": edges_before_collapse,
-        "num_edges_after_periodic_collapse": int(eligible_mids.size),
+        "num_edges": int(unique_raw.size),
+        "num_edges_after_periodic_collapse": int(edge_mids.size),
         "num_tree": int(tree.sum()),
         "num_cotree": int(cotree.sum()),
         "num_periodic_slave_marked": int(periodic_slave.sum()),
@@ -482,8 +484,9 @@ def build_tree_cotree(
 
 def tree_gauge(
     mesh: vtkUnstructuredGrid,
-    non_conducting_point_ids: Iterable[int] | None = None,
+    *,
     start_surface_point_ids: Iterable[int] | None = None,
+    excluded_cell_ids: Iterable[int] | None = None,
     periodic_point_coupling: Any = None,
     array_name: str = "_A",
     component: int = 2,
@@ -499,8 +502,8 @@ def tree_gauge(
 
     Args:
         mesh: Mesh of quadratic cells, modified in place.
-        non_conducting_point_ids: See :func:`build_tree_cotree`.
         start_surface_point_ids: See :func:`build_tree_cotree`.
+        excluded_cell_ids: See :func:`build_tree_cotree`.
         periodic_point_coupling: See :func:`build_tree_cotree`.
         array_name: Dirichlet point array of the edge field.
         component: Component of ``array_name`` holding the edge values (the solver reads component 2 of ``_F``).
@@ -515,19 +518,16 @@ def tree_gauge(
         MissingArrayError: If ``array_name`` or ``MidsideNodes`` is missing.
     """
     target = meshes.get_array(mesh, array_name, "node")
-    if non_conducting_point_ids is not None:
-        non_conducting_point_ids = sorted({int(i) for i in non_conducting_point_ids})
     if start_surface_point_ids is not None:
         start_surface_point_ids = sorted({int(i) for i in start_surface_point_ids})
     LOGGER.info(
-        "Tree gauge: %s non-conducting points, %s start-surface points.",
-        "selected cells'" if non_conducting_point_ids is None else len(non_conducting_point_ids),
+        "Tree gauge: %s start-surface points.",
         "selected" if start_surface_point_ids is None else len(start_surface_point_ids),
     )
     tree, cotree, info = build_tree_cotree(
         mesh,
-        non_conducting_point_ids=non_conducting_point_ids,
         start_surface_point_ids=start_surface_point_ids,
+        excluded_cell_ids=excluded_cell_ids,
         periodic_point_coupling=periodic_point_coupling,
         tree_name=tree_name,
         cotree_name=cotree_name,

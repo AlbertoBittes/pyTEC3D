@@ -60,6 +60,7 @@ element_types
        6     ``TPHI3D_edge``        3D T-phi: nodal PHI everywhere, edge T in the conductors and cut layers
        7     ``PHI3D_nodal``        3D static scalar potential: nodal PHI + edge source field Hs
        8     ``TPHI2D_edge``        2D T-phi (planar / axisymmetric): nodal PHI, in-plane edge T
+       9     ``AA3D_edge``          3D A*-A: as 2 without V
        ===== ====================== ====================================================================
    * - ``option1``
      - The **domain** (physical region): a name or its index (required).

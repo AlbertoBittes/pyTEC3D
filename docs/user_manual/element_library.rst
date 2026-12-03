@@ -79,14 +79,20 @@ Overview
      - PHI (Lagrange), T (Nedelec, in-plane)
      - 2D T-phi (the 2D H-formulation of superconductor cross-sections): H in the plane, J and E out of plane;
        planar or axisymmetric.
+   * - 9
+     - ``AA3D_edge``
+     - 3
+     - A (Nedelec, first kind); VOLT, EMF (Lagrange)
+     - 3D eddy currents, A*-A (no V), edge elements.
 
-The A, V-A types, 6 and 8 are first order in time (``time_order = 1``: the theta method, see
+The A, V-A types, 6, 8 and 9 are first order in time (``time_order = 1``: the theta method, see
 :ref:`theory-time-integration`); 7 is static (``time_order = 0``). A model uses one element type for all its cells, with
-any of its domains. 2D magnetostatics uses ``AVA2D_nodal`` (or ``TPHI2D_edge`` without conductors). Theory of 6, 7
-and 8: :doc:`../theory/formulations_potentials`. Which type for which problem:
+any of its domains. 2D magnetostatics uses ``AVA2D_nodal`` (or ``TPHI2D_edge`` without conductors). Theory of 6
+to 9: :doc:`../theory/formulations_potentials`. Which type for which problem:
 
 * coils with circuits (voltage-driven, stranded coils with EMF), plasma simulations, eddy currents in structures:
   the A, V-A types (0-5);
+* 3D eddy currents in conductors without terminals, with fewer unknowns and a symmetric matrix: ``AA3D_edge``;
 * magnetostatics with saturated iron loops and given coil currents: ``PHI3D_nodal`` (or ``AVA3D_edge``);
 * superconductors (power laws, Jc(B)), conductors in applied fields, few unknowns outside the conductors: ``TPHI3D_edge``,
   ``TPHI2D_edge`` (coils as fixed T, conductors with a net current through cuts).
@@ -521,7 +527,8 @@ Setup
    * ``_T`` = 0 (component 2) on the midside nodes of the conductor surfaces, and ``_PHI`` = 0 on the conductor nodes
      that are not on a surface: :math:`\phi` only extends the outer potential into the conductors.
    * Or a tree gauge of T: ``_PHI`` free everywhere, ``_T`` = 0 on the surface and on the tree of the conductor edges
-     rooted on the surface points, ``tree_gauge.tree_gauge(grid, conductor_points, surface_points, array_name="_T")``.
+     rooted on the surface points, ``tree_gauge.tree_gauge(grid, start_surface_point_ids=surface_points,
+     excluded_cell_ids=other_cells, array_name="_T")``, ``other_cells`` all the cells but the conductors.
      The same solution and the same number of unknowns (each removes one unknown per inner node, a :math:`\phi` or a
      tree edge of T). Benchmark: ``eddy_sphere`` (``TPHI3D_edge_tree``).
    * First order only (``"second_order": false`` in the library, option2 = 2 refused before the solve): T is a
@@ -753,8 +760,8 @@ Outputs
    ``Jt`` :math:`=\nabla\times\mathbf{H}_s` (elements: the current the source field carries); ``Hs`` (nodes).
 
 Setup
-   * Gauge of Hs: a tree of all the edges rooted on the box, ``tree_gauge.tree_gauge(grid, all_points, box_points,
-     array_name="_Hs")``, and ``_Hs`` = 0 on the box edges (:math:`\mathbf{n}\times\mathbf{H}_s=0`). Needed also
+   * Gauge of Hs: a tree of all the edges rooted on the box, ``tree_gauge.tree_gauge(grid,
+     start_surface_point_ids=box_points, array_name="_Hs")``, and ``_Hs`` = 0 on the box edges (:math:`\mathbf{n}\times\mathbf{H}_s=0`). Needed also
      without a source (Hs = 0).
    * ``_PHI`` as in T-phi: the applied field on the boundary, or a free boundary (a flux wall) with one node fixed.
    * **No cancellation error** in iron: :math:`\mathbf{H}_s` and :math:`\nabla\phi` are in the same edge space (the
@@ -772,6 +779,33 @@ Setup
    * Example: ``examples/core_3D_phi`` (a coil on a closed iron frame, B-H curve); tutorial
      :doc:`../tutorials/tutorial_scalar_potential` (Hs solved or given on the edges, linear and saturating iron).
 
+.. _el-aa3d:
+
+``AA3D_edge`` (index 9): A*-A
+-----------------------------
+
+``AVA3D_edge`` without V: in a SOLID_CONDUCTOR :math:`\mathbf{E}=-\partial_t\mathbf{A}`,
+:math:`\mathbf{J}=-\sigma\,\partial_t\mathbf{A}`. The other domains, the parameters, the coils, the loads (no
+``AMPS``) and the outputs are those of ``AVA3D_edge``. ``option2`` is the order of VOLT and EMF.
+Nonlinear law: ``bh_curve``. Theory: :ref:`theory-astar`.
+
+Setup
+   * No ``_V``; cyclic symmetry couples ``("A",)``.
+   * Quadratic mesh. The tree gauge must leave the edges of the conductors free:
+
+     .. code-block:: python
+
+        selection.select(grid, "MATERIAL", 24, location="elem")      # the SOLID_CONDUCTOR cells
+        conductors = selection.selected_ids(grid, "elem")
+        # the selected points: the boundary, where _A is fixed
+        tree_gauge.tree_gauge(grid, excluded_cell_ids=conductors)
+
+     A tree through the conductors, as A, V-A uses, gives wrong currents (24 % in ``ring``).
+   * Static step: the conductors have no eddy-current term, call ``tree_gauge`` without
+     ``excluded_cell_ids``; before the transient set ``_A`` to NaN, then the boundary values and the gauge above again.
+
+Benchmarks: ``eddy_sphere``, ``eddy_sphere_static``, ``ring``, ``ring_two_sigma``, ``coil_astar``. Example: ``examples/ring_3D_astar``.
+
 .. _el-laws:
 
 Nonlinear laws in the element types
@@ -788,7 +822,7 @@ at each quadrature point (secant in the residual, tangent in the Jacobian):
      - Element types
      - Replaces
    * - ``bh_curve``
-     - the A, V-A types (0-5)
+     - the A, V-A types (0-5), ``AA3D_edge``
      - ``nu`` (and ``nu_gauge`` of the 3D nodal types, secant only), input :math:`|\mathbf{B}|`: secant
        :math:`\nu_s=H(|B|)/|B|`, tangent :math:`\nu_s\mathbf{I}+(H'-\nu_s)\,\hat{\mathbf{b}}\otimes\hat{\mathbf{b}}`
    * - ``bh_curve_h``

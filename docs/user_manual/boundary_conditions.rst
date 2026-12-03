@@ -111,19 +111,20 @@ as follows (:ref:`theory-gauge`):
 * **nodal elements** (``AVA2D_*``, ``AVA3D_nodal*``): the 3D nodal types include a Coulomb-gauge penalty term
   :math:`\int\nu_g(\nabla\cdot\mathbf{w})(\nabla\cdot\mathbf{A})`, nothing to do (2D has no gauge freedom);
 * **edge elements**: build a tree-cotree gauge with :func:`pytec3d.tree_gauge.tree_gauge` after the Dirichlet values
-  of A are set. It builds a spanning tree of the edges of the **selected cells** (the region to gauge), grown from the
+  of A are set. It builds a spanning tree of the edges of the **whole mesh**, grown from the
   **selected nodes** (the start surface, usually the far-field boundary where A is already fixed), and sets ``_A = 0``
   on the midside nodes of the tree edges:
 
   .. code-block:: python
 
-     selection.select_all(mesh)                 # cells: the region whose edges are gauged
+     selection.select_all(mesh)
      selection.nsel_ext(mesh)                   # nodes: the start surface (the boundary)
      selection.set_value_on_selection(mesh, "_A", 0.0, 2)
      tree_gauge.tree_gauge(mesh, periodic_point_coupling="CP_1")   # tell it about periodic pairs, if any
 
   The log reports the tree: ``num_tree`` must be positive; ``tree_identity_ok`` checks the graph. With periodic
-  couplings, pass their CP array so that the slave edges are left to the periodic constraint.
+  couplings, pass their CP array so that the slave edges are left to the periodic constraint. ``AA3D_edge``: exclude the
+  cells of the conductors from the tree with ``excluded_cell_ids`` (:ref:`el-aa3d`).
 
 Electric potentials
 -------------------
@@ -175,7 +176,7 @@ conditions are the dual of those on A:
 *In the conductors* (T-phi): :math:`\mathbf{n}\times\mathbf{T}=0` on the conductor surface, ``_T`` = 0 on the
 midside nodes of its surface edges (component 2), and a gauge inside: ``_PHI`` = 0 at the corner nodes strictly inside
 the conductor (first-order :math:`\phi`: its gradients are in the edge space of T), or a tree gauge of T rooted on the
-surface (``tree_gauge.tree_gauge(..., array_name="_T")`` over the conductor cells) with :math:`\phi` free. A conductor
+surface (``tree_gauge.tree_gauge(..., array_name="_T")``, the other cells as ``excluded_cell_ids``) with :math:`\phi` free. A conductor
 with a net current needs a cut (:ref:`el-cuts`); a coil is ``_T`` fixed on the edges of its winding and hole
 (:ref:`el-tphi3d`).
 

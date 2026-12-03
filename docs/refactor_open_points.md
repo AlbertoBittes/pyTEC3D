@@ -101,6 +101,13 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
   behaviour; refine). Power-law AC loss tends to the critical state as n grows (1.22 at n = 30, 1.09-1.11 at n = 100
   times Bean / Norris).
 
+## A*-A (2026-12-03)
+
+- **No nodal type** (user): tried and removed, 46 % off on J in a square ring (the normal jump of A* at the surface).
+- **Not tested:** iterative solvers, `AA3D_edge` against MAPDL beyond `eddy_sphere`, TET / WEDGE / PYRAMID conductor cells,
+  second order in time. Several processes: only the edge coil with iron (4 processes, 1e-8).
+- **No laws of sigma** (`power_law_e`) and no terminals on solid conductors.
+
 ## Not verified
 
 - **CREATE_* tests and the full APEC algorithm tests** were not run (too long). Their `model_data.json` were edited
