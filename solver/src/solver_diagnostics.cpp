@@ -7,9 +7,11 @@
 #include "logging.h"
 
 #include <libmesh/petsc_solver_exception.h>
+#include <libmesh/wrapped_petsc.h>
 
 #include <petscmat.h>
 
+#include <algorithm>
 #include <cstring>
 
 using libMesh::libmesh_ignore; // used by the LibmeshPetscCall macros
@@ -120,3 +122,46 @@ namespace pytec3d::diagnostics
                           true_residual);
     }
 } // namespace pytec3d::diagnostics
+
+namespace
+{
+    /// |a_ij - a_ji| of a symmetric matrix, relative to the largest entries of the rows i and j: the rounding of the
+    /// element integrals and of their sums.
+    constexpr PetscReal kSymmetryTolerance = 1e-12;
+}
+
+bool pytec3d::diagnostics::is_symmetric(Mat A)
+{
+    const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(A));
+    libMesh::WrappedPetsc<Mat> T;
+    LibmeshPetscCallA(comm, MatTranspose(A, MAT_INITIAL_MATRIX, T.get()));
+    PetscInt first = 0, end = 0;
+    LibmeshPetscCallA(comm, MatGetOwnershipRange(A, &first, &end));
+    int symmetric = 1;
+    for (PetscInt row = first; row < end && symmetric; ++row)
+    {
+        PetscInt na = 0, nt = 0;
+        const PetscInt *ca = nullptr, *ct = nullptr;
+        const PetscScalar *va = nullptr, *vt = nullptr;
+        LibmeshPetscCallA(comm, MatGetRow(A, row, &na, &ca, &va));
+        LibmeshPetscCallA(comm, MatGetRow(T, row, &nt, &ct, &vt));
+        PetscReal largest = 0.0, difference = 0.0;
+        for (PetscInt k = 0; k < na; ++k)
+            largest = std::max(largest, PetscAbsScalar(va[k]));
+        // Both rows in column order; an entry that only one of them has is compared with zero.
+        for (PetscInt a = 0, t = 0; a < na || t < nt;)
+        {
+            const bool from_a = t >= nt || (a < na && ca[a] <= ct[t]);
+            const bool from_t = a >= na || (t < nt && ct[t] <= ca[a]);
+            difference = std::max(difference, PetscAbsScalar((from_a ? va[a] : 0.0) - (from_t ? vt[t] : 0.0)));
+            a += from_a ? 1 : 0;
+            t += from_t ? 1 : 0;
+        }
+        if (!(difference <= kSymmetryTolerance * largest))
+            symmetric = 0;
+        LibmeshPetscCallA(comm, MatRestoreRow(T, row, &nt, &ct, &vt));
+        LibmeshPetscCallA(comm, MatRestoreRow(A, row, &na, &ca, &va));
+    }
+    LibmeshPetscCallA(comm, MPIU_Allreduce(MPI_IN_PLACE, &symmetric, 1, MPI_INT, MPI_MIN, comm));
+    return symmetric != 0;
+}

@@ -109,7 +109,7 @@ int main(int argc, char **argv)
         point_storage[name].assign(n_points, 0.0);
     for (const char *name : {"B", "H"})
         point_storage[name].assign(3 * n_points, 0.0);
-    for (const char *name : {"B", "H", "Jt"})
+    for (const char *name : {"B", "E", "H", "Jt"})
         cell_storage[name].assign(3 * n_cells, 0.0);
     cell_storage["Js"] = js;
 
@@ -143,6 +143,7 @@ int main(int argc, char **argv)
     settings.petsc_options.clear(); // no PETSc monitors
 
     int rank = 0;
+    bool failed = false;
     {
         pyTEC3DSession session(1);
         MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -164,6 +165,7 @@ int main(int argc, char **argv)
             js_view[3 * c + 2] *= 2.0;
         session.solve(time_step, settings);
         const double ratio = a[3 * centre + 2] / a_centre;
+        failed = !(std::abs(ratio - 2.0) < 1e-9);
 
         if (rank == 0)
             std::printf("square_conductor_2d: %d x %d cells, I = %.3e A\n"
@@ -174,5 +176,5 @@ int main(int argc, char **argv)
         session.close();
     }
     pyTEC3DSession::shutdown_runtime();
-    return 0;
+    return failed ? 1 : 0;
 }

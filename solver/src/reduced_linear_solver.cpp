@@ -15,6 +15,7 @@
 #include <libmesh/petsc_vector.h>
 
 #include "logging.h"
+#include "solver_diagnostics.h"
 
 using libMesh::libmesh_ignore; // used by the LibmeshPetscCall macros
 
@@ -22,53 +23,6 @@ namespace
 {
     using Base = libMesh::PetscLinearSolver<libMesh::Number>;
     using libMesh::dof_id_type;
-
-    /// |a_ij - a_ji| of a symmetric matrix, relative to the largest entries of the rows i and j: the rounding of the
-    /// element integrals and of their sums.
-    constexpr PetscReal kSymmetryTolerance = 1e-12;
-
-    /**
-     * @brief True when @p A is symmetric to round-off (all the ranks).
-     *
-     * Each rank compares its rows with those of the transpose, |a_ij - a_ji| against the largest entry of the row i;
-     * the row j, on its own rank, compares the same pair against its largest entry. So the difference is small against
-     * both: the fields of a coupled system have entries of very different sizes.
-     */
-    bool is_symmetric(Mat A)
-    {
-        const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(A));
-        libMesh::WrappedPetsc<Mat> T;
-        LibmeshPetscCallA(comm, MatTranspose(A, MAT_INITIAL_MATRIX, T.get()));
-        PetscInt first = 0, end = 0;
-        LibmeshPetscCallA(comm, MatGetOwnershipRange(A, &first, &end));
-        int symmetric = 1;
-        for (PetscInt row = first; row < end && symmetric; ++row)
-        {
-            PetscInt na = 0, nt = 0;
-            const PetscInt *ca = nullptr, *ct = nullptr;
-            const PetscScalar *va = nullptr, *vt = nullptr;
-            LibmeshPetscCallA(comm, MatGetRow(A, row, &na, &ca, &va));
-            LibmeshPetscCallA(comm, MatGetRow(T, row, &nt, &ct, &vt));
-            PetscReal largest = 0.0, difference = 0.0;
-            for (PetscInt k = 0; k < na; ++k)
-                largest = std::max(largest, PetscAbsScalar(va[k]));
-            // Both rows in column order; an entry that only one of them has is compared with zero.
-            for (PetscInt a = 0, t = 0; a < na || t < nt;)
-            {
-                const bool from_a = t >= nt || (a < na && ca[a] <= ct[t]);
-                const bool from_t = a >= na || (t < nt && ct[t] <= ca[a]);
-                difference = std::max(difference, PetscAbsScalar((from_a ? va[a] : 0.0) - (from_t ? vt[t] : 0.0)));
-                a += from_a ? 1 : 0;
-                t += from_t ? 1 : 0;
-            }
-            if (!(difference <= kSymmetryTolerance * largest))
-                symmetric = 0;
-            LibmeshPetscCallA(comm, MatRestoreRow(T, row, &nt, &ct, &vt));
-            LibmeshPetscCallA(comm, MatRestoreRow(A, row, &na, &ca, &va));
-        }
-        LibmeshPetscCallA(comm, MPIU_Allreduce(MPI_IN_PLACE, &symmetric, 1, MPI_INT, MPI_MIN, comm));
-        return symmetric != 0;
-    }
 } // namespace
 
 ReducedPetscLinearSolver::ReducedPetscLinearSolver(const libMesh::Parallel::Communicator &comm) : Base(comm)
@@ -247,11 +201,11 @@ void ReducedPetscLinearSolver::update_symmetry(Factorization level)
     if (!check_symmetry_)
         symmetric_ = false;
     else if (level == Factorization::full)
-        symmetric_ = is_symmetric(submat_);
+        symmetric_ = pytec3d::diagnostics::is_symmetric(submat_);
     // New values on the same pattern: a matrix that was not symmetric keeps its LU until the next full factorization, so
     // that the analysis is not redone back and forth.
     else if (level == Factorization::numeric && symmetric_)
-        symmetric_ = is_symmetric(submat_);
+        symmetric_ = pytec3d::diagnostics::is_symmetric(submat_);
 }
 
 std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::SparseMatrix<libMesh::Number> &matrix_in,

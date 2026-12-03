@@ -1,4 +1,5 @@
-# Checks of the sources, without a compiler: ruff and mypy on the Python code.
+# Checks without a compiler: ruff and mypy on the Python code, and the tests that do not need the solver (the others
+# run in conda.yml, on the packages just built).
 name: checks
 
 on:
@@ -27,3 +28,16 @@ jobs:
       - name: mypy
         working-directory: python
         run: mypy
+
+  python-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the API and pytest
+        run: pip install pytest ./element_library ./python
+      - name: Tests without the solver
+        run: python -m pytest tests --ignore tests/test_benchmarks.py
