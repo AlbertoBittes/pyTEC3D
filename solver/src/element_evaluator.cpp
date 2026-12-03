@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "coefficient_evaluator.h"
+#include "element_fes.h"
 #include "formulations.h"
 #include "kernels.h"
 #include "logging.h"
@@ -88,8 +89,8 @@ namespace pytec3d
 
         public:
             explicit Evaluator(const Inputs &inputs)
-                : in_(inputs), type_(*inputs.type),
-                  coefficients_(in_, type_.reinit(*in_.elem, in_.domain, in_.operation, in_.laws)), nq_(coefficients_.nq())
+                : in_(inputs), type_(*inputs.type), fes_(ElementFEs::of_thread(type_)),
+                  coefficients_(in_, fes_.reinit(*in_.elem, in_.domain, in_.operation, in_.laws)), nq_(coefficients_.nq())
             {
             }
 
@@ -486,7 +487,7 @@ namespace pytec3d
                     const auto pieces = type_.options().axisymmetric ? o.axisymmetric : o.planar;
                     table.type = o.output;
                     for (std::size_t p = 0; p < pieces.size(); ++p)
-                        add_piece(pieces[p], type_.nabla(pieces[p].nabla), pieces[p].over_r ? &coefficients_.inverse_radius() : nullptr, p == 0, table);
+                        add_piece(pieces[p], fes_.nabla(pieces[p].nabla), pieces[p].over_r ? &coefficients_.inverse_radius() : nullptr, p == 0, table);
                     table_done_[index] = true;
                 }
                 return table;
@@ -833,6 +834,7 @@ namespace pytec3d
 
             const Inputs in_;
             const ElementType &type_;
+            ElementFEs &fes_; ///< Of the calling thread.
             Coefficients coefficients_;
             const std::size_t nq_;
             std::vector<Real> mean_weights_;

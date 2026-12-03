@@ -1,17 +1,16 @@
 /**
  * @file element_type.cpp
- * @brief ElementType: FEs, quadrature and nablas of a spec; reinit and element matrix indices.
+ * @brief ElementType: the options of a spec, the FEs each operation needs, the element vector indices.
  */
 #include "element_type.h"
 
 #include <algorithm>
 #include <atomic>
-#include <unordered_map>
 
 #include <libmesh/dof_map.h>
 #include <libmesh/fe_interface.h>
-#include <libmesh/quadrature_gauss.h>
 
+#include "element_fes.h"
 #include "formulations.h"
 #include "logging.h"
 
@@ -113,7 +112,7 @@ namespace pytec3d
             quadrature_order_ = std::max(quadrature_order_, static_cast<unsigned int>(type.default_quadrature_order()));
         }
         // The FEs of this thread, built now: the checks of their construction (and the FE families) fail here.
-        workspace();
+        ElementFEs::of_thread(*this);
 
         for (const formulation::LawSpec &law : spec_->laws)
             laws_ |= registry::bit(law.id);
@@ -251,7 +250,6 @@ namespace pytec3d
         fail("unknown order rule.");
     }
 
-
     bool ElementType::has_stiffness(std::size_t field, registry::Domain domain) const
     {
         for (const formulation::EvaluationSpec &evaluation : spec_->evaluations)
@@ -268,42 +266,9 @@ namespace pytec3d
         return false;
     }
 
-    const libMesh::FEAbstract *ElementType::reinit(const libMesh::Elem &elem, registry::Domain domain, Operation operation,
-                                                   registry::LawMask laws) const
+    const std::vector<std::size_t> &ElementType::needed_fes(registry::Domain domain, Operation operation, registry::LawMask laws) const
     {
-        if (operation == Operation::Parameters)
-            return nullptr;
-        const auto &needed = needed_fes_.at(needed_index(domain, operation, laws != 0));
-        Workspace &work = workspace();
-        for (const std::size_t fe : needed)
-            work.fes[fe]->reinit(&elem);
-        return needed.empty() ? nullptr : work.fes[needed.front()].get();
-    }
-
-    ElementType::Workspace &ElementType::workspace() const
-    {
-        // The FE objects are reinit()ed on an element: each thread has its own (built at its first use of the type).
-        thread_local std::unordered_map<std::size_t, std::unique_ptr<Workspace>> workspaces;
-        std::unique_ptr<Workspace> &work = workspaces[instance_];
-        if (work)
-            return *work;
-        work = std::make_unique<Workspace>();
-        work->quadrature = std::make_unique<libMesh::QGauss>(dimension(), static_cast<libMesh::Order>(quadrature_order_));
-        for (const formulation::FESpec &fe : spec_->fes)
-        {
-            work->fes.push_back(libMesh::FEAbstract::build(dimension(), libMesh::FEType(order(fe.order), fe.family)));
-            work->fes.back()->attach_quadrature_rule(work->quadrature.get());
-        }
-        // Any of them can give the geometry of an operation.
-        for (auto &fe : work->fes)
-        {
-            fe->get_JxW();
-            fe->get_xyz();
-        }
-        work->nablas.reserve(spec_->nablas.size());
-        for (const formulation::NablaSpec &nabla : spec_->nablas)
-            work->nablas.emplace_back(nabla, *work->fes[nabla.fe]);
-        return *work;
+        return needed_fes_.at(needed_index(domain, operation, laws != 0));
     }
 
     const std::vector<unsigned int> &ElementType::variable_numbers(const libMesh::System &system) const

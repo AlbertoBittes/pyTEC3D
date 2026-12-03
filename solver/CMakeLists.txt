@@ -90,6 +90,7 @@ set(SOURCES
   "${SOURCE_DIR}/element_builder.cpp"
   "${SOURCE_DIR}/element_evaluator.cpp"
   "${SOURCE_DIR}/element_parameters.cpp"
+  "${SOURCE_DIR}/element_fes.cpp"
   "${SOURCE_DIR}/element_type.cpp"
   "${SOURCE_DIR}/model_element_types.cpp"
   "${SOURCE_DIR}/logging.cpp"

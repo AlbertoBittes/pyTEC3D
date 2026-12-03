@@ -1,15 +1,12 @@
 /**
  * @file element_type.h
- * @brief An element type instantiated for its options: the libMesh FEs, quadrature and nablas of its spec.
+ * @brief An element type instantiated for its options.
  *
  * The formulation itself is the compiled spec (formulation_spec.h, generated from element_types.json). An
- * ElementType adds what depends on the options of the model data (order, axisymmetry):
- *  - the FEs, one per FESpec, at the order of the options (FIRST for NEDELEC_ONE), sharing one Gauss rule of
- *    the highest default order among them;
- *  - the nablas, bound to their FE;
- *  - the libMesh variables of each field, with family and order.
- * It reinit()s on an element only the FEs an operation needs, and tells where each field sits in the
- * element vectors of a system. Evaluating the kernels is ElementEvaluator's job.
+ * ElementType adds what depends on the options of the model data (order, axisymmetry): the libMesh variables of each
+ * field, with family and order, the order of the Gauss rule the FEs share, and where each field sits in the element
+ * vectors of a system. It is the same for all the threads; the FE objects are ElementFEs, one set per thread.
+ * Evaluating the kernels is ElementEvaluator's job.
  *
  * What an operation needs follows from the spec: the evaluations of the operation, their terms active in
  * the domain (with or without the laws selected on the element), the kernels of those terms, the nablas of the
@@ -20,7 +17,6 @@
 #include <array>
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -28,11 +24,9 @@
 #include <libmesh/elem.h>
 #include <libmesh/fe.h>
 #include <libmesh/point.h>
-#include <libmesh/quadrature.h>
 #include <libmesh/system.h>
 
 #include "formulation_spec.h"
-#include "nabla.h"
 #include "registries.h"
 
 namespace pytec3d
@@ -133,9 +127,6 @@ namespace pytec3d
          */
         unsigned int field_operators(FieldKind kind, registry::Domain domain) const;
 
-        /** @brief Nabla @p index of the calling thread (bound to its FEs). */
-        const Nabla &nabla(std::size_t index) const { return workspace().nablas[index]; }
-
         /**
          * @brief True when the DOF field @p field has a row in K in @p domain: it is the test of a block without dt()
          * on the trial (linear, secant or tangent). A field without one only has C or M rows, which vanish on a
@@ -143,12 +134,16 @@ namespace pytec3d
          */
         bool has_stiffness(std::size_t field, registry::Domain domain) const;
 
-        /**
-         * @brief reinit()s on @p elem the FEs @p operation needs in @p domain.
-         * @return The FE that gives JxW and the quadrature points; null when the operation computes nothing there.
-         */
-        const libMesh::FEAbstract *reinit(const libMesh::Elem &elem, registry::Domain domain, Operation operation,
-                                          registry::LawMask laws) const;
+        /** @brief The FEs (of the spec) @p operation needs in @p domain where the laws @p laws are selected (Parameters:
+         * none); the first gives the geometry. */
+        const std::vector<std::size_t> &needed_fes(registry::Domain domain, Operation operation, registry::LawMask laws) const;
+
+        /** @brief The order of an FE of the spec, at the options. */
+        libMesh::Order order(formulation::OrderRule rule) const;
+        /** @brief The order of the Gauss rule shared by the FEs. */
+        unsigned int quadrature_order() const { return quadrature_order_; }
+        /** @brief Unique among the element types of the process. */
+        std::size_t instance() const { return instance_; }
 
         /**
          * @brief The positions of the values of one field in the element vector: the block of its variable, value i
@@ -185,26 +180,15 @@ namespace pytec3d
                                      registry::Domain domain) const;
 
     private:
-        libMesh::Order order(formulation::OrderRule rule) const;
-
         /** @brief Variable number in @p system of the variable of each field (by field index; libMesh::invalid_uint
          * if not in the system); looked up once. */
         const std::vector<unsigned int> &variable_numbers(const libMesh::System &system) const;
 
         const formulation::ElementTypeSpec *spec_;
         ElementTypeOptions options_;
-        /** @brief The FE objects of one thread: quadrature, FEs, nablas (reinit() changes them). */
-        struct Workspace
-        {
-            std::unique_ptr<libMesh::QBase> quadrature;
-            std::vector<std::unique_ptr<libMesh::FEAbstract>> fes;
-            std::vector<Nabla> nablas;
-        };
-        /** @brief The workspace of the calling thread, built at its first use. */
-        Workspace &workspace() const;
 
         unsigned int quadrature_order_ = 0;
-        std::size_t instance_ = 0; ///< Unique among the element types of the process: the key of the workspaces.
+        std::size_t instance_ = 0;
         registry::LawMask laws_ = 0;
         bool law_rates_ = false;
         bool rate_residuals_ = false;
