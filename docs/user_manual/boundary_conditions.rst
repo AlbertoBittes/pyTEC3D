@@ -124,7 +124,8 @@ as follows (:ref:`theory-gauge`):
 
   The log reports the tree: ``num_tree`` must be positive; ``tree_identity_ok`` checks the graph. With periodic
   couplings, pass their CP array so that the slave edges are left to the periodic constraint. ``AA3D_edge``: exclude the
-  cells of the conductors from the tree with ``excluded_cell_ids`` (:ref:`el-aa3d`).
+  cells of the conductors from the tree with ``excluded_cell_ids`` (:ref:`el-aa3d`). A shows
+  large values on some edges: :ref:`a-sparks`.
 
 Electric potentials
 -------------------
