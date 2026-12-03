@@ -629,6 +629,22 @@ non-conducting region): a ring needs one disk spanning its hole; a wire or a tap
 a cut from its surface to the outer boundary (or, in 3D, between its terminals on the boundary); a 2D cross-section of
 a conductor carrying :math:`I_z`, a strip from the conductor to the boundary.
 
+*In practice* :func:`pytec3d.cut.cut` does steps 3 to 5 below, from the selection: the cells of the layer, and the points
+of one of its two faces (c = 0). Call it after the gauge of the conductor (step 4):
+
+.. code-block:: python
+
+   from pytec3d import cut
+
+   selection.select(grid, "TYPE", 3, location="elem")         # the cells of the layer
+   selection.select_pos(grid, 2, (-tol, tol))                 # the points of its lower face
+   ring = cut.cut(solver.model)                               # induced current: one coupled DOF
+   # or: ring = cut.cut(solver.model, current=1000.0)         # imposed current [A]
+
+It returns the crossing edges (midside points) and their signs, e.g. for a current that changes with time,
+``_T`` = ``ring.sign * I``, or a voltage, ``VLTG`` = ``ring.sign[0] * V`` on ``ring.crossing[0]``. It refuses a layer
+that is not one cell thick, or that ends in cells without T.
+
 *Step by step* (the same in 3D, ``TPHI3D_edge``, and in 2D, ``TPHI2D_edge``):
 
 1. **Choose** :math:`\Sigma`: a set of mesh faces (3D) or mesh edges (2D) in the non-conducting region, from the
@@ -653,7 +669,7 @@ a conductor carrying :math:`I_z`, a strip from the conductor to the boundary.
    * *imposed current*: ``_T`` = :math:`\pm I(t)` on every crossing edge (signed as in 3), no coupling (``ring_transport``
      ``current``, ``norris_wire``);
    * *imposed voltage* around the loop: the coupling of *induced* and ``VLTG`` = V(t) on one midside node of a crossing
-     edge (``ring_transport`` ``voltage``).
+     edge, with the sign of step 3 (``ring_transport`` ``voltage``).
 6. **The outer boundary.** A free boundary (flux wall) needs nothing. Where the cut meets a boundary with a given
    :math:`\phi`, :math:`\phi` jumps by I across the cut, but it is one nodal field: the jump is across the layer
    (carried there by T), so the boundary nodes on :math:`\Sigma` take the value of the side away from the layer and the
@@ -678,7 +694,8 @@ connected, so making more of them is the way, with one rule: **one free cut DOF 
 cut on the same loop is singular (a constant shift of :math:`\phi` between the two cuts trades one DOF for the other);
 an extra cut whose crossing edges are all given (0, or a current) is harmless. Connections:
 
-* *series* (the same current): one coupling id for the crossing edges of all their cuts, or the same imposed I on each;
+* *series* (the same current): one coupling id for the crossing edges of all their cuts
+  (``cut.cut(model, coupling_id=first.coupling_id)``), or the same imposed I on each;
 * *parallel* (the same voltage, the currents sharing by themselves): each its own coupled DOF, each loaded with the
   same ``VLTG``;
 * a *total* current shared between conductors in parallel, a resistor in series, an external network: not available

@@ -13,8 +13,7 @@
 #   * the CUT: outside the conductors H = -grad(PHI) has no circulation, so a loop around the ring could not see its
 #     current. A one-cell layer of CUT_LAYER cells spanning the hole (0 < z < 0.25 inside the ring) carries the jump:
 #     T = I grad(c), c from 0 (bottom face) to 1 (top face). Its edges in the two planes are zero; its edges crossing
-#     the layer (vertical) are coupled on one DOF, the ring current I, unknown here (an induced current). CP ids 2 and
-#     3 on the corner nodes of the two faces give the solver the orientation of each crossing edge.
+#     the layer (vertical) are coupled on one DOF, the ring current I, unknown here (an induced current): cut.cut().
 #   * the ring current from the cell values of Jt over a section, and the E output.
 #
 # Geometry and mesh (ring_3D_tphi.vtu, built by ../files/formulation_meshes.py): the box |x|, |y| < 2 m, |z| < 1.5 m,
@@ -27,7 +26,7 @@
 #   * 2: TPHI3D_edge / SOLID_CONDUCTOR / 1   ring: T and PHI
 #   * 3: TPHI3D_edge / CUT_LAYER       / 1   the cut: T without conduction
 #   Materials: 1 air; 2 rho = 1e-6 Ohm m; 3 air.
-#   DOF couplings (set by the macro): 1, 2, 3 -> ["T"] (the crossing edges of the cut and the two faces of the layer).
+#   DOF couplings (added by cut.cut()): 1, 2, 3 -> ["T"] (the crossing edges of the cut and the two faces of the layer).
 #
 # Boundary conditions: PHI = -H0 z on the box (B0 = mu0 H0 = 1 T along z from t = 0); the gauges above.
 # Time history: backward Euler, dt = 0.01 s, 30 steps (the L / R time of the ring is about 0.07 s).
@@ -36,15 +35,15 @@
 #
 # How to run:  cd examples/ring_3D_tphi && python macro.py
 # Documentation: "Element library - TPHI3D_edge" and "Cuts", "Theory - scalar potentials".
-# Variants (the tutorial "Cuts and fixed-T coils"): the current imposed (_T = I on the crossing edges, no coupling)
-#   or the voltage (the coupling and VLTG = V on one crossing edge).
+# Variants (the tutorial "Cuts and fixed-T coils"): the current imposed (cut.cut(model, current=I)) or the voltage
+#   (the coupling and VLTG = V on one crossing edge).
 # =====================================================================================================================
 
 import os
 
 import numpy as np
 
-from pytec3d import Solver, mesh, selection
+from pytec3d import Solver, cut, mesh, selection
 
 MU0 = 4e-7 * np.pi
 B0, DT, STEPS = 1.0, 0.01, 30
@@ -74,27 +73,12 @@ selection.nsle(grid, mode="u")                              # inner points of th
 selection.select(grid, "MidsideNodes", 0, mode="r")
 selection.set_value_on_selection(grid, "_PHI", 0.0)
 
-# 3. The cut: the edges of the layer cells (TYPE 3). Crossing edges: one end on each face of the layer, here the
-#    vertical ones (midside points at z = 0.125), all oriented along +z by the solver (from the lexicographically
-#    smaller end point to the larger; tree_gauge.edges() gives the orientation of any edge). Planar edges (midside points
-#    on z = 0 and z = 0.25): _T = 0. The crossing edges on the ring's inner surface belong to the cut: they leave the
-#    n x T = 0 set (_T = NaN: free). All crossing edges are coupled on one DOF (CP_0 = 1), the ring current, unknown
-#    here (an induced current); CP_0 = 2 and 3 on the corner points of the two faces give the solver the orientation of
-#    each crossing edge (from the face 2, c = 0, to the face 3, c = 1).
+# 3. The cut, after the gauges: select the cells of the layer (TYPE 3) and the points of its lower face z = 0 (c = 0).
+#    cut.cut() writes _T = 0 on the edges in the two planes and couples the crossing edges (vertical here, those on the
+#    ring's inner surface included) on one DOF, the ring current, unknown here (an induced current).
 selection.select(grid, "TYPE", 3, location="elem")
-selection.nsle(grid)
-selection.select(grid, "MidsideNodes", 1, mode="r")
-selection.set_value_on_selection(grid, "_T", 0.0, 2)        # all the edges of the layer, then the crossing ones:
-selection.select_pos(grid, 2, (0.125 - tol, 0.125 + tol), mode="r")
-selection.set_value_on_selection(grid, "_T", np.nan, 2)
-selection.set_value_on_selection(grid, "CP_0", 1)           # the coupled DOF: the ring current
-for face, z in ((2, 0.0), (3, 0.25)):
-    selection.select(grid, "TYPE", 3, location="elem")
-    selection.nsle(grid)
-    selection.select(grid, "MidsideNodes", 0, mode="r")
-    selection.select_pos(grid, 2, (z - tol, z + tol), mode="r")
-    selection.set_value_on_selection(grid, "CP_0", face)
-pytec3d.model.add_dof_couplings({1: ["T"], 2: ["T"], 3: ["T"]})
+selection.select_pos(grid, 2, (-tol, tol))
+cut.cut(pytec3d.model)
 
 # 4. The applied field: the total potential PHI = -H0 z on the box, from the first step on: one value per selected
 #    point, computed from their z coordinates (in increasing id order, as selected_ids).

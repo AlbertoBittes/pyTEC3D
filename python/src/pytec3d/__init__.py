@@ -24,6 +24,7 @@ Modules:
 * :mod:`pytec3d.model_edit` - coordinate mappings, periodic couplings, derived fields;
 * :mod:`pytec3d.coordinate_system` - Cartesian, cylindrical and spherical coordinate systems;
 * :mod:`pytec3d.tree_gauge` - tree-cotree gauge of edge fields;
+* :mod:`pytec3d.cut` - cuts of the T-phi types: conductors with a net current;
 * :mod:`pytec3d.algorithm` - :class:`Algorithm`, plasma equilibrium and evolution;
 * :mod:`pytec3d.element_library` - the element types and the arrays they need;
 * :mod:`pytec3d.validation` - the checks run before loading and solving;
@@ -32,7 +33,7 @@ Modules:
 
 from importlib.metadata import PackageNotFoundError, version
 
-from . import element_library, mesh, model_edit, selection, tree_gauge
+from . import cut, element_library, mesh, model_edit, selection, tree_gauge
 from ._logging import set_log_level
 from .algorithm import Algorithm
 from .coordinate_system import (
@@ -78,6 +79,7 @@ __all__ = [
     "YAxisCylindricalCoordinateSystem",
     "ZAxisCylindricalCoordinateSystem",
     "__version__",
+    "cut",
     "element_library",
     "mesh",
     "model_edit",

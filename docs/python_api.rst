@@ -29,6 +29,8 @@ it follows the code: rebuilding the documentation updates it.
      - Cartesian, cylindrical and spherical coordinate systems.
    * - :mod:`pytec3d.tree_gauge`
      - Tree-cotree gauge of edge fields.
+   * - :mod:`pytec3d.cut`
+     - Cuts of the T-phi types: conductors with a net current.
    * - :mod:`pytec3d.algorithm`
      - :class:`~pytec3d.algorithm.Algorithm`: plasma equilibrium and evolution.
    * - :mod:`pytec3d.element_library`
@@ -80,6 +82,7 @@ The objects re-exported by :mod:`pytec3d` (``from pytec3d import Solver``...) ar
    pytec3d.model_edit
    pytec3d.coordinate_system
    pytec3d.tree_gauge
+   pytec3d.cut
    pytec3d.algorithm
    pytec3d.element_library
    pytec3d.validation

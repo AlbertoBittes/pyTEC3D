@@ -13,8 +13,7 @@
 #     the same VLTG: the rings share the voltage, each carries its own current.
 # During the transient the rings are coupled by their mutual inductance (the current rises more slowly than in one
 # ring alone); a last, very long step gives the DC state: series I = V / (R1 + R2), parallel I_k = V / R_k.
-#   * the gauges of each ring (n x T = 0 on its surface, PHI = 0 inside), the cut of each ring (planar edges _T = 0,
-#     crossing edges coupled, the corner nodes of the two faces of each layer labelled with the orientation ids);
+#   * the gauges of each ring (n x T = 0 on its surface, PHI = 0 inside), the cut of each ring (cut.cut());
 #   * every value is set by selections and set_value_on_selection;
 #   * rules (user manual, "Cuts"): one free cut DOF per hole, cuts do not cross; the coupling ids of a connection
 #     are the circuit: a total current shared between parallel conductors or a resistor in series is not available.
@@ -42,7 +41,7 @@ import shutil
 
 import numpy as np
 
-from pytec3d import Solver, mesh, selection, tree_gauge
+from pytec3d import Solver, cut, mesh, selection
 
 V0, DT, STEPS, T_DC = 0.1, 0.02, 10, 1000.0
 RINGS = ((2, 4, -0.5), (3, 5, 0.5))                  # (ring TYPE, its layer TYPE, the centre z of the ring)
@@ -63,7 +62,7 @@ def run(connection):
     grid = pytec3d.model.mesh
     xyz = mesh.points(grid)
     others = [1, 2, 3, 4, 5]
-    couplings = {}
+    cuts = []
     for k, (ring, layer, zc) in enumerate(RINGS):
         rest = [t for t in others if t != ring]
         # 1. Gauges of the ring: _T = 0 on the midside nodes of its surface (shared with other cells), _PHI = 0 at its
@@ -76,28 +75,15 @@ def run(connection):
         selection.select(grid, "TYPE", rest, location="elem"); selection.nsle(grid, mode="u")
         selection.select(grid, "MidsideNodes", 0, mode="r")
         selection.set_value_on_selection(grid, "_PHI", 0.0)
-        # 2. Its cut: the edges of its layer; planar edges _T = 0; crossing edges (vertical, midside at zc + 0.125,
-        #    all oriented along +z) free and coupled. Series: the same ids for both cuts (one DOF); parallel: ids of
-        #    their own (base 0 for the lower ring, 3 for the upper).
-        base = 0 if connection == "series" else 3 * k
-        selection.select(grid, "TYPE", layer, location="elem"); selection.nsle(grid)
-        selection.select(grid, "MidsideNodes", 1, mode="r")
-        selection.set_value_on_selection(grid, "_T", 0.0, 2)
-        selection.select_pos(grid, 2, (zc + 0.125 - tol, zc + 0.125 + tol), mode="r")
-        selection.set_value_on_selection(grid, "_T", np.nan, 2)
-        selection.set_value_on_selection(grid, "CP_0", base + 1)
-        crossing = selection.selected_ids(grid)
-        for face, z in ((base + 2, zc), (base + 3, zc + 0.25)):      # the corner nodes of the two faces of the layer
-            selection.select(grid, "TYPE", layer, location="elem"); selection.nsle(grid)
-            selection.select(grid, "MidsideNodes", 0, mode="r")
-            selection.select_pos(grid, 2, (z - tol, z + tol), mode="r")
-            selection.set_value_on_selection(grid, "CP_0", face)
-        couplings.update({base + 1: ["T"], base + 2: ["T"], base + 3: ["T"]})
+        # 2. Its cut: the cells of its layer and the points of the lower face of the layer. Series: the same coupling id
+        #    for both cuts (one DOF, one current); parallel: ids of their own.
+        selection.select(grid, "TYPE", layer, location="elem")
+        selection.select_pos(grid, 2, (zc - tol, zc + tol))
+        cuts.append(cut.cut(pytec3d.model, coupling_id=cuts[0].coupling_id if connection == "series" and cuts else None))
         # 3. The voltage: VLTG on one crossing midside node of the cut DOF (series: once, for the whole loop).
         if connection == "parallel" or k == 0:
-            selection.select(grid, "ID", int(crossing[0]))
-            selection.set_value_on_selection(grid, "VLTG", V0)
-    pytec3d.model.add_dof_couplings(couplings)
+            selection.select(grid, "ID", int(cuts[k].crossing[0]))
+            selection.set_value_on_selection(grid, "VLTG", cuts[k].sign[0] * V0)
     # 4. The box: PHI = 0 (no applied field).
     selection.select_all(grid); selection.nsel_ext(grid)
     selection.set_value_on_selection(grid, "_PHI", 0.0)
