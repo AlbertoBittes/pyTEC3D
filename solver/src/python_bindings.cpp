@@ -41,7 +41,7 @@ namespace
 {
     /// Version of the interface between the Python package and this module (the model input dict, the Session
     /// methods); pytec3d checks it when it imports the module.
-    constexpr int kInterfaceVersion = 4;
+    constexpr int kInterfaceVersion = 5;
 
     /** @brief On several ranks, logs the error and aborts all ranks; in a serial run the exception goes on to Python. */
     void abort_if_parallel(const char *context, const char *what)

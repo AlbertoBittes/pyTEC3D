@@ -34,7 +34,7 @@ LOGGER = get_logger("pytec3d.solver")
 #: Name of the compiled solver module (pybind11 extension, distribution ``pytec3d-solver``).
 BACKEND_MODULE = "pytec3d_solver.pytec3d_solver"
 #: Version of the interface with the solver module (its ``INTERFACE_VERSION``): the model input, the Session methods.
-SOLVER_INTERFACE_VERSION = 4
+SOLVER_INTERFACE_VERSION = 5
 
 #: Default solver settings. ``linear``: the PETSc KSP (a direct factorization with MUMPS by default), used alone
 #: or inside each Newton iteration. ``nonlinear``: the libMesh Newton solver of the models with nonlinear laws.

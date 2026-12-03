@@ -198,7 +198,7 @@ outputs:
             - pytec3d_solver.pytec3d_solver
           pip_check: false
       - script:
-          - python -c "import pytec3d_solver.pytec3d_solver as m; assert m.INTERFACE_VERSION == 4, m.INTERFACE_VERSION; print(sorted(m.registries()['element_types']))"
+          - python -c "import pytec3d_solver.pytec3d_solver as m; assert m.INTERFACE_VERSION == 5, m.INTERFACE_VERSION; print(sorted(m.registries()['element_types']))"
     about:
       summary: pyTEC3D C++ solver (libMesh, PETSc / MUMPS, MPI) and its Python module pytec3d_solver
       license: GPL-3.0-or-later
