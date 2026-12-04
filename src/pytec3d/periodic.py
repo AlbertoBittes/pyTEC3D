@@ -201,4 +201,4 @@ def match(points: np.ndarray, targets: np.ndarray, tolerance: float) -> np.ndarr
     return best
 
 
-__all__ = ["Periodic", "PeriodicBoundary"]
+__all__ = ["Periodic", "PeriodicBoundary", "identify", "match"]
