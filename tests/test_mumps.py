@@ -1,5 +1,5 @@
-"""MUMPS out of core: a factorization that does not fit in memory is done again with the factors on disk (needs the
-installed solver)."""
+"""MUMPS options: out of core when a factorization does not fit in memory, block low-rank (needs the installed
+solver)."""
 
 import numpy as np
 import pytest
@@ -11,8 +11,11 @@ from grids import hex20  # noqa: E402
 from pytec3d import Solver, mesh, tree_gauge  # noqa: E402
 
 
-def solve(tmp_path, monkeypatch, petsc_options):
-    """A coil in a cube of 16^3 cells, AVA3D_edge, static: about 13 MB of factors in core, 4 MB out of core."""
+def solve(tmp_path, monkeypatch, petsc_options=None, linear=None):
+    """A coil in a cube of 16^3 cells, AVA3D_edge, static: about 13 MB of factors in core, 4 MB out of core.
+
+    Returns B, the factorization report, and the report of a second solve with the default settings.
+    """
     tmp_path.mkdir()
     monkeypatch.chdir(tmp_path)
     grid = hex20(16)
@@ -35,7 +38,7 @@ def solve(tmp_path, monkeypatch, petsc_options):
     mesh.array_values(grid, "_A", "node")[edges[boundary[edges] & boundary[start] & boundary[end]], 2] = 0.0
     tree_gauge.tree_gauge(grid, start_surface_point_ids=np.flatnonzero(boundary))
     solver.time_step.update(time=1.0, transient_effects=False)
-    solver.solver_settings = {"petsc_options": petsc_options}
+    solver.solver_settings = {"petsc_options": petsc_options or {}, "linear": linear or {}}
     solver.load_model_into_solver()
     with solver:
         solver.solve()
@@ -57,3 +60,28 @@ def test_out_of_core_after_running_out_of_memory(tmp_path, monkeypatch):
     assert again["memory_max_mb"] == in_core["memory_max_mb"]
     np.testing.assert_allclose(b, b_in_core, rtol=0, atol=1e-10 * np.abs(b_in_core).max())
     assert not any(p.is_file() for p in (tmp_path / "out").iterdir() if "mumps" in p.name.lower())
+
+
+def test_block_low_rank(tmp_path, monkeypatch):
+    b_exact, *_ = solve(tmp_path / "exact", monkeypatch)
+    b_blr, *_ = solve(tmp_path / "blr", monkeypatch, linear={"block_low_rank": True})
+    gmres = {"block_low_rank": True, "ksp_type": "gmres", "relative_tolerance": 1e-12, "absolute_tolerance": 1e-30}
+    b_gmres, *_ = solve(tmp_path / "gmres", monkeypatch, linear=gmres)
+    scale = np.abs(b_exact).max()
+    # compressed factors: close, not exact; GMRES corrects them
+    assert 1e-14 * scale < np.abs(b_blr - b_exact).max() < 1e-5 * scale
+    np.testing.assert_allclose(b_gmres, b_exact, rtol=0, atol=1e-10 * scale)
+
+
+def test_block_low_rank_needs_mumps():
+    from pytec3d import solver as solver_module
+    from pytec3d.errors import ValidationError
+    from pytec3d.validation import check_solver_settings
+
+    settings = {**solver_module.DEFAULT_SOLVER_SETTINGS}
+    settings["linear"] = {**settings["linear"], "block_low_rank": True, "factor_solver_type": None}
+    with pytest.raises(ValidationError, match="block_low_rank needs factor_solver_type 'mumps'"):
+        check_solver_settings(settings)
+    settings["linear"]["block_low_rank"] = "yes"
+    with pytest.raises(ValidationError, match="block_low_rank"):
+        check_solver_settings(settings)

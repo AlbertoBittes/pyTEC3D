@@ -49,6 +49,7 @@ DEFAULT_SOLVER_SETTINGS: dict[str, Any] = {
         "max_iterations": 100,
         "initial_guess_nonzero": False,
         "factor_solver_type": "mumps",  # of auto / lu / cholesky; None for the PETSc default
+        "block_low_rank": False,  # MUMPS compresses the factors: faster, approximate unless ksp_type is gmres
     },
     "nonlinear": {
         "max_iterations": 50,

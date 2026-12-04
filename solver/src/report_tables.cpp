@@ -490,7 +490,8 @@ namespace pytec3d::report
             .row({"Divergence tolerance", linear.divergence_tolerance > 0 ? scientific(linear.divergence_tolerance)
                                                                           : "PETSc default"})
             .row({"Maximum iterations", std::to_string(linear.max_iterations)})
-            .row({"Initial guess", linear.initial_guess_nonzero ? "previous solution" : "zero"});
+            .row({"Initial guess", linear.initial_guess_nonzero ? "previous solution" : "zero"})
+            .row({"Block low-rank (MUMPS)", linear.block_low_rank ? "on, precision 1e-10" : "off"});
         if (nonlinear)
         {
             const NewtonSettings &newton = settings.nonlinear;

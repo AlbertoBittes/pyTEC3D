@@ -114,7 +114,8 @@ def check_solver_settings(settings: Mapping[str, Any]) -> None:
 
     * ``linear``: ``ksp_type`` and ``pc_type`` names of :data:`KSP_TYPES` and :data:`PC_TYPES`; tolerances finite
       and > 0, the absolute one not above the relative one; ``divergence_tolerance`` None or > 0;
-      ``max_iterations`` >= 1; ``initial_guess_nonzero`` a bool; ``factor_solver_type`` None or a name;
+      ``max_iterations`` >= 1; ``initial_guess_nonzero`` and ``block_low_rank`` bools; ``factor_solver_type`` None
+      or a name, ``mumps`` with ``block_low_rank``;
     * ``nonlinear``: ``max_iterations`` >= 1; tolerances finite and >= 0; ``minimum_step_length`` in (0, 1];
       ``linear_tolerance_multiplier`` > 0; the switches bools;
     * ``petsc_options``: names starting with "-", values strings or numbers.
@@ -169,10 +170,12 @@ def check_solver_settings(settings: Mapping[str, Any]) -> None:
     if linear.get("divergence_tolerance") is not None:
         positive(linear, "linear", "divergence_tolerance")
     integer(linear, "linear", "max_iterations")
-    flags(linear, "linear", ("initial_guess_nonzero",))
+    flags(linear, "linear", ("initial_guess_nonzero", "block_low_rank"))
     factor = linear.get("factor_solver_type")
     if factor is not None and (not isinstance(factor, str) or not factor):
         problems.append(f"linear.factor_solver_type must be a name (e.g. 'mumps') or None, got {factor!r}.")
+    if linear.get("block_low_rank") is True and factor != "mumps":
+        problems.append(f"linear.block_low_rank needs factor_solver_type 'mumps', got {factor!r}.")
 
     nonlinear = group("nonlinear")
     integer(nonlinear, "nonlinear", "max_iterations")

@@ -28,13 +28,14 @@ struct LinearSolverSettings
     int max_iterations = 100;
     bool initial_guess_nonzero = false;
     std::string factor_solver_type = "mumps"; ///< Of the lu and cholesky preconditioners; empty: the PETSc default.
+    bool block_low_rank = false; ///< MUMPS compresses the factors (BLR, ICNTL(35) = 1, precision CNTL(7) = 1e-10).
 
     bool operator==(const LinearSolverSettings &other) const
     {
         return ksp_type == other.ksp_type && pc_type == other.pc_type && relative_tolerance == other.relative_tolerance &&
                absolute_tolerance == other.absolute_tolerance && divergence_tolerance == other.divergence_tolerance &&
                max_iterations == other.max_iterations && initial_guess_nonzero == other.initial_guess_nonzero &&
-               factor_solver_type == other.factor_solver_type;
+               factor_solver_type == other.factor_solver_type && block_low_rank == other.block_low_rank;
     }
     bool operator!=(const LinearSolverSettings &other) const { return !(*this == other); }
 };

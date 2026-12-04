@@ -24,6 +24,7 @@ libMesh (:libmesh:`NewtonSolver`) [Kirk2006]_.
            "max_iterations": 100,        # integer >= 1
            "initial_guess_nonzero": False,
            "factor_solver_type": "mumps",  # package of auto / lu / cholesky; None for the PETSc default
+           "block_low_rank": False,      # MUMPS compresses the factors; see "Large models"
        },
        "nonlinear": {                    # libMesh Newton solver (models with nonlinear laws)
            "max_iterations": 50,
@@ -144,12 +145,12 @@ unknowns), 8 MPI processes, one static and one transient step:
      - 19.5
      - 16.7
      - (reference)
-   * - block low-rank (BLR)
+   * - ``block_low_rank`` (``preonly``)
      - 11.8
      - 11.9
      - 14.3
      - 2e-7
-   * - BLR + GMRES (2-3 iterations)
+   * - ``block_low_rank`` + ``gmres`` (2-3 iterations)
      - 11.8
      - 13.2
      - 14.1
@@ -170,16 +171,23 @@ unknowns), 8 MPI processes, one static and one transient step:
      -
      -
 
-**Block low-rank (BLR).** MUMPS compresses the blocks of the factors that carry little information, to a precision
-you choose. This saves time and memory, but the solution is no longer exact to rounding: precision 1e-10 changed B by
-2e-7, and 1e-8 changed it by 6e-5. Add a few GMRES iterations with the compressed factors as preconditioner and the
-result is exact again, at little cost:
+**Block low-rank (BLR).** ``"block_low_rank": True`` makes MUMPS compress the blocks of the factors that carry
+little information, to a precision of 1e-10. This saves time and memory, but the solution is no longer exact to
+rounding: B changed by 2e-7 in the test above (at precision 1e-8, set with ``"-mat_mumps_cntl_7": "1e-8"``, by 6e-5).
+
+Getting the exact result back is your job: choose GMRES as the KSP. GMRES then uses the compressed factors as a
+preconditioner and corrects the solution in 2-3 iterations, at little cost. With the default ``preonly`` nothing
+corrects it:
 
 .. code-block:: python
 
     solver.solver_settings = {
-        "linear": {"ksp_type": "gmres", "relative_tolerance": 1e-12, "absolute_tolerance": 1e-30},
-        "petsc_options": {"-mat_mumps_icntl_35": "1", "-mat_mumps_cntl_7": "1e-10"},
+        "linear": {
+            "block_low_rank": True,
+            "ksp_type": "gmres",           # your choice: corrects the compressed factors
+            "relative_tolerance": 1e-12,
+            "absolute_tolerance": 1e-30,
+        },
     }
 
 The iterative refinement of MUMPS itself (``-mat_mumps_icntl_10``) did not improve the result in this test.

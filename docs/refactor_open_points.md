@@ -237,12 +237,12 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
   80^3 HEX20, AVA3D_edge, 1.6 million unknowns, 8 processes: analysis 11.7 s, factorization 19.5 s, 16.7 GB.
   - Block low-rank (`-mat_mumps_icntl_35 1`, `-mat_mumps_cntl_7 1e-10`): factorization 11.9 s, 14.3 GB, B changes by
     2e-7 (1e-8: 6e-5). With GMRES (rtol 1e-12) around it, 2-3 iterations: 13.2 s, B exact to 1e-12. MUMPS's own
-    iterative refinement (ICNTL(10)) changed nothing. Not on by default (results change, and small models gain
-    nothing): could become the default for large models.
+    iterative refinement (ICNTL(10)) changed nothing. Setting `linear.block_low_rank` (default False, precision
+    1e-10); choosing `ksp_type` gmres to correct it is the user's job (user, 2026-12-04).
   - Parallel ordering (ICNTL(28) = 2): analysis 3-5x faster, but worse orderings: ParMETIS 27 s and 18.8 GB,
     PT-Scotch 44 s and 25 GB per factorization. A loss at 8 processes; not on by default.
   - Out of core: done again automatically when MUMPS reports INFOG(1) = -13 or -19 (`ReducedPetscLinearSolver`,
-    test `tests/test_out_of_core.py`), files in the working folder, not /tmp. Reliable only with a memory budget
+    test `tests/test_mumps.py`), files in the working folder, not /tmp. Reliable only with a memory budget
     (ICNTL(23)): without it the system may kill the process before MUMPS sees an error (-13 could not be produced
     with ulimit: PETSc's own allocations fail first). With a budget MUMPS takes more than it needs (3 GB of 5 GB for
     a 1 GB factorization), so pyTEC3D does not set one by itself. Not measured on a large model.

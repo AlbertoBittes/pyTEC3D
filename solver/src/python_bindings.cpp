@@ -303,6 +303,7 @@ namespace
                 l.divergence_tolerance = group["divergence_tolerance"].cast<double>();
             l.max_iterations = setting(group, "max_iterations", l.max_iterations);
             l.initial_guess_nonzero = setting(group, "initial_guess_nonzero", l.initial_guess_nonzero);
+            l.block_low_rank = setting(group, "block_low_rank", l.block_low_rank);
             if (group.contains("factor_solver_type"))
                 l.factor_solver_type = group["factor_solver_type"].is_none() ? std::string()
                                                                              : group["factor_solver_type"].cast<std::string>();

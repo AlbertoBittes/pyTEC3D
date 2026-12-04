@@ -72,7 +72,8 @@ bool PetscSolverConfiguration::set_settings(const SolverSettings &settings)
 
 namespace
 {
-    constexpr PetscInt kMumpsOrderingMetis = 5; ///< ICNTL(7) of MUMPS
+    constexpr PetscInt kMumpsOrderingMetis = 5;   ///< ICNTL(7) of MUMPS
+    constexpr PetscReal kBlockLowRankPrecision = 1e-10; ///< CNTL(7) of MUMPS: the precision of the compressed blocks
 }
 
 void PetscSolverConfiguration::configure_solver()
@@ -134,16 +135,30 @@ void PetscSolverConfiguration::configure_solver()
         CHKERRABORT(comm, ierr);
 
         // MUMPS orders small and mid-size symmetric matrices with a quick method that gives worse factors than METIS.
-        // The option -mat_mumps_icntl_7, read when the matrix is factorized, has the last word.
-        if (linear.pc_type == kAutoPcType && pc_wanted == PCCHOLESKY)
+        // Block low-rank: MUMPS compresses the factors; the solution is then approximate (about 1e-7 on B), unless an
+        // iterative KSP (gmres) corrects it. The options -mat_mumps_icntl_7 / _35 and -mat_mumps_cntl_7, read when
+        // the matrix is factorized, have the last word.
+        const bool metis = linear.pc_type == kAutoPcType && pc_wanted == PCCHOLESKY;
+        const bool mumps = linear.factor_solver_type == MATSOLVERMUMPS;
+        if (mumps && (metis || linear.block_low_rank))
         {
             Mat factor = nullptr;
             ierr = PCFactorSetUpMatSolverType(petsc_linear_solver->pc());
             CHKERRABORT(comm, ierr);
             ierr = PCFactorGetMatrix(petsc_linear_solver->pc(), &factor);
             CHKERRABORT(comm, ierr);
-            ierr = MatMumpsSetIcntl(factor, 7, kMumpsOrderingMetis);
-            CHKERRABORT(comm, ierr);
+            if (metis)
+            {
+                ierr = MatMumpsSetIcntl(factor, 7, kMumpsOrderingMetis);
+                CHKERRABORT(comm, ierr);
+            }
+            if (linear.block_low_rank)
+            {
+                ierr = MatMumpsSetIcntl(factor, 35, 1);
+                CHKERRABORT(comm, ierr);
+                ierr = MatMumpsSetCntl(factor, 7, kBlockLowRankPrecision);
+                CHKERRABORT(comm, ierr);
+            }
         }
     }
 
