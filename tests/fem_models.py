@@ -12,7 +12,7 @@ from pytec3d.model import Model  # noqa: E402
 
 
 def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=None,
-                    n=2, periodic=None, vertices=None, lz=1.0, frame=None, axis=None):
+                    n=2, periodic=None, vertices=None, lz=1.0, frame=None):
     """n x n (x n) cells of the unit square (cube): MATERIAL 2 (the second domain) on the elements with x < 0.5,
     MATERIAL 1 elsewhere (the domains added to the materials of @p data). Loaded with the formulation @p element_type
     (None: not loaded), @p order and the out-of-plane length @p lz. @p frame: a coordinate system
@@ -42,8 +42,16 @@ def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", 
         selection.select_all(model, "elem")
         selection.set_coordinate_system(model, frame)
     if element_type is not None:
-        model._load(element_type, order, lz, axis=axis)
+        model._load(element_type, order, lz)
     return model
+
+
+def h1_vector_potential():
+    """Elem8 with A in H1 components (x, y, z blocks), as a test-only type: no shipped formulation has a 3D H1 vector
+    field, their component blocks are tested on it."""
+    from pytec3d import _library
+    d = _library.Parser.resolve(_library.Library.json("element_types.json")["element_types"])["Elem8"]
+    return _library.Library.parse({"Elem99": {**d, "dof_fields": {**d["dof_fields"], "A": {"fec": "H1"}}}})["Elem99"]
 
 
 def element_centres(mesh):
@@ -88,8 +96,7 @@ def fix(model, block, attributes, value):
 
 def project(forms, fields):
     """The true DOF block vector of the given fields: name -> function of x (a 3-vector for vector fields; H1
-    components take their entry: the cylindrical components r, phi, z of a 3D axisymmetric type the projections on
-    e_r, e_phi and the axis of the formulation)."""
+    components take their entry)."""
     x = forms.layout.vector()
     data = x.GetDataArray()
     dim = forms.dim
@@ -101,22 +108,14 @@ def project(forms, fields):
         if b.field.fec in ("ND", "RT"):
             gf.ProjectCoefficient(_Vector(lambda p, f=f: f(p)[:dim], dim))
         else:
-            axis = forms.model.loaded.axis if forms.model.element_type.axisymmetric and dim == 3 else None
-            gf.ProjectCoefficient(_Scalar(lambda p, f=f, c=b.component, a=axis: _component(f(p), c, p, a)))
+            gf.ProjectCoefficient(_Scalar(lambda p, f=f, c=b.component: _component(f(p), c)))
         data[b.offset:b.offset + b.size] = b.restrict(gf.GetTrueDofs())   # (a reduced field: its unknowns)
     return x
 
 
-def _component(value, label, p, axis=None):
+def _component(value, label):
     if not label:
         return value
-    if axis is not None:   # cylindrical components about the axis (origin, direction)
-        origin, a = axis
-        d = np.asarray(p, dtype=float) - origin
-        radial = d - np.dot(d, a) * a
-        e_r = radial / np.linalg.norm(radial)
-        e = {"r": e_r, "phi": np.cross(a, e_r), "z": a}[label]
-        return float(np.dot(value, e))
     return value["xyz".index(label)]
 
 

@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, project
+from fem_models import cartesian_model, h1_vector_potential, project
 
 from pytec3d._coefficients import Coefficients
 from pytec3d._forms import Forms
@@ -24,8 +24,9 @@ def _setup(dim, element_type, data, **kw):
     return model, forms, Outputs(model._layout, forms.coefficients)
 
 
-@pytest.mark.parametrize("element_type", [6, 8])   # nodal, edge A
+@pytest.mark.parametrize("element_type", ["H1", 8])   # nodal (test-only type), edge A
 def test_flux_density_field_strength_and_electric_field(element_type):
+    element_type = h1_vector_potential() if element_type == "H1" else element_type
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": 1e-7}}}
     model, forms, outputs = _setup(3, element_type, data)
     etype = model.element_type
@@ -70,7 +71,7 @@ def test_projection_recovers_its_space(vertices):
     from pytec3d._coefficients import Coefficients
     from pytec3d._mfem import mfem
     from pytec3d._outputs import Projection
-    model = cartesian_model(3, 6, order=2, domains=("NON_CONDUCTING",) * 2,
+    model = cartesian_model(3, 8, order=2, domains=("NON_CONDUCTING",) * 2,
                             data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}, vertices=vertices)
     coefficients = Coefficients(model)
     projection = Projection(model, coefficients)

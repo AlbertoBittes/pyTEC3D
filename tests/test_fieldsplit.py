@@ -3,12 +3,12 @@ A-V, T-PHI, and A with the circuit scalars VOLT, EMF (one unknown per coil)."""
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, fix, project, step
+from fem_models import cartesian_model, fix, step
 
 from pytec3d import selection as sel
 from pytec3d._fieldsplit import FieldSplit
 from pytec3d._mfem import MPI, mfem
-from pytec3d.system import LinearSystem, NonlinearSystem
+from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
 
@@ -26,24 +26,6 @@ def _residual(system):
     A.Mult(x, r)
     r.GetDataArray()[:] -= b.GetDataArray()
     return _norm(r) / _norm(b)
-
-
-@pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
-def test_nodal_a_v(cls):
-    """A (H1) fixed to (0, 0, x) on the boundary, V fixed to 3 on a conductor face: grad V = 0, A = (0, 0, x)."""
-    model = cartesian_model(3, 6, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}}, n=2)
-    for c in "xyz":
-        fix(model, f"A_{c}", [1, 2, 3, 4, 5, 6], lambda p, c=c: p[0] if c == "z" else 0.0)
-    fix(model, "V", [5], 3.0)                     # x = 0: a face of the conductor x < 0.5
-    system = cls.of(model)
-    assert [r[0] for r in FieldSplit.field_ranges(system)] == ["A", "V"]
-    step(system)
-    xe = project(system.forms, {"A": lambda p: np.array([0.0, 0.0, p[0]]), "V": lambda p: 3.0}).GetDataArray()
-    active = np.ones(model._layout.size, dtype=bool)
-    v = model._layout.block("V")
-    active[v.offset + v.inactive_tdofs] = False                       # V is zero outside the conductor
-    err = np.abs(system.x.GetDataArray() - xe)[active].max(initial=0.0)
-    assert MPI.COMM_WORLD.allreduce(float(err), op=MPI.MAX) <= 1e-8
 
 
 def test_planar_t_phi_step():

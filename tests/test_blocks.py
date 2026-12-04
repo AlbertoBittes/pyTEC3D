@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 from fem_models import cartesian_model as _model
+from fem_models import h1_vector_potential
 
 from pytec3d._mfem import MPI, mfem
 from pytec3d.errors import LayoutError, ModelError
@@ -15,7 +16,7 @@ def _global(layout):
 
 
 def test_h1_components_share_a_space_and_restricted_fields_keep_their_active_dofs():
-    layout = _model(3, 6)._layout
+    layout = _model(3, h1_vector_potential())._layout
     # V exists on the conductor half (x < 0.5) only: the 9 vertices of the plane x = 1 are inactive, not unknowns
     assert _global(layout) == [("A_x", 27, 0), ("A_y", 27, 0), ("A_z", 27, 0), ("V", 18, 0)]
     v = layout.block("V")
@@ -46,7 +47,7 @@ def test_model_errors_and_scalar_dofs():
     with pytest.raises(ModelError, match="has no domain"):
         _model(3, 13, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"))
     # scalar DOFs: one unknown per instance (the coil: material 2), its prolongation from the 4 coil elements
-    layout = _model(3, 6, domains=("NON_CONDUCTING", "STRANDED_COIL"))._layout
+    layout = _model(3, 8, domains=("NON_CONDUCTING", "STRANDED_COIL"))._layout
     volt = layout.block("VOLT")
     assert volt.field.scalar and _global(layout)[-2:] == [("VOLT", 1, 0), ("EMF", 1, 0)]
     assert volt.field.instances == (2,) and volt.prolongation.NNZ() == 4   # (global count)

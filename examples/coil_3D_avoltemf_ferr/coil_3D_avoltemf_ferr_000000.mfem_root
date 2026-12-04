@@ -5,7 +5,7 @@
    "domains": 1,
    "mesh": {
     "format": "0",
-    "path": "coil_3D_avoltemf_edge_ferr_000000/mesh.%06d",
+    "path": "coil_3D_avoltemf_ferr_000000/mesh.%06d",
     "tags": {
      "max_lods": "32",
      "spatial_dim": "3",

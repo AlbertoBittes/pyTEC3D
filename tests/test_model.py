@@ -60,10 +60,10 @@ def test_model_data_sections():
 
 def test_material_parameters():
     data = {"materials": {"1": {"mur": 2.0}, "2": {"mur": np.diag([1.0, 2.0, 3.0]).tolist(), "rho": 1e-7}}}
-    model = cartesian_model(3, 6, data=data)
+    model = cartesian_model(3, 8, data=data)
     p1, p2 = (model._region_parameters(r) for r in model._regions)
     assert np.allclose(p1["mur"], 2 * np.eye(3)) and np.allclose(p1["M"], 0.0)      # number: isotropic; default
-    assert "rho" not in p1   # (NON_CONDUCTING: no rho in Elem6)
+    assert "rho" not in p1   # (NON_CONDUCTING: no rho in Elem8)
     assert np.allclose(p2["mur"], np.diag([1.0, 2.0, 3.0]))
     assert np.isclose(p2["rho"], 1e-7 * np.eye(3)).all()
     assert not model._frames.any()   # no frame set: the global system

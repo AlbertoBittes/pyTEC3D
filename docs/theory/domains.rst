@@ -103,7 +103,7 @@ Unknowns of each domain
 
    * - Domain
      - ``Elem0 / Elem1`` (2D)
-     - ``Elem6 / Elem7``, ``Elem8`` (3D)
+     - ``Elem8``, ``Elem11`` (3D)
    * - ``NON_CONDUCTING``, ``SOFT_MAGNETIC``, ``HARD_MAGNETIC``
      - :math:`A_z`
      - :math:`\mathbf{A}`
@@ -144,7 +144,7 @@ The scalar-potential element types (:ref:`theory-potentials`) take a subset of t
 
 ``CIRCUIT_COUPLED_CONDUCTOR`` and ``STRANDED_COIL`` are not domains of these types.
 
-In the time-integrated element types (Elem2, Elem3, Elem9 - Elem11) the electric unknowns :math:`V`, ``VOLT`` and ``EMF`` are replaced
+In the time-integrated element types (Elem2, Elem3, Elem11) the electric unknowns :math:`V`, ``VOLT`` and ``EMF`` are replaced
 by their time integrals (:ref:`theory-timint`). Each element type lists the domains it accepts (``"domains"`` in
 ``element_types.json``); a model with a material whose domain the element type does not have is rejected when it
 is loaded.

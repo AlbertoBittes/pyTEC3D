@@ -76,8 +76,6 @@ class Loaded:
     order: int
     #: ``lz`` of the 2D formulations.
     out_of_plane_length: float
-    #: The axis of a 3D axisymmetric formulation: (origin, unit direction).
-    axis: tuple[np.ndarray, np.ndarray] = (np.zeros(3), np.array([0.0, 0.0, 1.0]))
 
 
 class Model:
@@ -441,7 +439,7 @@ class Model:
         self._source = None
 
     def _load(self, element_type: str | int | _library.ElementType, order: int = 1,
-              out_of_plane_length: float = 1.0, comm: Any = None, axis: Any = None) -> None:
+              out_of_plane_length: float = 1.0, comm: Any = None) -> None:
         """Load the model into a system (System.load_model). Once. Collective.
 
         The formulation, order and out-of-plane length are fixed; the materials and the coordinate systems are frozen;
@@ -454,8 +452,6 @@ class Model:
             out_of_plane_length: ``lz`` of the 2D formulations (the length of a planar model, the fraction of the
                 revolution of an axisymmetric one, 1: 360 degrees).
             comm: The communicator a serial model is distributed over; default: COMM_WORLD.
-            axis: The axis of a 3D axisymmetric formulation, a cylindrical coordinate system (object or dict: its
-                origin and local z axis); default: the global z axis.
 
         Raises:
             ModelError: If the model is loaded already, the formulation's dimension is not the mesh's, the order is
@@ -477,7 +473,7 @@ class Model:
                 raise ModelError(f"MATERIAL {r.material}: {etype.name} has no domain {r.domain} (domains: "
                                  f"{', '.join(sorted(etype.supported_domains))})")
         self.data = self._freeze(self.data)
-        self.loaded = Loaded(etype, int(order), float(out_of_plane_length), self._axis(axis))
+        self.loaded = Loaded(etype, int(order), float(out_of_plane_length))
         for name, p in etype.parameters.items():
             if p.source == "element" and any(r.domain in p.domains for r in self._regions) \
                     and not self.has_array(name):
@@ -630,17 +626,6 @@ class Model:
         self._frame_field.GetDataArray()[np.asarray(elements, dtype=bool)] = index
 
     # ---- internal: model data helpers --------------------------------------------------------------------------------
-
-    @staticmethod
-    def _axis(spec: Any) -> tuple[np.ndarray, np.ndarray]:
-        """(origin, unit direction) of an axis given as a cylindrical coordinate system (object or dict; None: z)."""
-        if spec is None:
-            return np.zeros(3), np.array([0.0, 0.0, 1.0])
-        if not hasattr(spec, "local_to_global_cart"):
-            from .coordinate_system import CoordinateSystem
-            spec = CoordinateSystem.from_dict(spec)
-        direction = np.asarray(spec.local_to_global_cart, dtype=float)[:, 2]
-        return np.asarray(spec.origin, dtype=float), direction / np.linalg.norm(direction)
 
     @staticmethod
     def _domain(materials: Mapping[str, Any], material: int) -> str:

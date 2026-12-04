@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any
 
 import numpy as np
 
@@ -46,9 +46,6 @@ class Condition:
 
 class BoundaryConditions:
     """The essential boundary conditions of a loaded model (see the module documentation)."""
-
-    #: The cylindrical component labels (the vector H1 fields of axisymmetric 3D formulations).
-    CYLINDRICAL: ClassVar[tuple[str, ...]] = ("r", "phi", "z")
 
     def __init__(self, model: Any) -> None:
         """Create the boundary conditions of a model, none set.
@@ -252,10 +249,7 @@ class BoundaryConditions:
 
     @classmethod
     def component_index(cls, label: str) -> int:
-        """The index of a component label in a 3D value (``"z"`` 2; ``"xy"`` 1 of a flattened tensor; the
-        cylindrical ``"r"``, ``"phi"``, ``"z"`` of a value given in cylindrical components: 0, 1, 2)."""
-        if label in cls.CYLINDRICAL:
-            return cls.CYLINDRICAL.index(label)
+        """The index of a component label in a 3D value (``"z"`` 2; ``"xy"`` 1 of a flattened tensor)."""
         k = 0
         for axis in label:
             k = 3 * k + "xyz".index(axis)

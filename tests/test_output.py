@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, project
+from fem_models import cartesian_model, h1_vector_potential, project
 
 from pytec3d._mfem import MPI
 from pytec3d._output import Writer
@@ -22,7 +22,7 @@ def _components(gf, n):
 
 
 def test_vector_potential_and_constant_flux_density(tmp_path):
-    model = cartesian_model(3, 6, data=DATA)
+    model = cartesian_model(3, h1_vector_potential(), data=DATA)
     system = LinearSystem.of(model)
     system.x.GetDataArray()[:] = project(system.forms, {"A": lambda p: np.array([-p[1], p[0], 0.0]) / 2}) \
         .GetDataArray()

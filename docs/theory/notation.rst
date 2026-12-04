@@ -38,7 +38,7 @@ Fields
    * - :math:`v=\int_0^tV\,dt`
      - ``V`` (time-integrated types)
      - V s
-     - Time-integrated potential of the time-integrated element types (Elem2, Elem3, Elem9 - Elem11).
+     - Time-integrated potential of the time-integrated element types (Elem2, Elem3, Elem11).
    * - :math:`\mathrm{VOLT}`, :math:`\mathrm{EMF}`
      - ``VOLT``, ``EMF``
      - V

@@ -1072,3 +1072,8 @@ Verification (all orders 1-2, 2-8 ranks):
     rounded to 8 digits) whatever the tolerance; PyMFEM `GetElementTransformation(e)` returns a new object (keep it
     alive while an InverseElementTransformation uses it); the IntegrationPoint list of FindPoints points into an
     array freed with it (copy the points).
+
+## Roadmap (2026-12-04)
+
+The steps away from main's (APDL-era) user model: docs/roadmap.md. Step 1 done: nodal 3D A (Elem6, 7, 9, 10) and the
+3D cylindrical components removed; the notes above about them are history.

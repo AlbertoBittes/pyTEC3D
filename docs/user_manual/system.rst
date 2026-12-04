@@ -15,11 +15,9 @@ Newton's method on the nonlinear laws of the model data; both are a :class:`~pyt
 Formulation and order
 ---------------------
 
-The formulation is an element type of the element library (:doc:`element_library`): ``Elem0`` ... ``Elem13`` - 2D
-planar and axisymmetric A-V, their time-integrated variants, 2D and 3D T-phi, 3D A-V with nodal or edge A, 3D
-magnetostatics with a scalar potential. ``order`` is the order of the finite elements; ``out_of_plane_length`` the
-length of a planar 2D model, or the fraction of the revolution of an axisymmetric one (1: the whole ring); ``axis``
-the axis of a 3D axisymmetric formulation (a cylindrical coordinate system).
+The formulation is an element type of the element library (:doc:`element_library`): 2D planar and axisymmetric A-V,
+their time-integrated variants, 2D and 3D T-phi, 3D A-V with edge A, 3D magnetostatics with a scalar potential. ``order`` is the order of the finite elements; ``out_of_plane_length`` the length of a planar
+2D model, or the fraction of the revolution of an axisymmetric one (1: the whole ring).
 
 Steps
 -----
@@ -46,7 +44,7 @@ Steps
        system.solve()
 
 A transient step starts from the previous solution, extrapolated by its rates when ``extrapolate=True``. The
-time-integrated unknowns (Elem2, Elem3, Elem9 - Elem11) have no stiffness row: a static step fixes them to zero.
+time-integrated unknowns (Elem2, Elem3, Elem11) have no stiffness row: a static step fixes them to zero.
 
 Options
 -------

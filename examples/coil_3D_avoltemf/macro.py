@@ -1,5 +1,5 @@
 # =====================================================================================================================
-# coil_3D_avoltemf - 3D stranded coil and passive ring on a 30 degree cyclic sector (nodal A)
+# coil_3D_avoltemf - 3D stranded coil and passive ring on a 30 degree cyclic sector (edge A)
 # =====================================================================================================================
 #
 # What this example shows
@@ -7,15 +7,18 @@
 # The 3D counterpart of coil_2D_avoltemf: the same two rings, revolved about the y axis, modelled on a 30 degree sector
 # with cyclic symmetry. The lower ring is a multi-turn stranded coil fed through its terminals (its scalar unknowns
 # VOLT and EMF); the upper ring is a passive massive conductor whose eddy currents are computed with the electric
-# scalar potential V. It shows:
+# scalar potential V. The vector potential is discretized with first-order Nedelec (edge) elements, whose DOFs are the
+# circulations of A along the mesh edges; V, VOLT and EMF are nodal (Lagrange) or scalar. It shows:
 #   * selections in a cylindrical coordinate system (select_position with coordinate_system=...);
 #   * the frame of the coil's elements (set_coordinate_system, cylindrical about y, before loading): its winding
 #     direction T = (0, 1, 0) is the toroidal direction everywhere in the coil;
-#   * cyclic symmetry: the face theta = 0 identified with theta = 30 degrees (PeriodicBoundary, before loading), with A
-#     in cylindrical components (Elem7: A_r, A_phi, A_y continuous through the cut);
-#   * boundary attributes given to faces from a vertex selection (bsln + set_attribute), the conditions on them;
-#   * conditions on DOFs at vertices (the axis: A_r = A_phi = 0) and the grounding of the floating potential V of the
-#     passive ring (V = 0 at one vertex);
+#   * cyclic symmetry: the face theta = 0 identified with theta = 30 degrees (PeriodicBoundary, before loading); the
+#     circulations are scalars, continuous through the cut with no frame, and nothing is fixed on the axis;
+#   * boundary attributes given to faces from a vertex selection (bsln + set_attribute), the conditions on them: a
+#     condition on an edge field fixes its tangential component (A x n = 0 on the far faces);
+#   * no gauge: the edge space contains the gradients, whose part of A is undetermined - the system's preconditioner
+#     (AMS) handles them, and the outputs (B, E, J) do not depend on them;
+#   * the grounding of the floating potential V of the passive ring (V = 0 at one vertex);
 #   * the symmetry of a coil: the sector is 1/12 of the coil (symmetry = 12), the loads (CURR, VOLT) refer to the whole
 #     coil.
 #
@@ -34,15 +37,13 @@
 #     0.12566 m^3 (of the WHOLE coil, 2 pi 0.5 S), symmetry = 12 (the whole coil / the modelled part), T = (0, 1, 0) in
 #     the element frame (cylindrical: the toroidal direction)
 #   * 24: SOLID_CONDUCTOR, mur = 1, rho = 2e-8 Ohm m
-# Formulation: Elem7 (3D A-V, nodal A in cylindrical components about the axis of the system, a div(A) gauge; V in
-# the solid conductors; VOLT, EMF of the stranded coils), order 1.
+# Formulation: Elem8 (3D A-V, edge A, V in the solid conductors, VOLT and EMF of the stranded coils), order 1.
 #
 # Boundary conditions
-#   * Far field: A = 0 on the faces y = +-1 m and r = 1 m (boundary attribute 10, given by this macro).
-#   * Axis (r = 0): A_r = A_phi = 0 (A along the axis only).
+#   * Far field: tangential A = 0 on the faces y = +-1 m and r = 1 m (boundary attribute 10, given by this macro).
 #   * Cyclic symmetry: theta = 0 identified with theta = 30 degrees (A, V).
 #   * V = 0 at one vertex of the passive ring (its potential is otherwise defined up to a constant).
-# Loads and time history (theta = 1, dt = 1e-5 s): step 1 CURR = 100 A (the whole coil); step 2 VOLT = 10 kV.
+# Loads and time history (theta = 1, dt = 1e-3 s): step 1 CURR = 100 A (the whole coil); step 2 VOLT = 10 kV.
 # Results: output/coil_3D_avoltemf (ParaView: A, V, VOLT, EMF, B, H, Jt), coil_3D_avoltemf.log; the coil current
 # (from Jt), VOLT and EMF are printed.
 #
@@ -99,24 +100,21 @@ sel.nsle(model)
 ground = min(map(tuple, sel.positions(model, "vertex")[sel.selected(model, "vertex")]))
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 4. The system: Elem7, A in cylindrical components about the y axis; loading distributes the model
+# 4. The system: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem7", order=1, axis=CYL)
+system = LinearSystem("Elem8", order=1, rel_tol=1e-10)   # (1e-12, the default, is below the rounding floor here)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 5. The conditions: A = 0 on the far faces; on the axis A_r = A_phi = 0 (DOF values at its vertices); V = 0 at the
-#    grounding vertex
+# 5. The conditions: the tangential A = 0 on the far faces (no gauge: the system handles the gradients of the edge
+#    space); V = 0 at the grounding vertex
 # ---------------------------------------------------------------------------------------------------------------------
 sel.set_boundary_condition(system, "A", 0.0, boundary=FAR)
-sel.select_position(system, 0, (-TOL, TOL), coordinate_system=CYL, location="vertex")
-for component in ("r", "phi"):
-    sel.set_dof_value(system, "A", 0.0, location="vertex", component=component)
 sel.select_where(system, lambda p: np.linalg.norm(p - np.array(ground), axis=1) < TOL, location="vertex")
 sel.set_dof_value(system, "V", 0.0, location="vertex")
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 6. The time history (backward Euler): current driven, then voltage driven
+# 6. The time history (backward Euler, dt = 1e-3 s): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
 comm = system.model.comm
@@ -129,7 +127,7 @@ def mean(name: str, material: int, component=None) -> float:
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
-for n, (time, drive) in enumerate([(1e-5, {"CURR": 100.0}), (2e-5, {"VOLT": 1e4})], start=1):
+for n, (time, drive) in enumerate([(1e-3, {"CURR": 100.0}), (2e-3, {"VOLT": 1e4})], start=1):
     system.time_step["time"] = time
     if "CURR" in drive:
         sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)

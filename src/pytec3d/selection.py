@@ -1078,9 +1078,6 @@ class Readings:
     """The values of a system's solution and output fields read by the selections: at the quadrature points, as
     element means, at physical points, integrated over the selected elements. Made once per system."""
 
-    #: The cylindrical component labels (the vector H1 fields of axisymmetric 3D formulations).
-    CYLINDRICAL: ClassVar[tuple[str, ...]] = ("r", "phi", "z")
-
     def __init__(self, system: Any) -> None:
         """Create the readings of a system (its output fields and projections). Collective.
 
@@ -1148,9 +1145,9 @@ class Readings:
     def at(self, name: str, points: np.ndarray) -> np.ndarray:
         """A DOF field, block or output field at physical points (GSLIB). Collective.
 
-        A block on its own space; an H1 field from its blocks (3D values; the cylindrical components of an axisymmetric
-        formulation rotated to Cartesian; exact); another field or an output field on the L2 projection of its point
-        values, element by element (exact for polynomial fields; not on pyramids, whose H1 basis is rational).
+        A block on its own space; an H1 field from its blocks (3D values; exact); another field or an output field on
+        the L2 projection of its point values, element by element (exact for polynomial fields; not on pyramids, whose
+        H1 basis is rational).
 
         Args:
             name: The field, block or output field.
@@ -1178,8 +1175,7 @@ class Readings:
 
     def h1_field_at(self, name: str, points: np.ndarray) -> np.ndarray | None:
         """An H1 scalar or vector field at physical points from its blocks, each on its own space (exact), its 3D
-        values (Cartesian components as they are; the cylindrical components of an axisymmetric formulation rotated
-        with the frame at the points); None for the other fields (ND, RT, L2, tensors). Collective.
+        values; None for the other fields (ND, RT, L2, tensors). Collective.
 
         Args:
             name: The field.
@@ -1197,27 +1193,11 @@ class Readings:
         labels = [b.component for b in blocks]
         if labels == [""]:
             return PointLocator.probe(system.gridfunction(blocks[0].name), points)
-        if any(label not in ("x", "y", "z", *self.CYLINDRICAL) for label in labels):
+        if any(label not in ("x", "y", "z") for label in labels):
             return None
-        pts = np.zeros((len(points), 3))
-        pts[:, : points.shape[1]] = points[:, :3]
-        model = system.model
-        cylindrical = model.element_type.axisymmetric and model.mesh.Dimension() == 3
-        frame: dict[str, np.ndarray] = {}
-        if cylindrical:
-            origin, a = model.loaded.axis
-            d = pts - origin
-            radial = d - np.outer(d @ a, a)
-            r = np.linalg.norm(radial, axis=1)
-            e_r = np.divide(radial, r[:, None], out=np.zeros_like(radial), where=r[:, None] > 0)
-            frame = {"r": e_r, "phi": np.cross(a, e_r), "z": np.broadcast_to(a, pts.shape)}
         out = np.zeros((len(points), 3))
         for b in blocks:
-            v = PointLocator.probe(system.gridfunction(b.name), points)
-            if cylindrical:
-                out += v[:, None] * frame[b.component]
-            else:
-                out[:, "xyz".index(b.component)] += v
+            out[:, "xyz".index(b.component)] += PointLocator.probe(system.gridfunction(b.name), points)
         return out
 
     def integral(self, values: np.ndarray, elements: np.ndarray) -> np.ndarray:

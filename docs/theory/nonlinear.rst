@@ -49,9 +49,8 @@ with the differential reluctivity :math:`\nu_t` of :doc:`constitutive`. In the b
    -c_v\, K_{AU}^T & 0 & 0 & -K_{UU}
    \end{bmatrix},
 
-where only the first block depends on the state. With the time-integrated unknowns (Elem2, Elem3, Elem9 - Elem11) the coupling blocks
-move to the :math:`c_v` terms and the matrix is symmetric. In the nodal 3D types the gauge coefficient :math:`\nu_g` is
-also replaced by the law (its secant value), and its term enters :math:`K_\nu` with the secant only.
+where only the first block depends on the state. With the time-integrated unknowns (Elem2, Elem3, Elem11) the coupling blocks
+move to the :math:`c_v` terms and the matrix is symmetric.
 
 Iteration
 ~~~~~~~~~

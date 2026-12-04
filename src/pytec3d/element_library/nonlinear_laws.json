@@ -14,9 +14,6 @@
                 "nu[][]": {
                     "secant": "nu_s * I",
                     "tangent": "nu_s * I + ((curve.slope(b) - nu_s) / (b * b) if b > 1e-14 else 0) * np.outer(B, B)"
-                },
-                "nu_gauge": {
-                    "secant": "nu_s"
                 }
             }
         },
@@ -45,11 +42,7 @@
         },
         "power_law_e": {
             "element_types": [
-                "Elem6",
-                "Elem7",
                 "Elem8",
-                "Elem9",
-                "Elem10",
                 "Elem11"
             ],
             "input": "E",

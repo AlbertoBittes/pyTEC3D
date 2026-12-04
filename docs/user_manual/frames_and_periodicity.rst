@@ -29,8 +29,8 @@ Periodic boundaries
 ``PeriodicBoundary(model, dx, dy, dz, coordinate_system, tolerance)`` (:mod:`pytec3d.periodic`) makes a serial model
 periodic: the selected vertices are identified with their images, shifted by (dx, dy, dz) in the coordinate system - a
 translation, or a rotation with a cylindrical system (dy in degrees). The fields are continuous through the cut (H1
-fields; edge fields by their circulations; H1 vector fields under a rotation need an axisymmetric formulation, their
-components cylindrical: ``LinearSystem("Elem7", axis=cyl)``).
+scalar fields; edge fields by their circulations, scalars that a rotation leaves as they are: a cyclic sector of a 3D
+A-V model needs no frame and no condition on the axis).
 
 .. code-block:: python
 

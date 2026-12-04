@@ -26,7 +26,7 @@ def _rz(angle):
 CYLINDER = {"type": "z_axis_cylindrical", "origin": [-1.0, -1.0, 0.0]}
 
 
-def _setup(frame=None, element_type=6, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=DATA):
+def _setup(frame=None, element_type=8, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=DATA):
     model = cartesian_model(3, element_type, domains=domains, data=data, frame=frame)
     return model, Coefficients(model), _library.Library.element_type(element_type)
 
@@ -118,9 +118,9 @@ def test_frames_of_element_selections():
     sel.select_attribute(model, 2)
     sel.select_position(model, 1, (0.5, 1.0), mode="r")
     sel.set_coordinate_system(model, CYLINDER)
-    model._load(6, 1, 1.0)
+    model._load(8, 1, 1.0)
     coeffs = Coefficients(model)
-    etype = _library.Library.element_type(6)
+    etype = _library.Library.element_type(8)
     solid = [r for r in model._regions if r.domain == "SOLID_CONDUCTOR"]
     air = [r for r in model._regions if r.domain == "NON_CONDUCTING"]
     assert coeffs.value(etype, "nu", air).level == "region"
@@ -145,7 +145,7 @@ def test_frames_of_element_selections():
 
 
 def test_frames_follow_the_refinement():
-    model = cartesian_model(3, 6, data=DATA, frame=CYLINDER)
+    model = cartesian_model(3, 8, data=DATA, frame=CYLINDER)
     model.refine(nonconforming=False)
     assert model._frames.size == model.mesh.GetNE() and np.all(model._frames == 1)
 

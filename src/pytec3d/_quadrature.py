@@ -71,20 +71,8 @@ class Quadrature:
         #: Shape (points, 3): the coordinates of each point.
         self.coordinates = np.zeros((self.size, 3))
         self.coordinates[:, :sdim] = np.asarray(qf.GetDataArray()).reshape(self.size, sdim)
-        #: 3D: the cylindrical frame of each point about the axis of the formulation (``e_r``, ``e_phi``, ``e_a``,
-        #: shape (points, 3)); 2D: empty.
-        self.frame: dict[str, np.ndarray] = {}
-        c = self.coordinates
-        if mesh.Dimension() == 3:
-            origin, a = model.loaded.axis
-            d = c - origin
-            radial = d - np.outer(d @ a, a)
-            #: The radius of each point: its distance to the axis in 3D, x in 2D.
-            self.radius = np.linalg.norm(radial, axis=1)
-            e_r = np.divide(radial, self.radius[:, None], out=np.zeros_like(radial), where=self.radius[:, None] > 0)
-            self.frame = {"e_r": e_r, "e_phi": np.cross(a, e_r), "e_a": np.broadcast_to(a, c.shape).copy()}
-        else:
-            self.radius = c[:, 0].copy()
+        #: The radius of each point of an axisymmetric (2D) model: x.
+        self.radius = self.coordinates[:, 0].copy()
         if model.element_type.axisymmetric and self.size and float(self.radius.min()) <= 0.0:
             raise ModelError(f"{model.element_type.name} is axisymmetric: a quadrature point at r = "
                              f"{float(self.radius.min()):g} (the mesh must lie at r > 0, x > 0 in 2D)")
@@ -93,15 +81,13 @@ class Quadrature:
         """The values of a point symbol at every point.
 
         Args:
-            name: ``x``, ``y``, ``z``, ``r`` (the radius) or a vector of the frame (``e_r``, ``e_phi``, ``e_a``).
+            name: ``x``, ``y``, ``z`` or ``r`` (the radius).
 
         Returns:
-            Shape (points,) for a coordinate or the radius, (points, 3) for a frame vector.
+            Shape (points,).
         """
         if name == "r":
             return self.radius
-        if name in self.frame:
-            return self.frame[name]
         return self.coordinates[:, "xyz".index(name)]
 
     def weights(self) -> np.ndarray:

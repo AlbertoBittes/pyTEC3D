@@ -5,16 +5,14 @@ An element type - a formulation, chosen when a system is made (``element_types.j
 after ``inherits`` is resolved section by section) - declares:
 
 * ``geometry``: ``"3D"`` or ``"planar"`` (2D, the mesh in the x-y plane; ``lz`` the model's out-of-plane length), and
-  ``axisymmetric`` (a flag): the fields of a body of revolution in cylindrical components. 3D: the H1 / L2 vector
-  fields in components ``r``, ``phi``, ``z`` about the z axis (invariant under rotations about it, for rotational
-  periodicity). 2D: x is the radius ``r``, y the axis, z = -phi (the meridian plane phi = 0, where the Cartesian and
-  the cylindrical components agree); ``lz`` the fraction of the revolution. Kernels and output fields are written once,
-  in Cartesian components (the material tensors too): the parser expands their operands on the components' frame - the
-  frame's derivatives (grad e_r = e_phi e_phi^T / r, ...) add terms of the components' values - into ``terms``
-  (below). The axis of a 3D axisymmetric formulation is the system's (``axis``: a cylindrical coordinate system,
-  default the z axis); the components ``r``, ``phi``, ``z`` are along ``e_r``, ``e_phi`` and the axis ``e_a``.
-  Built-in symbols: ``dl`` (2D: the out-of-plane measure, ``lz`` planar, ``lz * 2 * pi * r`` axisymmetric; the
-  kernels write it explicitly), ``e_r``, ``e_phi``, ``e_a`` (3D axisymmetric: at the points);
+  ``axisymmetric`` (a flag, planar only): the meridian plane of a body of revolution - x is the radius ``r``, y the
+  axis, z = -phi (the plane phi = 0, where the Cartesian and the cylindrical components agree); ``lz`` the fraction of
+  the revolution. Kernels and output fields are written once, in Cartesian components (the material tensors too): the
+  parser expands their operands on the components' frame - its derivatives (the 1 / r terms of the hoop component)
+  add terms of the components' values - into ``terms`` (below). 3D models are Cartesian: a sector of a body of
+  revolution is a rotationally periodic mesh (periodic.py), on which the edge fields need no frame.
+  Built-in symbol: ``dl`` (2D: the out-of-plane measure, ``lz`` planar, ``lz * 2 * pi * r`` axisymmetric; the kernels
+  write it explicitly);
 * ``dof_fields``: physical fields of ``fields.json`` (scalar, vector, tensor) discretized by a finite element collection
   ``fec``: ``H1`` / ``L2`` (scalar families: one scalar block per active component, ``components`` - all the
   components of the mesh dimension by default), ``ND`` / ``RT`` (vector fields); or the flag ``"scalar": true`` (no
@@ -94,11 +92,6 @@ class Library:
     RANKS: ClassVar[dict[str, int]] = {"scalar": 0, "vector": 1, "tensor": 2}
     #: The Cartesian axes.
     AXES: ClassVar[str] = "xyz"
-    #: The cylindrical components of the H1 / L2 vector fields of a 3D axisymmetric type: A_r, A_phi, A_z.
-    CYLINDRICAL: ClassVar[tuple[str, ...]] = ("r", "phi", "z")
-    #: The vector symbols of the 3D axisymmetric geometry: the cylindrical frame at the point (about the axis of the
-    #: formulation: the radial and azimuthal unit vectors, the axis).
-    FRAME_VECTORS: ClassVar[tuple[str, ...]] = ("e_r", "e_phi", "e_a")
     #: The size of a shape quantity of a block in 3D (s value of a scalar, g gradient, v vector value, c curl,
     #: d divergence).
     QUANTITY_SIZE: ClassVar[dict[str, int]] = {"s": 1, "g": 3, "v": 3, "c": 3, "d": 1}
@@ -108,11 +101,11 @@ class Library:
     FUNCTIONS: ClassVar[dict[str, Any]] = {"abs": abs, "min": min, "max": max, **KernelHelpers.functions()}
 
     @classmethod
-    def element_type(cls, name_or_index: str | int) -> ElementType:
+    def element_type(cls, name_or_index: str | int | ElementType) -> ElementType:
         """An element type (a formulation) of the library.
 
         Args:
-            name_or_index: Its name (``"Elem3"``) or its index (3).
+            name_or_index: Its name (``"Elem3"``) or its index (3); an ElementType as it is (one parsed apart).
 
         Returns:
             The element type.
@@ -120,6 +113,8 @@ class Library:
         Raises:
             LibraryError: If there is no such type (or the library is invalid).
         """
+        if isinstance(name_or_index, ElementType):
+            return name_or_index
         name = f"Elem{name_or_index}" if isinstance(name_or_index, int) else name_or_index
         types = cls.element_types()
         if name not in types:
@@ -224,11 +219,9 @@ class Library:
         """The symbols of a geometry, defined by the model at the quadrature points.
 
         Returns:
-            The coordinates, the out-of-plane length ``lz`` (2D), the radius ``r`` (axisymmetric: the distance to the
-            axis in 3D, x in 2D) and, 3D axisymmetric, the frame vectors ``e_r``, ``e_phi``, ``e_a``.
+            The coordinates, the out-of-plane length ``lz`` (2D) and the radius ``r`` (axisymmetric: x).
         """
-        out = ("x", "y", "z") + (("lz",) if geometry == "planar" else ()) + (("r",) if axisymmetric else ())
-        return out + (cls.FRAME_VECTORS if axisymmetric and geometry == "3D" else ())
+        return ("x", "y", "z") + (("lz",) if geometry == "planar" else ()) + (("r",) if axisymmetric else ())
 
 
 # ---- the logical objects ---------------------------------------------------------------------------------------------
@@ -251,22 +244,17 @@ class Frame:
                                         "z": "np.array([0.0, 0.0, 1.0])"}
 
     @classmethod
-    def of_component(cls, component: str, dimension: int, axisymmetric: bool) -> Frame:
+    def of_component(cls, component: str, axisymmetric: bool) -> Frame:
         """The frame of an H1 / L2 component label.
 
         Args:
-            component: The label (``"z"``, ``"xy"``, ``"phi"``).
-            dimension: The dimension of the formulation.
+            component: The label (``"z"``, ``"xy"``).
             axisymmetric: Whether the formulation is axisymmetric.
 
         Returns:
-            Cartesian: constant unit vectors and unit tensors; 3D axisymmetric: r, phi, z about the axis; 2D
-            axisymmetric: x = r, y the axis, z = -phi (at phi = 0).
+            Cartesian: constant unit vectors and unit tensors; axisymmetric: x = r, y the axis, z = -phi (at
+            phi = 0).
         """
-        if axisymmetric and dimension == 3:   # (the axis of the formulation: e_a)
-            return {"r": cls("e_r", "np.outer(e_phi, e_phi) / r", None, "1 / r"),
-                    "phi": cls("e_phi", "-np.outer(e_r, e_phi) / r", "e_a / r", None),
-                    "z": cls("e_a")}[component]
         if axisymmetric:
             return {"x": cls(cls._UNITS["x"], "np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]) / r",
                              None, "1 / r"),
@@ -576,7 +564,7 @@ class ElementType:
         if name in self.constants:
             return np.ndim(self.constants[name])
         if name in Library.geometry_symbols(self.geometry, self.axisymmetric):
-            return 1 if name in Library.FRAME_VECTORS else 0
+            return 0
         return None
 
     def expression_value(self, text: str) -> Any:
@@ -613,7 +601,7 @@ class ElementType:
         if op in self._parts:
             return self._parts[op]
         f = self.dof_fields[op.field]
-        dim, axisym = self.dimension, self.axisymmetric
+        axisym = self.axisymmetric
 
         def q(component: str, quantity: str) -> Quantity:
             return Quantity(f.name, component, quantity, op.dt)
@@ -623,13 +611,13 @@ class ElementType:
             out = [Part(q("", "s"), None)]
         elif f.fec in ("ND", "RT"):
             out = [Part(q("", {"value": "v", "curl": "c", "div": "d"}[op.operator]), None)]
-            if op.operator == "div" and axisym and dim == 2:   # the rotating in-plane basis: + v_r / r
+            if op.operator == "div" and axisym:   # the rotating in-plane basis: + v_r / r
                 out.append(Part(q("", "v"), "_row(np.array([1.0, 0.0, 0.0]) / r)"))
         elif f.rank == 0:
             out = [Part(q("", "s" if op.operator == "value" else "g"), None)]
         else:
             for c in f.components:
-                fr = Frame.of_component(c, dim, axisym)
+                fr = Frame.of_component(c, axisym)
                 if op.operator == "value":
                     out.append(Part(q(c, "s"), f"_col({fr.e})"))
                 elif op.operator == "grad":
@@ -656,10 +644,6 @@ class Parser:
     #: The values of the rank of the dummy symbols (a generic tensor of any other rank).
     _DUMMY: ClassVar[dict[int, Any]] = {0: 1.25, 1: np.array([0.3, -0.7, 1.1]),
                                         2: np.array([[2.0, 0.1, 0.2], [0.15, 3.0, 0.3], [0.25, 0.35, 4.0]])}
-    #: The dummy values of the frame vectors (a unit frame).
-    _FRAME_DUMMY: ClassVar[dict[str, np.ndarray]] = {"e_r": np.array([0.6, 0.8, 0.0]),
-                                                     "e_phi": np.array([-0.8, 0.6, 0.0]),
-                                                     "e_a": np.array([0.0, 0.0, 1.0])}
     #: An operator applied to an operand.
     _OPERAND: ClassVar[re.Pattern] = re.compile(r"^(grad|curl|div|dt)\((.*)\)$")
     #: The index picking the value of a (test size, trial size) matrix (sizes 1: a number, a vector).
@@ -685,6 +669,8 @@ class Parser:
         axisymmetric = d.get("axisymmetric", False)
         if not isinstance(axisymmetric, bool):
             raise LibraryError(f"{name}: axisymmetric is true or false")
+        if axisymmetric and geometry != "planar":
+            raise LibraryError(f"{name}: axisymmetric is planar only (a 3D sector: a rotationally periodic mesh)")
         old = set(d) & {"dimension", "out_of_plane_length", "nodal_loads", "second_order", "dof_loads"}
         if old:
             raise LibraryError(f"{name}: keys of the old library format {sorted(old)}")
@@ -798,7 +784,7 @@ class Parser:
             self.t.constants[cname] = v
             self.values[cname] = v
         for s in Library.geometry_symbols(self.t.geometry, self.t.axisymmetric):
-            self.values[s] = self._FRAME_DUMMY[s].copy() if s in self._FRAME_DUMMY else 0.7
+            self.values[s] = 0.7
 
     def _parameters(self) -> None:
         """The material properties and the element loads."""
@@ -982,11 +968,6 @@ class Parser:
         dimension, axisymmetric = self.t.dimension, self.t.axisymmetric
         if axisymmetric and rank > 1:
             raise LibraryError(f"{where}: an axisymmetric type has scalar or vector H1 / L2 fields only")
-        if axisymmetric and dimension == 3 and not (rank == 0 and given is None):   # cylindrical components
-            out = Library.CYLINDRICAL if given is None else tuple(given)
-            if not out or len(set(out)) != len(out) or set(out) - set(Library.CYLINDRICAL):
-                raise LibraryError(f"{where}: components {list(out)}: distinct cylindrical components among r, phi, z")
-            return out
         if given is None:
             axes = Library.AXES[:dimension]
             if rank == 0:

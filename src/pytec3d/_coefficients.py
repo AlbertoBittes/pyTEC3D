@@ -102,9 +102,8 @@ class LeafKind(NamedTuple):
 class Coefficients:
     """The expressions of the element types evaluated on a loaded model, and their MFEM coefficients (kept alive)."""
 
-    #: The symbols of the quadrature points (r: the radius of an axisymmetric model, the distance to the axis in 3D,
-    #: x in 2D; e_r, e_phi, e_a: the cylindrical frame of a 3D axisymmetric one).
-    _POINT_SYMBOLS: ClassVar[tuple[str, ...]] = ("x", "y", "z", "r", *_library.Library.FRAME_VECTORS)
+    #: The symbols of the quadrature points (r: the radius of an axisymmetric model, x).
+    _POINT_SYMBOLS: ClassVar[tuple[str, ...]] = ("x", "y", "z", "r")
     #: The names every expression sees: never symbols of the element type.
     _BUILTINS: ClassVar[frozenset[str]] = frozenset(Expressions.NAMESPACE)
     #: The compiled point evaluations, by (element type, text, chain, leaves, varying), shared by all the instances.

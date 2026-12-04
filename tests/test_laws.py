@@ -240,7 +240,7 @@ def test_magnet_law_input_is_the_reversible_flux_density():
     for name in ("Elem12", "Elem4", "Elem13"):
         t = _library.Library.element_type(name)
         assert not t.law_inputs and t.expressions["b_m"].text == "mu0 * M"
-    for name in ("Elem0", "Elem1", "Elem6", "Elem8"):
+    for name in ("Elem0", "Elem1", "Elem8"):
         t = _library.Library.element_type(name)
         assert t.expressions["b_r"].text == "mu0 * M" and t.expressions["nu_br"].text == "nu @ b_r"
         magnet = t.law_input("B").terms["HARD_MAGNETIC"]

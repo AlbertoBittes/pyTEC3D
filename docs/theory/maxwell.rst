@@ -87,10 +87,9 @@ cells. On the external boundary:
   symmetry planes to which the currents are normal.
 * **Natural** (no condition): :math:`\mathbf{n}\times\mathbf{H}=0`, the flux is normal to the boundary. A symmetry
   plane parallel to the currents.
-* **Axis** of an axisymmetric model or of a sector: :math:`A_\theta=0` (2D), the components of :math:`\mathbf{A}`
-  normal to the axis vanish (3D).
+* **Axis** of an axisymmetric model: :math:`A_\theta=0` (2D). A 3D sector of edge A needs nothing on the axis.
 * **Cyclic symmetry** between the faces of a sector: the mesh made periodic (MFEM's topological periodicity), the
-  fields continuous through the cut - edge fields by their circulations, a nodal A in cylindrical components
+  fields continuous through the cut - edge fields by their circulations
   (:doc:`../user_manual/frames_and_periodicity`).
 
 The scalar potential :math:`V` of a conductor is defined up to a constant: it must be fixed at one vertex of every
@@ -104,15 +103,13 @@ Gauge
 
 The vector potential is defined up to a gradient: :math:`\mathbf{A}+\nabla\phi` gives the same :math:`\mathbf{B}`. In
 the conductors the term :math:`\sigma\partial_t\mathbf{A}` fixes this freedom (together with :math:`V`); in the regions
-without conductivity the discrete curl-curl operator is singular and a gauge is needed:
+without conductivity the discrete curl-curl operator is singular.
 
-* the **nodal** 3D element types add the Coulomb gauge term
-  :math:`\int\nu_g\,(\nabla\cdot\mathbf{w})(\nabla\cdot\mathbf{A})` with :math:`\nu_g=\sqrt[3]{|\det\nu|}`, which makes
-  the operator definite (penalty form of :math:`\nabla\cdot\mathbf{A}=0`; the Lagrange interpolation imposes the
-  continuity of all the components of :math:`\mathbf{A}`) [BiroPreis1989]_;
-* the **edge** 3D element types have **no gauge**: the singular curl-curl system is solved as it is, its right-hand
+* The 3D element types (edge A) have **no gauge**: the singular curl-curl system is solved as it is, its right-hand
   side made consistent (orthogonal to the discrete gradients of the non-conducting region) and the preconditioner
   hypre's AMS, built for the gradient kernel of the edge space; the gradient part of :math:`\mathbf{A}` is then
   arbitrary, :math:`\mathbf{B}` and the currents are not (a tree-cotree gauge [AlbaneseRubinacci1988]_
-  [MangesCendes1995]_ would fix the gradient part, at the price of a worse conditioning);
-* in **2D** the out-of-plane potential :math:`A_z` has no gradient freedom: no gauge is needed.
+  [MangesCendes1995]_ would fix the gradient part, at the price of a worse conditioning). Lagrange components of
+  :math:`\mathbf{A}` with a penalty Coulomb gauge [BiroPreis1989]_ are not offered: they force the normal component
+  to be continuous at material interfaces and converge to a wrong field at the corners of iron.
+* In **2D** the out-of-plane potential :math:`A_z` has no gradient freedom: no gauge is needed.

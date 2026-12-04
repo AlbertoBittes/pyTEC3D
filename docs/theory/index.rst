@@ -16,7 +16,7 @@ The equations pyTEC3D solves, from Maxwell's equations to the discrete system. E
 **Formulations.**
 
 * :doc:`formulation_2d`: Elem0 / Elem1, planar and axisymmetric A-V.
-* :doc:`formulation_3d`: Elem6 / Elem7 (nodal A with a Coulomb gauge term) and Elem8 (edge A).
+* :doc:`formulation_3d`: Elem8 and Elem11 (edge A).
 * :doc:`circuits`: stranded coils, 2D conductors with a terminal, injected currents, circuits, and the time-integrated
   variants.
 * :doc:`nonlinear`: saturating materials and power laws: residual, tangent, Newton's method.

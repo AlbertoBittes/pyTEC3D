@@ -1,28 +1,23 @@
 # =====================================================================================================================
-# coil_3D_avoltemf_edge - coil_3D_avoltemf with edge (Nedelec) elements for A
+# coil_3D_avoltemf_ferr - coil_3D_avoltemf with a toroidal iron frame (B-H curve, Newton's method)
 # =====================================================================================================================
 #
 # What this example shows
 # -----------------------
-# The 30 degree cyclic-sector model of coil_3D_avoltemf (read that macro first) with the formulation Elem8: the vector
-# potential is discretized with first-order Nedelec (edge) elements, whose DOFs are the circulations of A along the
-# mesh edges, while V, VOLT and EMF stay nodal (Lagrange). Compared with the nodal macro:
-#   * a boundary condition on an edge field fixes its tangential component (A x n = 0 on the far faces);
-#   * no gauge term and no tree: the edge space contains the gradients, whose part of A is undetermined - the system's
-#     preconditioner (AMS) handles them, and the outputs (B, E, J) do not depend on them;
-#   * no condition on the axis (nothing to fix for the circulations), and the cyclic symmetry needs no frame: the
-#     circulations are scalars, continuous through the cut.
+# The edge-element model of coil_3D_avoltemf (read that macro first) with a toroidal iron frame: edge elements with
+# a nonlinear B-H law, solved with Newton's method at every step. The iron's elements get their material by a
+# selection in the cylindrical coordinate system, before the model is loaded.
 #
-# Geometry, mesh, materials: as coil_3D_avoltemf (30 degree sector about y; coil 23, passive ring 24, air 21).
-# Formulation: Elem8 (3D A-V, edge A, V in the solid conductors, VOLT and EMF of the stranded coils), order 1.
-# Boundary conditions: tangential A = 0 on r = 1 and y = +-1; cyclic symmetry theta = 0 <-> 30 degrees (A, V); V = 0
-# at one vertex of the passive ring.
-# Loads and time history (theta = 1, dt = 1e-3 s: with the 1e-5 s of the nodal macro the conduction term
-#   sigma / dt of the edge formulation dominates the magnetic one by 7 orders, beyond the iterative system):
-#   step 1 CURR = 100 A; step 2 VOLT = 10 kV.
-# Results: output/coil_3D_avoltemf_edge (ParaView), coil_3D_avoltemf_edge.log.
+# Geometry and mesh: as coil_3D_avoltemf (30 degree sector about y; coil 23 at r = 0.5 m, y = -0.5 m; passive ring
+#   24 at y = +0.5 m; air 21); the iron frame 26, set by this macro: 0.25 < r < 0.75, -0.75 < y < 0.75 minus
+#   0.4 < r < 0.6, -0.6 < y < 0.6.
+# Model data: as coil_3D_avoltemf, the passive ring rho = 1.09e-7 Ohm m, and 26: SOFT_MAGNETIC with the B-H curve
+#   of coil_2D_avoltemf_ferr.
+# Formulation: Elem8, order 1, nonlinear (Newton, to 1e-8 of the largest residual).
+# Loads and time history (theta = 1, dt = 1e-3 s): step 1 CURR = 15 A; step 2 VOLT = 10 kV.
+# Results: output/coil_3D_avoltemf_ferr (ParaView), coil_3D_avoltemf_ferr.log.
 #
-# How to run:  cd examples/coil_3D_avoltemf_edge && python macro.py        (in parallel: mpiexec -n 4 python macro.py)
+# How to run:  cd examples/coil_3D_avoltemf_ferr && python macro.py   (in parallel: mpiexec -n 4 python macro.py)
 # =====================================================================================================================
 
 import os
@@ -33,24 +28,42 @@ from pytec3d import selection as sel
 from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.model import Model
 from pytec3d.periodic import PeriodicBoundary
-from pytec3d.system import LinearSystem
+from pytec3d.system import NonlinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-COIL, PASSIVE, AIR = 23, 24, 21
+COIL, PASSIVE, AIR, IRON = 23, 24, 21, 26
 CYL = YAxisCylindricalCoordinateSystem()   # r, theta [deg], y
 SIZE, SECTOR, TOL = 1.0, 30.0, 1e-5
 FAR = 10                                   # the boundary attribute of the far faces
 
+#: The B-H curve of the iron: H [A/m], B [T]
+BH = [
+    (0.0, 0.0), (100.0, 0.371974867), (200.0, 0.743949735), (255.0, 0.935935912), (299.086072, 1.102225479),
+    (373.2104478, 1.286546042), (447.5127567, 1.415107144), (521.2510599, 1.487784841), (595.2477801, 1.552655102),
+    (743.2890135, 1.640740625), (1113.801547, 1.762982443), (1484.740333, 1.837739212), (1855.209656, 1.878623862),
+    (2226.874464, 1.921533805), (3661.029294, 1.998438582), (4396.08343, 2.034920312), (5135.739786, 2.06316393),
+    (5870.655683, 2.091731846), (7345.089878, 2.14026725), (8819.744418, 2.18452467), (10289.25037, 2.21995201),
+    (11749.12601, 2.260008846), (13201.51859, 2.297295089), (14644.04232, 2.326161358), (16091.24444, 2.357816875),
+    (17528.87526, 2.386338652), (18959.20013, 2.408834349), (20396.79471, 2.434974089)]
+
 # ---------------------------------------------------------------------------------------------------------------------
 # 1. The model, its materials, and the frame of the coil's elements (before loading: analysis data)
 # ---------------------------------------------------------------------------------------------------------------------
-model = Model.read(os.path.join(HERE, "coil_3D_avoltemf_edge_000000.mfem_root"))
+model = Model.read(os.path.join(HERE, "coil_3D_avoltemf_ferr_000000.mfem_root"))
+# the iron frame: the elements in 0.25 < r < 0.75, -0.75 < y < 0.75 but not in 0.4 < r < 0.6, -0.6 < y < 0.6
+sel.select_position(model, 0, (0.4, 0.6), coordinate_system=CYL)
+sel.select_position(model, 2, (-0.6, 0.6), mode="r", coordinate_system=CYL)
+sel.invert(model)
+sel.select_position(model, 0, (0.25, 0.75), mode="r", coordinate_system=CYL)
+sel.select_position(model, 2, (-0.75, 0.75), mode="r", coordinate_system=CYL)
+sel.set_attribute(model, IRON)
 model.data = Model.check_data({"materials": {
     str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
     str(COIL): {"domain": "STRANDED_COIL", "mur": 1.0, "cross_section": 0.04, "turns": 2000.0, "resistance": 20.0,
                 "volume": 2.0 * np.pi * 0.5 * 0.04, "symmetry": 12.0, "T": [0.0, 1.0, 0.0]},
-    str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 2e-8},
-}})
+    str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.09e-7},
+    str(IRON): {"domain": "SOFT_MAGNETIC", "mur": 1.0},
+}, "nonlinear_laws": {str(IRON): {"type": "bh_curve", "H": [h for h, _ in BH], "B": [b for _, b in BH]}}})
 sel.select_attribute(model, COIL)
 sel.set_coordinate_system(model, CYL)
 
@@ -77,7 +90,7 @@ ground = min(map(tuple, sel.positions(model, "vertex")[sel.selected(model, "vert
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The system: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem8", order=1, rel_tol=1e-10)   # (1e-12, the default, is below the rounding floor here)
+system = NonlinearSystem("Elem8", order=1, newton_rel_tol=1e-8, rel_tol=1e-6)   # (inexact Newton steps)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -102,7 +115,7 @@ def mean(name: str, material: int, component=None) -> float:
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
-for n, (time, drive) in enumerate([(1e-3, {"CURR": 100.0}), (2e-3, {"VOLT": 1e4})], start=1):
+for n, (time, drive) in enumerate([(1e-3, {"CURR": 15.0}), (2e-3, {"VOLT": 1e4})], start=1):
     system.time_step["time"] = time
     if "CURR" in drive:
         sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)
@@ -111,8 +124,8 @@ for n, (time, drive) in enumerate([(1e-3, {"CURR": 100.0}), (2e-3, {"VOLT": 1e4}
         sel.set_point_load(system, "CURR", None, material=COIL)
         sel.set_dof_value(system, "VOLT", drive["VOLT"], material=COIL)
     system.solve()
-    system.write_output(os.path.join("output", "coil_3D_avoltemf_edge"))
-    # |J| = N I / S in the coil (its element means: a little off 100 A on the faceted elements of the ring)
+    system.write_output(os.path.join("output", "coil_3D_avoltemf_ferr"))
+    # |J| = N I / S in the coil (its element means: a little off the coil current on the faceted elements)
     coil_current = mean("Jt", COIL, "magnitude") * 0.04 / 2000.0
     volt, emf = mean("VOLT", COIL), mean("EMF", COIL)   # (collective: on every rank)
     if comm.rank == 0:

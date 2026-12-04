@@ -260,10 +260,6 @@ class RunLog:
         analysis.row(["Time order", f"{etype.time_order} (0 static, 1 first order, 2 second order)"])
         if mesh.Dimension() == 2:
             analysis.row(["Out-of-plane length", f"{model.lz:g}"])
-        elif etype.axisymmetric:
-            origin, direction = model.loaded.axis
-            analysis.row(["Axis", f"origin {np.round(origin, 12).tolist()}, direction "
-                                  f"{np.round(direction, 12).tolist()}"])
         analysis.row(["Solution", "Newton's method (nonlinear laws)" if system.nonlinear else "linear"])
         analysis.row(["Linear solver", "FGMRES + field split" if system.mixed() else "PCG + hypre"])
         analysis.row(["Linear tolerance", f"relative {system.rel_tol:.1e}, at most {system.max_iter} iterations"])

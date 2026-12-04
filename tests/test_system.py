@@ -97,14 +97,6 @@ def test_periodic_planar_potential():
     assert MPI.COMM_WORLD.allreduce(model._layout.block("A_z").size) == 7 * 6
 
 
-def test_h1_vector_potential():
-    """Nodal A (H1 components, curl-curl + nu div-div: the vector Laplacian for isotropic nu): A = (0, 0, x (1 - x)),
-    -nu Laplacian A = (0, 0, 2 nu); AMG on the components as a system."""
-    model = _model(3, 6, [0.0, 0.0, 2 / MU0], order=2, n=2, mur=np.eye(3))
-    _fix(model, ["A_x", "A_y", "A_z"], _parabola, [1, 2, 3, 4, 5, 6])
-    _check(LinearSystem.of(model), {"A": _parabola})
-
-
 def test_edge_vector_potential():
     """Edge A (ND, no gauge: singular curl-curl, AMS): A = (0, 0, x (1 - x)), curl nu curl A = (0, 0, 2 nu_yy). The
     discrete A is defined up to a gradient: its curl is checked (energy of the error)."""
@@ -129,7 +121,7 @@ def test_newton_on_a_linear_problem():
 
 
 def test_essential_dofs_and_unsupported_systems():
-    model = cartesian_model(3, 6, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}})
+    model = cartesian_model(3, 8, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}})
     system = LinearSystem.of(model)
     ess, values = system.essential()
     v = model._layout.block("V")
@@ -235,9 +227,9 @@ def test_static_steps_do_not_assemble_the_transient_forms():
 
 
 def test_cyclic_sector():
-    """Elem7 on an annular sector (1 < r < 2, 30 degrees) periodic under the rotation about z: the cylindrical
-    components are identified across the cuts. A = g(r) e_phi, g = r / 3 + 2 / (3 r) (curl nu curl A = 0, div A = 0)
-    with A = (0, 1, 0) on r = 1, 2."""
+    """Edge A (Elem8) on an annular sector (1 < r < 2, 30 degrees) periodic under the rotation about z: the edge
+    DOFs (circulations) are identified across the cuts with no frame. A = g(r) e_phi, g = r / 3 + 2 / (3 r)
+    (curl nu curl A = 0): B = curl A = (0, 0, 2 / 3) uniform, with the tangential A fixed on r = 1, 2."""
     theta = np.pi / 6
 
     def sector(p):
@@ -252,14 +244,15 @@ def test_cyclic_sector():
         r = np.hypot(p[0], p[1])
         return (r / 3 + 2 / (3 * r)) * np.array([-p[1], p[0], 0.0]) / r
 
-    model = _model(3, 7, [0.0, 0.0, 0.0], order=2, n=3, mur=np.eye(3), vertices=sector, periodic=make)
-    for name, value in (("A_r", 0.0), ("A_z", 0.0), ("A_phi", lambda p: np.hypot(p[0], p[1]) / 3
-                                                       + 2 / (3 * np.hypot(p[0], p[1])))):
-        fix(model, name, [3, 5], value)
+    model = _model(3, 8, [0.0, 0.0, 0.0], order=2, n=3, mur=np.eye(3), vertices=sector, periodic=make)
+    fix(model, "A", [3, 5], exact)
     system = LinearSystem.of(model)
-    x = step(system)
-    xe = project(system.forms, {"A": exact})
-    assert _max(x.GetDataArray() - xe.GetDataArray()) <= 1e-3 * _max(xe.GetDataArray())
+    step(system)
+    rng = np.random.default_rng(0)
+    r, phi, z = 1.1 + 0.8 * rng.random(20), theta * rng.random(20), rng.random(20)
+    points = np.stack([r * np.cos(phi), r * np.sin(phi), z], axis=1)
+    B = sel.get_values_at(system, "B", points)
+    assert np.abs(B - [0.0, 0.0, 2.0 / 3.0]).max() <= 1e-3 * 2.0 / 3.0
 
 
 def test_step_matrix_reuse():

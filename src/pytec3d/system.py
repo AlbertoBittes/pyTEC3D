@@ -104,7 +104,7 @@ class System:
     DEFAULT_TIME_STEP: ClassVar[dict[str, Any]] = {"time": 1.0, "transient_effects": True, "theta": 1.0, "beta": 0.25,
                                                    "gamma": 0.5}
 
-    def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0, axis: Any = None,
+    def __init__(self, formulation: str | int | _library.ElementType, order: int = 1, out_of_plane_length: float = 1.0,
                  quadrature_order: int | None = None, rel_tol: float = 1e-12, max_iter: int = 2000,
                  print_level: int = 0, extrapolate: bool | None = None, log_file: bool | str | os.PathLike = True,
                  root_only_output: bool = True) -> None:
@@ -115,8 +115,6 @@ class System:
             order: The order of the finite elements.
             out_of_plane_length: ``lz`` of the 2D formulations (the length of a planar model, the fraction of the
                 revolution of an axisymmetric one).
-            axis: The axis of a 3D axisymmetric formulation, a cylindrical coordinate system (e.g.
-                ``YAxisCylindricalCoordinateSystem()``); default: the z axis.
             quadrature_order: The order of the quadrature of the coefficients; default: twice the element order plus
                 the mesh order.
             rel_tol: The relative tolerance of the linear solves.
@@ -143,8 +141,6 @@ class System:
         self.out_of_plane_length = float(out_of_plane_length)
         #: The order of the quadrature of the coefficients (None: the default).
         self.quadrature_order = quadrature_order
-        #: The axis of a 3D axisymmetric formulation (None: the z axis).
-        self.axis = axis
         #: The relative tolerance, the maximum number of iterations and the print level of the linear solves.
         self.rel_tol, self.max_iter, self.print_level = rel_tol, max_iter, print_level
         #: Whether a transient step starts from the state extrapolated to its end.
@@ -242,7 +238,7 @@ class System:
                     else "")
         mine = (self.element_type.name, self.order, self.out_of_plane_length)
         if model.loaded is None:
-            model._load(self.element_type, self.order, self.out_of_plane_length, comm, self.axis)
+            model._load(self.element_type, self.order, self.out_of_plane_length, comm)
         elif (model.loaded.element_type.name, model.loaded.order, model.loaded.out_of_plane_length) != mine:
             raise SolveError(f"the model is loaded with {model.loaded}, the system is {mine}")
         if forms is None:
@@ -292,7 +288,7 @@ class System:
         if loaded is None:
             raise SolveError("System.of: the model is not loaded")
         kwargs = {"log_file": False, "root_only_output": False, **kwargs}
-        system = cls(loaded.element_type.name, loaded.order, loaded.out_of_plane_length, **kwargs)
+        system = cls(loaded.element_type, loaded.order, loaded.out_of_plane_length, **kwargs)
         system.load_model(model, forms=forms)
         return system
 
@@ -776,7 +772,7 @@ class NonlinearSystem(System):
     #: quarter to a third of the iterations elsewhere
     EXTRAPOLATE: ClassVar[bool] = False
 
-    def __init__(self, formulation: str | int, order: int = 1, out_of_plane_length: float = 1.0,
+    def __init__(self, formulation: str | int | _library.ElementType, order: int = 1, out_of_plane_length: float = 1.0,
                  newton_rel_tol: float = 1e-10, newton_abs_tol: float = 0.0, newton_max_iter: int = 20,
                  newton_line_search: int = 0, **kwargs: Any) -> None:
         """Create the nonlinear system of a formulation.

@@ -17,7 +17,7 @@ tangents K_t, C_t, M_t of a nonlinear analysis - as a sum of kernels
 
 a test quantity :math:`\mathcal{T}` and a trial quantity :math:`\mathcal{L}` (the value, gradient, curl or
 divergence of a field, or a scalar unknown) and a coefficient :math:`P` (an expression of material properties,
-element loads, coordinates). The library's parser expands the axisymmetric and cylindrical operators into these terms.
+element loads, coordinates). The library's parser expands the axisymmetric operators into these terms.
 ``_forms.py`` lowers each kernel to an MFEM integrator by its pair of quantities - a mass, a diffusion, a curl-curl, a
 mixed gradient or dot-product integrator - on a ``ParBilinearForm`` (one space) or a ``ParMixedBilinearForm`` (two)
 per pair of blocks, restricted to the attributes of its domains. The kernels whose coefficients change (the laws) form
@@ -36,8 +36,8 @@ MFEM takes one rule per integrator), so meshes may mix tetrahedra, hexahedra, we
 Spaces and blocks
 ~~~~~~~~~~~~~~~~~
 
-The fields use MFEM's exact sequence at the model order :math:`p`: H1 :math:`_p` (scalar potentials, nodal vector
-potentials), ND :math:`_p` (edge fields: A, T, Hs), RT :math:`_{p-1}`, L2 :math:`_{p-1}`; one parallel space per
+The fields use MFEM's exact sequence at the model order :math:`p`: H1 :math:`_p` (scalar potentials, the 2D out-of-plane
+potential), ND :math:`_p` (edge fields: A, T, Hs), RT :math:`_{p-1}`, L2 :math:`_{p-1}`; one parallel space per
 collection, shared by the fields on it. ``_blocks.py`` lays out the unknowns: one block per field (per component of an
 H1 vector field), sized by its unknowns on each rank. A field exists on the regions whose domain has it; the DOFs no
 element of these regions touches are inactive.

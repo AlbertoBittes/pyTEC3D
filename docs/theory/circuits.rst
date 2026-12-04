@@ -196,4 +196,4 @@ every step. For the user:
   discretizations of the electric terms differ slightly.
 
 Time-integrated domains: ``CIRCUIT_COUPLED_CONDUCTOR`` and ``STRANDED_COIL`` in ``Elem2 / Elem3``,
-``SOLID_CONDUCTOR`` and ``STRANDED_COIL`` in ``Elem9 / Elem10`` and ``Elem11`` (:doc:`../user_manual/element_library`).
+``SOLID_CONDUCTOR`` and ``STRANDED_COIL`` in ``Elem11`` (:doc:`../user_manual/element_library`).

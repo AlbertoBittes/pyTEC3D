@@ -22,8 +22,6 @@ def test_shipped_library():
     assert (a2d.fec, a2d.components) == ("H1", ("z",))
     assert types["Elem0"].dof_fields["V"].scalar and types["Elem0"].dof_fields["V"].fec == "scalar"
     assert types["Elem8"].dof_fields["A"].fec == "ND"
-    assert (types["Elem7"].geometry, types["Elem7"].axisymmetric) == ("3D", True)
-    assert types["Elem7"].dof_fields["A"].components == ("r", "phi", "z")
     assert (types["Elem1"].geometry, types["Elem1"].axisymmetric) == ("planar", True)
     assert types["Elem1"].dof_fields["A"].components == ("z",)
     # Elem2 has no C_t: its tangent is its secant damping
@@ -37,10 +35,8 @@ def test_components(monkeypatch):
     assert s.dof_fields["S"].components == ("xx", "xy", "yx", "yy")
     with pytest.raises(LibraryError, match="components"):
         _type(dof_fields={"A": {"fec": "H1", "components": ["xy"]}})
-    assert _type(axisymmetric=True, dof_fields={"A": {"fec": "H1", "components": ["phi"]}}).dof_fields["A"] \
-        .components == ("phi",)
-    with pytest.raises(LibraryError, match="cylindrical"):
-        _type(axisymmetric=True, dof_fields={"A": {"fec": "H1", "components": ["x"]}})
+    with pytest.raises(LibraryError, match="planar only"):
+        _type(axisymmetric=True)
     with pytest.raises(LibraryError, match="old library format"):
         _type(geometry="cyclic")
     with pytest.raises(LibraryError, match="components are for H1"):
@@ -103,7 +99,7 @@ def test_output_terms_of_absent_fields_vanish():
 
 
 def test_axisymmetric_expansion():
-    """The axisymmetric types are their planar / 3D parents with the flag: the same kernels, expanded on the
+    """The axisymmetric types are their planar parents with the flag: the same kernels, expanded on the
     cylindrical frame (the A_z / r, A_r / r terms of the frame's derivatives)."""
     types = L.Library.element_types()
     planar, axisym = types["Elem0"], types["Elem1"]
@@ -119,7 +115,3 @@ def test_axisymmetric_expansion():
                 if x.test.field == x.trial.field == "A"]
     assert curl_curl(planar) == [("g", "g")] and sorted(curl_curl(axisym)) == [("g", "g"), ("g", "s"), ("s", "g"),
                                                                                ("s", "s")]
-    # 3D: the divergence of A_r e_r has its 1 / r value term
-    parts = types["Elem7"].parts(L.Operand("A", "div"))
-    assert [(p.quantity.component, p.quantity.quantity) for p in parts] == [("r", "g"), ("r", "s"), ("phi", "g"),
-                                                                            ("z", "g")]

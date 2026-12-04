@@ -28,13 +28,11 @@ The model files were converted from the VTU models of pyTEC3D 0.5 (``tools/conve
    * - :doc:`coil_2D_avoltemf_ferr`
      - With a saturating iron frame: a material given to a selection, a B-H curve, Newton's method.
    * - :doc:`coil_3D_avoltemf`
-     - 3D on a 30 degree cyclic sector, nodal A in cylindrical components: periodic boundaries, element frames, conditions at vertices, grounding.
+     - 3D on a 30 degree cyclic sector, edge (Nedelec) A (Elem8): a rotationally periodic mesh, element frames, tangential conditions without gauge, grounding.
    * - :doc:`coil_3D_avoltemf_timint`
-     - The same with time-integrated electric unknowns (Elem10).
-   * - :doc:`coil_3D_avoltemf_edge`
-     - With edge elements for A (Elem8): tangential conditions, no gauge.
-   * - :doc:`coil_3D_avoltemf_edge_ferr`
-     - Edge elements with a toroidal iron frame and Newton's method.
+     - The same with time-integrated electric unknowns (Elem11).
+   * - :doc:`coil_3D_avoltemf_ferr`
+     - With a toroidal iron frame and Newton's method.
    * - :doc:`ring_3D_tphi`
      - T-phi: a ring in a field switched on, its cut (set_cut, ICUT), the T-phi gauges, a function on the boundary.
    * - :doc:`rings_3D_tphi`
@@ -57,8 +55,7 @@ The model files were converted from the VTU models of pyTEC3D 0.5 (``tools/conve
    coil_2D_avoltemf_ferr
    coil_3D_avoltemf
    coil_3D_avoltemf_timint
-   coil_3D_avoltemf_edge
-   coil_3D_avoltemf_edge_ferr
+   coil_3D_avoltemf_ferr
    ring_3D_tphi
    rings_3D_tphi
    wire_2D_tphi

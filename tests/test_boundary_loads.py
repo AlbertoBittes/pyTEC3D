@@ -78,26 +78,20 @@ B0 = 0.3
 K_X1 = [0.0, 0.0, -B0 / MU0]
 
 
-@pytest.mark.parametrize("formulation", ["Elem8", "Elem6"])
-def test_surface_current_3d(formulation):
-    """Edge A (ND: the tangential trace, VectorFEDomainLFIntegrator on the boundary) and nodal A (H1: a component per
-    block): A fixed on five faces, K_s on x = 1 - B = B0 e_y (edge A, determined up to gradients) and A = B0 z e_x
-    (nodal A, gauged) exactly; K_s as a function too."""
+def test_surface_current_3d():
+    """Edge A (ND: the tangential trace, VectorFEDomainLFIntegrator on the boundary): A fixed on five faces, K_s on
+    x = 1 - B = B0 e_y exactly (A determined up to gradients); K_s as a function too."""
     air = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
-    system = LinearSystem(formulation, order=1)
+    system = LinearSystem("Elem8", order=1)
     system.load_model(cartesian_model(3, domains=("NON_CONDUCTING",) * 2, data=air, n=2))
     exact = lambda p: np.stack([B0 * p[:, 2], 0 * p[:, 0], 0 * p[:, 0]], axis=1)   # noqa: E731
     sel.set_boundary_condition(system, "A", exact, boundary=[1, 2, 4, 5, 6])       # all but x = 1
     for value in (K_X1, lambda x: np.tile(K_X1, (len(x), 1))):
         sel.set_boundary_flux(system, "K_s", value, boundary=3)
         _static(system)
-        if formulation == "Elem8":   # (edge A without gauge: A up to gradients - B = curl A is the field)
-            points = np.array([[0.2, 0.3, 0.4], [0.9, 0.6, 0.1], [0.55, 0.95, 0.75]])
-            B = sel.get_values_at(system, "B", points)
-            err = float(np.abs(B - np.array([0.0, B0, 0.0])).max())
-        else:
-            err = max(_max_error(system.gridfunction(f"A_{c}"), f) for c, f in
-                      (("x", lambda p: B0 * p[2]), ("y", lambda p: 0.0), ("z", lambda p: 0.0)))
+        points = np.array([[0.2, 0.3, 0.4], [0.9, 0.6, 0.1], [0.55, 0.95, 0.75]])
+        B = sel.get_values_at(system, "B", points)
+        err = float(np.abs(B - np.array([0.0, B0, 0.0])).max())
         assert err < 1e-9 * B0
     system.close()
 
