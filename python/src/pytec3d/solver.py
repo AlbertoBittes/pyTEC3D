@@ -812,7 +812,8 @@ def _linear_failure(report: dict[str, Any]) -> str:
     if report["linear_reason"].startswith("DIVERGED"):
         return (f"{report['linear_reason']}, {report['linear_iterations']} iteration(s), "
                 f"true residual {report['true_residual']:.3g}")
-    if not np.isfinite(report["true_residual"]):
+    # None: not computed (a reduced-order step with reduced_order.check_residual False).
+    if report["true_residual"] is not None and not np.isfinite(report["true_residual"]):
         return "the residual is not finite"
     return ""
 
