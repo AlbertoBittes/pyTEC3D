@@ -56,7 +56,7 @@ def test_errors():
     with pytest.raises(ModelError, match="no vertex at their image"):
         PeriodicBoundary(model, dy=0.7)
     sel.unselect_all(model)
-    with pytest.raises(ModelError, match="no vertex selected"):
+    with pytest.raises(ModelError, match="no master vertex"):
         PeriodicBoundary(model, dy=1.0)
     loaded = cartesian_model(2, 0)
     with pytest.raises(ModelError, match="serial model, before it is loaded"):

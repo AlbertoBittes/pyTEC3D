@@ -7,8 +7,8 @@
 # A coil wound on one leg of a closed square iron frame, solved with the scalar-potential formulation: H = Hs -
 # grad(PHI), the scalar potential PHI (nodal) and the source field Hs (edge elements) both unknowns of ONE static
 # system. It shows:
-#   * the source current: the element load Js of the STRANDED_CONDUCTOR elements, one vector per element (set_load on
-#     a selection; any Js will do: curl Hs is its solenoidal part);
+#   * the source current: the element load Js of the STRANDED_CONDUCTOR elements, one vector per element (system.load on
+#     a set of elements; any Js will do: curl Hs is its solenoidal part);
 #   * the conditions of Hs: n x Hs = 0 on the box; no tree: the gradients in the edge space of Hs are handled by the
 #     system;
 #   * the iron is a closed loop around the current, the case where a reduced potential with a Biot-Savart source loses
@@ -38,7 +38,6 @@ import os
 
 import numpy as np
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -65,11 +64,8 @@ model.data = Model.check_data({
 # ---------------------------------------------------------------------------------------------------------------------
 system = NonlinearSystem("Elem13", order=1, newton_rel_tol=1e-8)
 system.load_model(model)
-comm = system.model.comm
-sel.set_boundary_condition(system, "Hs", 0.0, boundary=BOX)
-corner = np.array([-2.0, -2.0, -1.5])
-sel.select_where(system, lambda p: np.linalg.norm(p - corner, axis=1) < 1e-6, location="vertex")
-sel.set_dof_value(system, "PHI", 0.0, location="vertex")
+system.fix("Hs", 0.0, on=BOX)
+system.fix("PHI", 0.0, on=system.vertices.nearest([-2.0, -2.0, -1.5]))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The source current density of the winding at 1 ampere-turn, one vector per coil element. The current circulates
@@ -77,16 +73,15 @@ sel.set_dof_value(system, "PHI", 0.0, location="vertex")
 #    side x < 0.5, +x above the leg, -x below, J0 = 1 / (0.25 x 1.0) A/m^2. The corner elements take half of each
 #    direction: that Js is not exactly divergence-free, and need not be (Hs only takes its solenoidal part).
 # ---------------------------------------------------------------------------------------------------------------------
-sel.select_attribute(system, COIL)
-c = sel.positions(system, "elem")[sel.selected(system)]
+coil = system.elements.attribute(COIL)
+c = coil.positions
 u, w = c[:, 0] - 0.75, c[:, 2]
 du, dw = np.abs(u) - 0.25, np.abs(w) - 0.5                  # how far a coil element is beyond the leg in x and in z
 along_z = np.where(np.isclose(du, dw), 0.5, (du > dw).astype(float))
 j_unit = np.column_stack((np.sign(w) * (1.0 - along_z), np.zeros(len(c)), -np.sign(u) * along_z)) / (0.25 * 1.0)
 
 # the opposite leg: its elements (-1 < x < -0.5, |y| < 0.5) - for the flux of the frame
-centres = sel.positions(system, "elem")
-opposite = ((system.model.materials == IRON) & (centres[:, 0] < -0.5) & (np.abs(centres[:, 1]) < 0.5))
+opposite = system.elements.attribute(IRON).where(lambda p: (p[:, 0] < -0.5) & (np.abs(p[:, 1]) < 0.5))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. Static steps: Js = NI j_unit on the coil, solve, the mean B_y of the opposite leg (its elements are equal)
@@ -94,15 +89,12 @@ opposite = ((system.model.materials == IRON) & (centres[:, 0] < -0.5) & (np.abs(
 system.time_step["transient_effects"] = False
 for step, ni in enumerate((500.0, 2e3, 1e4, 5e4), start=1):
     system.time_step["time"] = float(step)
-    sel.select_attribute(system, COIL)
-    sel.set_load(system, "Js", ni * j_unit)
+    system.load("Js", ni * j_unit, on=coil)
     system.solve()
     system.write_output(os.path.join("output", "core_3D_phi"))
-    sel.select_mask(system, opposite)
-    by = sel.get_selection_values(system, "B", component=1)
-    flux_density = abs(comm.allreduce(by.sum()) / comm.allreduce(by.size))
+    flux_density = abs(system.average("B", on=opposite, component=1))
     iterations = system.newton_info.iterations
-    if comm.rank == 0:
+    if system.model.comm.rank == 0:
         print(f"step {step}: NI = {ni:8.0f} A-turns, mean |B_y| in the opposite leg = {flux_density:.3f} T, "
               f"Newton iterations {iterations}")
 system.close()

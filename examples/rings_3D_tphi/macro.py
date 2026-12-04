@@ -34,7 +34,6 @@ import os
 import numpy as np
 from mpi4py import MPI
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -58,22 +57,16 @@ def analysis(connection: str) -> list[float]:
     }})
     # the cut of each ring: its layer's faces on the air, its side (the top face) named; the ring's surface
     for ring, layer, top, faces, side, surface in RINGS:
-        sel.select_attribute(model, layer)
-        sel.generate_boundary(model, faces, other=AIR)
-        sel.select_position(model, 2, (top - 1e-6, top + 1e-6), mode="r", location="boundary")
-        sel.set_attribute(model, side, location="boundary")
-        sel.set_attribute_set(model, f"side {layer}", location="boundary")
-        sel.select_attribute(model, ring)
-        sel.generate_boundary(model, surface)
+        generated = model.generate_boundary(faces, around=model.elements.attribute(layer), other=AIR)
+        model.set_attribute(side, on=generated.where(lambda p, top=top: np.isclose(p[:, 2], top, atol=1e-6)))
+        model.generate_boundary(surface, around=model.elements.attribute(ring))
     if connection == "series":   # both layers one material: one cut current; its side: both top faces
-        sel.select_attribute(model, UPPER_CUT)
-        sel.set_attribute(model, LOWER_CUT)
-        sel.set_attribute_set(model, "sides", [31, 33], location="boundary")
-        sel.set_cut(model, LOWER_CUT, "sides")
+        model.set_attribute(LOWER_CUT, on=model.elements.attribute(UPPER_CUT))
+        model.add_cut(LOWER_CUT, side=[31, 33])
         cuts = (LOWER_CUT,)
     else:
-        for _, layer, *_ in RINGS:
-            sel.set_cut(model, layer, f"side {layer}")
+        for _, layer, _, _, side, _ in RINGS:
+            model.add_cut(layer, side=model.boundary.attribute(side))
         cuts = (LOWER_CUT, UPPER_CUT)
 
     name = f"rings_3D_tphi_{connection}"
@@ -83,21 +76,13 @@ def analysis(connection: str) -> list[float]:
 
     # the gauges of each ring (n x T = 0 on its surface, PHI = 0 at its interior vertices), PHI = 0 on the box
     for ring, _, _, _, _, surface in RINGS:
-        sel.set_boundary_condition(system, "T", 0.0, boundary=surface)
-        sel.select_attribute(system, surface, location="boundary")
-        sel.select_attribute(system, ring)
-        sel.nsle(system)
-        sel.nslb(system, mode="u")
-        sel.set_dof_value(system, "PHI", 0.0, location="vertex")
-    sel.set_boundary_condition(system, "PHI", 0.0, boundary=1)
+        system.fix("T", 0.0, on=surface)
+        interior = system.elements.attribute(ring).vertices() - system.boundary.attribute(surface).vertices()
+        system.fix("PHI", 0.0, on=interior)
+    system.fix("PHI", 0.0, on=1)
     # the drive: the voltage around the loop of each cut
     for cut in cuts:
-        sel.set_point_load(system, "VLTG", VOLTAGE, material=cut)
-
-    def cut_current(cut: int) -> float:
-        sel.select_attribute(system, cut)
-        values = sel.get_selection_values(system, "ICUT")
-        return comm.allreduce(values.sum()) / comm.allreduce(values.size)
+        system.point_load("VLTG", VOLTAGE, instance=cut)
 
     system.time_step.update(theta=1.0, transient_effects=True)
     times = [0.02 * n for n in range(1, 11)] + [1000.0]
@@ -105,14 +90,12 @@ def analysis(connection: str) -> list[float]:
         system.time_step["time"] = time
         system.solve()
         system.write_output(os.path.join("output", name))
-        currents = [cut_current(cut) for cut in cuts]
+        currents = [system.average("ICUT", on=cut) for cut in cuts]
         if comm.rank == 0:
             text = ", ".join(f"{c:.6g} A" for c in currents)
             print(f"{connection} step {n:2d}, t = {time:g} s: cut current(s) {text}")
     # DC: the Joule power of both rings and V I
-    sel.select_attribute(system, LOWER)
-    sel.select_attribute(system, UPPER, mode="a")
-    power = sel.integrate(system, lambda v: RHO * np.einsum("ij,ij->i", v["Jt"], v["Jt"]), ("Jt",))
+    power = system.integrate(lambda v: RHO * np.einsum("ij,ij->i", v["Jt"], v["Jt"]), on=[LOWER, UPPER], fields=("Jt",))
     supplied = VOLTAGE * sum(currents)
     if comm.rank == 0:
         print(f"{connection} DC: Joule power {power:.6g} W, V I = {supplied:.6g} W (ratio {power / supplied:.6f})")

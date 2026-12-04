@@ -7,9 +7,8 @@ Scalar unknowns per material
 Some unknowns are one value per material (an *instance*), not a field over the mesh: the terminal voltage ``V`` of a 2D
 circuit-coupled conductor, the ``VOLT`` and ``EMF`` of a stranded coil, the current ``ICUT`` of a cut. They are created
 when the model is loaded, one per material of the domain that has them; they are driven by a point load at the instance
-(``AMPS``, ``CURR``, ``VLTG``) or fixed by a DOF value (``set_dof_value(..., material=)``), and written and read as
-output fields: one value per element, the instance's value on its elements
-(``sel.get_selection_values(system, "VOLT")``).
+(``AMPS``, ``CURR``, ``VLTG``) or fixed (``system.fix(name, value, instance=material)``), and written and read as output fields: one value per element,
+the instance's value on its elements (``system.average("VOLT", on=material)``).
 
 Circuits
 --------
@@ -41,23 +40,22 @@ Cuts (T-phi)
 In the T-phi formulations H = T - grad(PHI) outside the conductors has no circulation: a loop around a multiply
 connected conductor (a ring) could not see its current. A *cut* carries it: a layer of ``CUT_LAYER`` elements spanning
 the hole, where T = ICUT grad(zeta), zeta from 0 to 1 across the layer, ICUT the net current of the loop - a scalar
-unknown of the layer's material. ``set_cut(model, material, side)`` gives the layer its side, a boundary attribute set
-(or attributes) where zeta = 1: the current is positive across the layer towards it.
+unknown of the layer's material. ``model.add_cut(material, side)`` gives the layer its side, boundary elements (whole
+attributes), a boundary attribute set or attributes where zeta = 1: the current is positive across the layer towards
+it.
 
 .. code-block:: python
 
-   sel.select_attribute(model, 3)                        # the layer
-   sel.generate_boundary(model, 30, other=1)             # its faces on the air
-   sel.select_position(model, 2, (0.25 - 1e-6, 0.25 + 1e-6), mode="r", location="boundary")
-   sel.set_attribute(model, 31, location="boundary")     # its top face
-   sel.set_attribute_set(model, "cut side", location="boundary")
-   sel.set_cut(model, 3, "cut side")
+   faces = model.generate_boundary(30, around=model.elements.attribute(3), other=1)   # the layer's faces on the air
+   side = faces.where(lambda p: np.isclose(p[:, 2], 0.25, atol=1e-6))                  # its top face
+   model.set_attribute(31, on=side)
+   model.add_cut(3, side)
 
-Its current is induced (free), imposed (``set_dof_value(system, "ICUT", I, material=3)``) or driven by a voltage around
-the loop (``set_point_load(system, "VLTG", V, material=3)``). Two layers of one material are one cut current: conductors
+Its current is induced (free), imposed (``system.fix("ICUT", I, instance=3)``) or driven by a voltage around the loop
+(``system.point_load("VLTG", V, instance=3)``). Two layers of one material are one cut current: conductors
 in series. One free cut per hole; cuts do not cross. In 2D a conductor with a net current has a cut strip from its
 surface to the boundary (:doc:`../examples/wire_2D_tphi`).
 
 The gauges of T-phi in a conductor: ``n x T = 0`` on its surface toward the air (a boundary condition on boundary
 elements generated around it; not on a symmetry axis), ``PHI = 0`` at its interior vertices
-(``nsle`` then ``nslb(mode="u")``, ``set_dof_value(..., location="vertex")``).
+(``system.fix("PHI", 0.0, on=conductor.vertices() - surface.vertices())``).

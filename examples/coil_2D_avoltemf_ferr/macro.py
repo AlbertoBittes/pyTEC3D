@@ -6,7 +6,7 @@
 # -----------------------
 # The stranded-coil analysis of coil_2D_avoltemf (read that macro first) with an iron frame around the two rings. The
 # coil inductance now depends on the saturation of the iron, and every step is solved with Newton's method. It shows:
-#   * a new material given to a selection of elements (set_attribute: the elements' attribute is their material);
+#   * a new material given to a set of elements (set_attribute: the elements' attribute is their material);
 #   * a nonlinear law of the model data (nonlinear_laws: a B-H curve on the iron's material) and a nonlinear system;
 #   * backward Euler (theta = 1), the most damped choice of the theta method.
 #
@@ -24,7 +24,6 @@
 
 import os
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -43,15 +42,15 @@ BH = [
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 1. The model; the iron frame: the elements of the outer rectangle but not of the window get the material 26
-#    (selections by the position of the element centroids: axis 0 is r, axis 1 is z)
+#    (sets by the position of the element centroids: x is r, y is z)
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "coil_2D_avoltemf_ferr_000000.mfem_root"))
-sel.select_position(model, 0, (0.4, 0.6))                 # the window
-sel.select_position(model, 1, (-0.6, 0.6), mode="r")
-sel.invert(model)                                          # all but the window
-sel.select_position(model, 0, (0.25, 0.75), mode="r")     # within the outer rectangle
-sel.select_position(model, 1, (-0.75, 0.75), mode="r")
-sel.set_attribute(model, IRON)
+def rectangle(r: tuple[float, float], z: tuple[float, float]):
+    """The elements whose centroid is in the rectangle r[0] <= r <= r[1], z[0] <= z <= z[1]."""
+    return model.elements.where(lambda p: (p[:, 0] >= r[0]) & (p[:, 0] <= r[1]) & (p[:, 1] >= z[0]) & (p[:, 1] <= z[1]))
+
+
+model.set_attribute(IRON, on=rectangle((0.25, 0.75), (-0.75, 0.75)) - rectangle((0.4, 0.6), (-0.6, 0.6)))
 
 # the materials, and the B-H curve of the iron (the law replaces its mur; Newton's method on it)
 model.data = Model.check_data({"nonlinear_laws": {str(IRON): {"type": "bh_curve", "H": [h for h, _ in BH],
@@ -69,7 +68,7 @@ model.data = Model.check_data({"nonlinear_laws": {str(IRON): {"type": "bh_curve"
 # ---------------------------------------------------------------------------------------------------------------------
 system = NonlinearSystem("Elem1", order=2, out_of_plane_length=1.0, newton_rel_tol=1e-8)
 system.load_model(model)
-sel.set_boundary_condition(system, "A", 0.0, boundary=1)
+system.fix("A", 0.0, on=1)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The time history: current driven (CURR, VOLT free), then voltage driven (VOLT fixed, CURR removed)
@@ -80,19 +79,14 @@ comm = system.model.comm
 
 def mean(name: str, material: int) -> float:
     """The mean over the elements of a material of an output field (one value per element; summed over the ranks)."""
-    sel.select_attribute(system, material)
-    values = sel.get_selection_values(system, name, component=2 if name == "Jt" else None)
+    values = system.values(name, on=material, component=2 if name == "Jt" else None)
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
 for n, (time, drive) in enumerate([(1e-5, {"CURR": 100.0}), (2e-5, {"VOLT": 1e4})], start=1):
     system.time_step["time"] = time
-    if "CURR" in drive:
-        sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)
-        sel.set_dof_value(system, "VOLT", None, material=COIL)
-    else:
-        sel.set_point_load(system, "CURR", None, material=COIL)
-        sel.set_dof_value(system, "VOLT", drive["VOLT"], material=COIL)
+    system.point_load("CURR", drive.get("CURR"), instance=COIL)   # (None: removed)
+    system.fix("VOLT", drive.get("VOLT"), instance=COIL)          # (None: free)
     system.solve()
     system.write_output(os.path.join("output", "coil_2D_avoltemf_ferr"))
     # the coil current from its current density, J = N I / S (uniform: its mean), and the passive ring's current

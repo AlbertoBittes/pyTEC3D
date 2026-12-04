@@ -3,14 +3,16 @@
 * :mod:`pytec3d.system` - :class:`~pytec3d.system.LinearSystem` and :class:`~pytec3d.system.NonlinearSystem`
   (Newton), the analysis (formulation, order, ``load_model``, ``time_step``, solves, output);
 * :mod:`pytec3d.model` - :class:`~pytec3d.model.Model`, the mesh, its arrays and the model data;
-* :mod:`pytec3d.selection` - selections (elements, boundary elements, vertices), attributes, attribute sets,
-  generated boundaries, boundary conditions, loads, values, probes, integrals;
-* :mod:`pytec3d.periodic` - :class:`~pytec3d.periodic.PeriodicBoundary`;
+* :mod:`pytec3d.entities` - :class:`~pytec3d.entities.Entities`, sets of elements, boundary elements or vertices as
+  values (queries, operators), the targets of the commands of the model and the system (``on=``);
+* :mod:`pytec3d.geometry` - coordinate helpers for predicates and functions of position (radius, angle, ...);
+* :mod:`pytec3d.selection` - the select-then-act functions the methods are built on (current selections);
+* :mod:`pytec3d.periodic` - :class:`~pytec3d.periodic.Periodic` (translations, rotations: ``Model.make_periodic``);
 * :mod:`pytec3d.circuit` - :class:`~pytec3d.circuit.Circuit`, the circuits of the coils and conductors (modified
   nodal analysis: sources, resistors, inductors, capacitors, coils in series and in parallel);
 * :mod:`pytec3d.locate` - :class:`~pytec3d.locate.PointLocator`, field values at physical points (probes);
 * :mod:`pytec3d.convert` - the mesh format converter (ANSYS .cdb, VTU, Gmsh -> the model files);
-* :mod:`pytec3d.coordinate_system` - Cartesian, cylindrical and spherical coordinate systems;
+* :mod:`pytec3d.coordinate_system` - Cartesian, cylindrical and spherical coordinate systems (element frames);
 * :mod:`pytec3d.errors` - the exceptions.
 
 The log: :func:`set_log_level` (or ``PYTEC3D_LOG_LEVEL``), on MPI rank 0, as pyTEC3D 0.5; the log file and the tables

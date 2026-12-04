@@ -14,31 +14,32 @@ element, discontinuous, no averaging).
 Readings
 --------
 
-Collective functions of :mod:`pytec3d.selection` on the system:
+Collective methods of the system; ``on`` is a set of elements, an attribute set name or material(s) (default: the whole
+model):
 
 .. list-table::
    :widths: 40 60
 
-   * - ``get_selection_values(s, name, component)``
-     - the element means of a field or output field (or an element array, ``MATERIAL``) on the selected elements of
-       this rank; ``component``: an index or ``"magnitude"``
-   * - ``get_values_at(s, name, points, component)``
-     - a field or output field at physical points (GSLIB: any rank may ask for any point)
-   * - ``integrate(s, quantity, fields, component)``
-     - the integral over the selected elements of a field, or of a function of fields at the quadrature points, e.g.
-       the loss density ``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``
+   * - ``system.values(name, on, component)``
+     - the element means of a field or output field (or an element array, ``MATERIAL``) on this rank's elements;
+       ``component``: an index or ``"magnitude"``
+   * - ``system.probe(name, points, component)``
+     - a field or output field at physical points (GSLIB: any rank may ask for any point; NaN outside the mesh)
+   * - ``system.integrate(quantity, on, fields, component)``
+     - the integral of a field, or of a function of fields at the quadrature points, e.g. the loss density
+       ``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``
+   * - ``system.average(quantity, on, fields, component)``
+     - the volume average (``component="magnitude"``: of the magnitude)
 
-``get_selection_values`` returns this rank's elements: sum over the ranks for a global value
-(``system.model.comm.allreduce(values.sum())``). ``integrate`` integrates over the volume: in 2D planar times the
-out-of-plane length, in 2D axisymmetric times 2 pi r.
+``values`` returns this rank's elements: sum over the ranks for a global value
+(``system.model.comm.allreduce(values.sum())``). ``integrate`` and ``average`` integrate over the volume: in 2D planar
+times the out-of-plane length, in 2D axisymmetric times 2 pi r.
 
 .. code-block:: python
 
-   sel.select_attribute(system, 23)
-   volt = sel.get_selection_values(system, "VOLT")           # the coil's terminal voltage, on its elements
-   b = sel.get_values_at(system, "B", np.array([[0.0, 6e-3]]))
-   sel.select_all(system)
-   loss = sel.integrate(system, lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), ("E", "Jt"))
+   volt = system.average("VOLT", on=23)                       # the coil's terminal voltage
+   b = system.probe("B", np.array([[0.0, 6e-3]]))
+   loss = system.integrate(lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), fields=("E", "Jt"))
 
 The run log
 -----------

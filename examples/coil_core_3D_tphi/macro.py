@@ -16,7 +16,7 @@
 #     T0' = T0 - grad(g), g = J (b - a) z chi, with chi the trilinear interpolant of the core's indicator (1 on the
 #     vertices of the core, 0 on the next layer of vertices): T0' is zero on every edge of the core and carries the same
 #     current;
-#   * DOF values given by a function on elements (set_dof_value(..., location="elem")): the function projected on the
+#   * DOF values given by a function on elements (system.fix(..., on=elements)): the function projected on the
 #     edge space. On this mesh of axis-aligned cubes every function here is at most linear along each edge (its kinks
 #     at the vertices), so the projection is exact: curl T0' = 0 in the hole, exactly;
 #   * the winding and the rest of the hole are SOLID_CONDUCTOR elements whose T is fixed on every edge: they carry T,
@@ -47,7 +47,6 @@ import os
 import numpy as np
 from mpi4py import MPI
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -96,8 +95,7 @@ model.data = Model.check_data({"materials": {
     str(CORE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1e-6},
     str(HOLE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.0},   # (T fixed: rho not used)
 }})
-sel.select_attribute(model, CORE)
-sel.generate_boundary(model, CORE_SURFACE)
+model.generate_boundary(CORE_SURFACE, around=model.elements.attribute(CORE))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The system and the gauges: core n x T = 0, PHI = 0 at its interior vertices; PHI = 0 at a corner of the box
@@ -105,39 +103,29 @@ sel.generate_boundary(model, CORE_SURFACE)
 system = LinearSystem("Elem12", order=1)
 system.load_model(model)
 comm = system.model.comm
-sel.set_boundary_condition(system, "T", 0.0, boundary=CORE_SURFACE)
-sel.select_attribute(system, CORE_SURFACE, location="boundary")
-sel.select_attribute(system, CORE)
-sel.nsle(system)
-sel.nslb(system, mode="u")
-sel.set_dof_value(system, "PHI", 0.0, location="vertex")
-corner = np.array([-2.0, -2.0, -1.5])
-sel.select_where(system, lambda p: np.linalg.norm(p - corner, axis=1) < 1e-6, location="vertex")
-sel.set_dof_value(system, "PHI", 0.0, location="vertex")
+core = system.elements.attribute(CORE)
+system.fix("T", 0.0, on=CORE_SURFACE)
+system.fix("PHI", 0.0, on=core.vertices() - system.boundary.attribute(CORE_SURFACE).vertices())
+system.fix("PHI", 0.0, on=system.vertices.nearest([-2.0, -2.0, -1.5]))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The time history: at each step T = I(t) T0' on every edge of the winding and of the rest of the hole
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
-centres = sel.positions(system, "elem")
-coil = np.isin(system.model.materials, (WINDING, HOLE))
+coil = system.elements.attribute([WINDING, HOLE])
 for n in range(1, STEPS + 1):
     t = n * DT
     current = min(t / T_RAMP, 1.0)                     # I(t) / I_max
     system.time_step["time"] = t
-    sel.select_mask(system, coil)
-    sel.set_dof_value(system, "T", lambda p, i=current: i * t0_out_of_core(p), location="elem")
+    system.fix("T", lambda p, i=current: i * t0_out_of_core(p), on=coil)
     system.solve()
     system.write_output(os.path.join("output", "coil_core_3D_tphi"))
-    bz = sel.get_values_at(system, "B", np.zeros((1, 3)))[0, 2]
-    sel.select_attribute(system, CORE)
-    jt = np.linalg.norm(sel.get_selection_values(system, "Jt"), axis=1)
+    bz = system.probe("B", np.zeros((1, 3)), component=2)[0]
+    jt = system.values("Jt", on=core, component="magnitude")
     j_max = comm.allreduce(float(jt.max(initial=0.0)), op=MPI.MAX)
     # the inductance per turn squared, L / N^2 = int T0 . B dV / (I NI) (T0 at the full current NI; element means:
     # T0 is linear on each cube, B its mean; equal cubes)
-    sel.select_mask(system, coil)
-    b = sel.get_selection_values(system, "B")
-    psi = comm.allreduce(float(np.einsum("ij,ij->", t0(centres[sel.selected(system)]), b)))
+    psi = comm.allreduce(float(np.einsum("ij,ij->", t0(coil.positions), system.values("B", on=coil))))
     inductance = psi * CELL**3 / (current * NI**2)
     if comm.rank == 0:
         print(f"step {n:2d}, t = {t:.2f} s: I = {current * NI:9.0f} A-turns, B_z(0) = {bz:.4f} T, "

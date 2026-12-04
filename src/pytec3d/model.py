@@ -370,6 +370,143 @@ class Model:
         LOGGER.info("Mesh refined (%s, %s): %s elements.", "uniformly" if elements is None else "locally",
                     "non-conforming" if nonconforming else "conforming", f"{self.comm.allreduce(self.mesh.GetNE()):,}")
 
+    # ---- the entities and the setup on them (pytec3d.entities) -------------------------------------------------------
+
+    @property
+    def elements(self) -> Any:
+        """Every local element, as an :class:`~pytec3d.entities.Entities` to refine (``.attribute(2)``,
+        ``.where(...)``) and combine."""
+        from .entities import Entities
+        return Entities.all(self, "elements")
+
+    @property
+    def boundary(self) -> Any:
+        """Every local boundary element (faces in 3D, edges in 2D), as an Entities."""
+        from .entities import Entities
+        return Entities.all(self, "boundary")
+
+    @property
+    def vertices(self) -> Any:
+        """Every local vertex, as an Entities."""
+        from .entities import Entities
+        return Entities.all(self, "vertices")
+
+    def set_attribute(self, value: Any, on: Any) -> None:
+        """Set the attribute of elements (their material) or boundary elements, before the model is loaded.
+
+        Args:
+            value: One attribute (an integer >= 1), or one per entity of the set (in increasing order).
+            on: An Entities of elements or boundary elements.
+        """
+        from . import selection
+        from .entities import KINDS, Scope
+        with Scope(self, on):
+            selection.set_attribute(self, value, location=KINDS[on.kind])
+
+    def add_set(self, name: str, on: Any) -> None:
+        """Name an attribute set (elements) or a boundary attribute set, before the model is loaded: created, or
+        replaced. Saved with the mesh.
+
+        Args:
+            name: The set's name.
+            on: An Entities of elements or boundary elements holding whole attributes, or the attributes of an
+                attribute set (a list of material ids).
+        """
+        from . import selection
+        from .entities import KINDS, Entities, Scope
+        if isinstance(on, Entities):
+            with Scope(self, on):
+                selection.set_attribute_set(self, name, location=KINDS[on.kind])
+        else:
+            selection.set_attribute_set(self, name, attributes=on, location="elem")
+
+    def add_boundary_set(self, name: str, attributes: Any) -> None:
+        """Name a boundary attribute set from boundary attributes, before the model is loaded."""
+        from . import selection
+        selection.set_attribute_set(self, name, attributes=attributes, location="boundary")
+
+    def remove_set(self, name: str, boundary: bool = False) -> None:
+        """Delete a named attribute set (``boundary=True``: a boundary attribute set), before the model is loaded."""
+        from . import selection
+        selection.delete_attribute_set(self, name, location="boundary" if boundary else "elem")
+
+    def sets(self, boundary: bool = False) -> dict[str, np.ndarray]:
+        """The named attribute sets (``boundary=True``: boundary attribute sets): their attributes by name."""
+        from . import selection
+        return selection.attribute_sets(self, "boundary" if boundary else "elem")
+
+    def generate_boundary(self, attribute: int, around: Any = None, on: Any = None, other: Any = None,
+                          outward_from: Any = None) -> Any:
+        """Generate boundary elements on faces, before the model is loaded: around a set of elements (the faces of
+        exactly one of them, oriented outward; ``other``: None all, "exterior", "interior", or the attributes of the
+        elements on the other side), or on a set of vertices (the faces whose vertices are all in it, oriented
+        outward from the elements of the attributes ``outward_from``). A face with a boundary element keeps it,
+        relabelled.
+
+        Args:
+            attribute: Their boundary attribute (an integer >= 1).
+            around: An Entities of elements.
+            on: An Entities of vertices.
+            other: See above (``around`` only).
+            outward_from: See above (``on`` only).
+
+        Returns:
+            The boundary elements generated or relabelled (an Entities, on the new boundary).
+        """
+        from . import selection
+        from .entities import Entities, Scope
+        if (around is None) == (on is None):
+            raise ValueError("generate_boundary: around= a set of elements, or on= a set of vertices")
+        target = around if around is not None else on
+        if target.kind != ("elements" if around is not None else "vertices"):
+            raise ValueError(f"generate_boundary: around= takes elements, on= vertices, not {target.kind}")
+        with Scope(self, target) as scope:
+            selection.generate_boundary(self, attribute, other=other, location="elem" if around is not None
+                                        else "vertex", outward_from=outward_from)
+            out = scope.masks["boundary"].copy()
+        return Entities(self, "boundary", out)
+
+    def add_cut(self, material: int, side: Any) -> None:
+        """Declare a cut, before the model is loaded: a cut layer (a CUT_LAYER material spanning a hole of a
+        conductor) and its side, the boundary elements on one of its faces (zeta = 1 there). The cut's current
+        ``ICUT`` is positive across the layer towards the side.
+
+        Args:
+            material: The cut layer's material.
+            side: Boundary elements (an Entities: whole attributes), a boundary attribute set name, or attribute(s).
+        """
+        from . import selection
+        from .entities import boundary_attributes
+        selection.set_cut(self, material, boundary_attributes(side))
+
+    def make_periodic(self, transform: Any, on: Any, tolerance: float = 1e-6) -> int:
+        """Make the serial model periodic, before it is loaded: each vertex of a set (the masters, on one side) is
+        identified with the vertex at its image by a transform (pytec3d.periodic.Periodic: a translation, or a
+        rotation). Any set made on the model before is invalid afterwards (a new mesh).
+
+        Args:
+            transform: The Periodic transform.
+            on: The master vertices (an Entities of vertices).
+            tolerance: The distance within which an image matches a vertex.
+
+        Returns:
+            The number of vertices identified with another.
+        """
+        return transform.apply(self, on, tolerance)
+
+    def set_coordinate_system(self, coordinate_system: Any, on: Any) -> None:
+        """Give elements a frame for the vector and tensor properties of their materials and their element loads,
+        before the model is loaded (analysis data, not saved). To be replaced by orientations of the materials
+        (docs/roadmap.md, step 5).
+
+        Args:
+            coordinate_system: A coordinate system (pytec3d.coordinate_system), None: the global one.
+            on: An Entities of elements.
+        """
+        if on.kind != "elements":
+            raise ValueError(f"a frame is given to elements, not {on.kind}")
+        self._set_frame(on.mask, coordinate_system)
+
     # ---- internal: the state on a mesh -------------------------------------------------------------------------------
 
     def _setup(self, mesh: Any, materials: np.ndarray | None = None, frames: np.ndarray | None = None) -> None:

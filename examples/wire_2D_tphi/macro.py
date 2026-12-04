@@ -15,8 +15,8 @@
 #     Ec curl(w) A, here 1e-9) with the relative one off, and the Newton line search (newton_line_search: a step is
 #     halved until the residual decreases - the transport current changes at the cut at every step);
 #   * the CUT of a 2D conductor with a net current: a one-cell strip of CUT_LAYER elements from the wire to the box
-#     along the ray y = 0+, x > R. Its current ICUT is FIXED to I(t) (set_dof_value of the cut's material): the
-#     transport current. Its side: the faces of the strip off the ray;
+#     along the ray y = 0+, x > R. Its current ICUT is FIXED to I(t) (system.fix(..., instance=) of the cut's
+#     material): the transport current. Its side: the faces of the strip off the ray;
 #   * the box carries the exact potential outside the wire, PHI = -I theta / (2 pi); PHI jumps by I across the cut,
 #     but it is one nodal field: the jump is across the strip (T carries it there), so the vertices on the ray take
 #     theta = 2 pi and those just above it theta about 0;
@@ -44,7 +44,6 @@ import os
 
 import numpy as np
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -88,17 +87,14 @@ model.data = Model.check_data({
 # 2. The cut: boundary elements on the faces of the strip; its side, the faces whose vertices are all off the ray
 #    (y > 0: not its ends on the wire and on the box, which have a vertex on the ray)
 # ---------------------------------------------------------------------------------------------------------------------
-sel.select_attribute(model, CUT)
-sel.generate_boundary(model, STRIP_FACES)
-sel.select_where(model, lambda p: p[:, 1] > 1e-9, location="vertex")
-sel.bsln(model, all_vertices=True, mode="r")
-sel.set_attribute(model, SIDE, location="boundary")
-sel.set_attribute_set(model, "cut side", location="boundary")
-sel.set_cut(model, CUT, "cut side")
+strip = model.generate_boundary(STRIP_FACES, around=model.elements.attribute(CUT))
+side = strip & model.vertices.where(lambda p: p[:, 1] > 1e-9).boundary()
+model.set_attribute(SIDE, on=side)
+model.add_set("cut side", on=side)
+model.add_cut(CUT, "cut side")
 
 # the surface of the wire (n x T = 0)
-sel.select_attribute(model, WIRE)
-sel.generate_boundary(model, WIRE_SURFACE)
+model.generate_boundary(WIRE_SURFACE, around=model.elements.attribute(WIRE))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The system: Newton with an absolute tolerance (the relative one off) and the line search
@@ -111,12 +107,9 @@ comm = system.model.comm
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The gauges of the wire: n x T = 0 on its surface, PHI = 0 at its interior vertices
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(system, "T", 0.0, boundary=WIRE_SURFACE)
-sel.select_attribute(system, WIRE_SURFACE, location="boundary")
-sel.select_attribute(system, WIRE)
-sel.nsle(system)
-sel.nslb(system, mode="u")
-sel.set_dof_value(system, "PHI", 0.0, location="vertex")
+system.fix("T", 0.0, on=WIRE_SURFACE)
+interior = system.elements.attribute(WIRE).vertices() - system.boundary.attribute(WIRE_SURFACE).vertices()
+system.fix("PHI", 0.0, on=interior)
 
 
 def theta(p: np.ndarray) -> np.ndarray:
@@ -136,15 +129,13 @@ for n in range(1, steps + 1):
     t = n * dt
     i_t = current(t)
     system.time_step["time"] = t
-    sel.set_dof_value(system, "ICUT", i_t, material=CUT)
-    sel.set_boundary_condition(system, "PHI", lambda p, i=i_t: -i * theta(p) / (2.0 * np.pi), boundary=BOX)
+    system.fix("ICUT", i_t, instance=CUT)
+    system.fix("PHI", lambda p, i=i_t: -i * theta(p) / (2.0 * np.pi), on=BOX)
     system.solve()
     if n % 10 == 0:
         system.write_output(os.path.join("output", "wire_2D_tphi"))
-    sel.select_all(system)
-    loss.append(sel.integrate(system, lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), ("E", "Jt")) * dt)
-    sel.select_attribute(system, WIRE)
-    net = sel.integrate(system, "Jt", component=2)            # (planar, lz = 1: the integral over the section)
+    loss.append(system.integrate(lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), fields=("E", "Jt")) * dt)
+    net = system.integrate("Jt", on=WIRE, component=2)            # (planar, lz = 1: the integral over the section)
     iterations = system.newton_info.iterations
     if comm.rank == 0 and n % 10 == 0:
         print(f"step {n:3d}, t = {t:5.1f} s: I = {net:10.2f} A (imposed {i_t:10.2f}), {iterations} Newton iterations")

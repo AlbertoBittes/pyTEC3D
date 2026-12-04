@@ -5,7 +5,6 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
 
 .. code-block:: python
 
-   from pytec3d import selection as sel
    from pytec3d.model import Model
    from pytec3d.system import LinearSystem
 
@@ -15,18 +14,16 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
                                                 "2": {"domain": "STRANDED_CONDUCTOR", "mur": 1.0}}})
 
    # 2. the setup of the serial model: attributes, boundary elements, sets, frames, periodicity, cuts
-   sel.select_all(model)
-   sel.generate_boundary(model, 1, other="exterior")
-   sel.set_attribute_set(model, "box", location="boundary")
+   box = model.generate_boundary(1, around=model.elements, other="exterior")
+   model.add_set("box", on=box)
 
    # 3. the system: the formulation, the order; loading distributes the model and fixes its materials
    system = LinearSystem("Elem8", order=1)
    system.load_model(model)
 
    # 4. the analysis data: boundary conditions, loads, DOF values - they may change between the steps
-   sel.set_boundary_condition(system, "A", 0.0, boundary="box")
-   sel.select_attribute(system, 2)
-   sel.set_load(system, "Js", [0.0, 0.0, 1e6])
+   system.fix("A", 0.0, on="box")
+   system.load("Js", [0.0, 0.0, 1e6], on=2)
 
    # 5. the steps and the results
    system.time_step.update(time=1.0, transient_effects=False)
@@ -36,12 +33,13 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
 
 **Serial, then distributed.** A model is serial until it is loaded: every rank holds all of it, and the setup
 (attributes, boundary elements, attribute sets, element frames, periodic boundaries, cuts) works on the whole mesh.
-``System.load_model`` distributes it with MFEM's partitioning, fixes its materials and clears the selection. From then
-on only the analysis data changes: boundary conditions, fluxes, loads, DOF values, the time step.
+``System.load_model`` distributes it with MFEM's partitioning and fixes its materials; the sets made on the serial
+model belong to its old mesh (make them again from the system). From then on only the analysis data changes: boundary
+conditions, fluxes, loads, DOF values, the time step.
 
-**Collective calls.** On MPI ranks every rank runs the same script; the selection functions, the solves and the
-readings are collective (every rank calls them). A value computed from a rank's own elements (e.g.
-``get_selection_values``) is summed over the ranks with ``system.model.comm.allreduce``. Only rank 0 prints by default
+**Collective calls.** On MPI ranks every rank runs the same script; the commands, the solves and the readings are
+collective (every rank calls them). A value computed from a rank's own elements (``system.values``) is summed over the
+ranks with ``system.model.comm.allreduce``; ``system.integrate`` and ``system.average`` are global already. Only rank 0 prints by default
 (``LinearSystem(..., root_only_output=True)``).
 
 **The log.** Each run writes ``<name>.log`` (the model, the formulation, a table per step, the run summary) and

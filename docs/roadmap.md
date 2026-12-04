@@ -14,8 +14,8 @@ order is chosen so that the early steps remove the most legacy code with the lea
 | 1 | Drop nodal 3D A | done |
 | 2 | Coils as circuit elements: one current per coil | planned (design chosen) |
 | 3 | Named formulations with options instead of `ElemN` | planned |
-| 4 | Selections as values, the set_* commands with explicit targets | next |
-| 5 | No coordinate-system objects: geometry helpers, periodic transforms, orientations | with 4 and 6 |
+| 4 | Selections as values, the set_* commands with explicit targets | done |
+| 5 | No coordinate-system objects: geometry helpers, periodic transforms, orientations | selections, periodicity done; orientations with 6 |
 | 6 | Typed materials, orientation on the materials, computed coil directions | planned |
 | 7 | Time integrators, time-dependent loads, time-harmonic analysis | planned |
 | 8 | Results as fields and functionals | planned |
@@ -64,24 +64,66 @@ examples becomes `source.current = 100.0`.
 a few named formulations with options, e.g. `AV(dim=3)`, `AV(dim=2, axisymmetric=True, V="time_integrated")`,
 `TPhi(...)`, `ReducedPhi(...)`. The JSON stays the place each variant is written down; the user does not see numbers.
 
-## 4. Selections as values
+## 4. Selections as values (done)
 
-Keep the data model exactly as it is (masks, attributes, attribute sets, boundary generation); change how selections
-are passed. Queries return immutable selection values combined with `|`, `&`, `~`, and every command takes its target
-explicitly - no hidden current selection, no mode strings (`"s"`, `"a"`), no APDL names (`nsle`, `bsln`, `esln`):
+The data model is unchanged (masks, attributes, attribute sets, boundary generation); selections are passed as values.
+`pytec3d.entities.Entities` is an immutable set of local entities of one kind (elements, boundary elements, vertices)
+of one mesh; queries return new sets, operators combine them, every command takes its target - no hidden current
+selection, no mode strings, no APDL names:
 
 ```python
-coil = model.elements.attribute(COIL)
-model.set_coordinate_system(CYL, on=coil)
-far = model.boundary.where(r=SIZE) | model.boundary.where(y=(-SIZE, SIZE))
-model.boundary.set_attribute(FAR, far)
-system.bc("A", 0.0, on=FAR)
-system.load("Js", value, on=model.sets["coil"])
+from pytec3d.geometry import Y, angle, radius
+from pytec3d.periodic import Periodic
+
+model.set_coordinate_system(YAxisCylindricalCoordinateSystem(), on=model.elements.attribute(COIL))
+cut = model.vertices.where(lambda p: np.isclose(angle(p, axis=Y), 0.0, atol=TOL))
+model.make_periodic(Periodic.rotation(np.deg2rad(30.0), axis=Y), on=cut, tolerance=TOL)
+far = model.vertices.where(lambda p: np.isclose(radius(p, axis=Y), SIZE, atol=TOL) | np.isclose(abs(p[:, 1]), SIZE))
+model.set_attribute(FAR, on=far.boundary())
+system.load_model(model)
+system.fix("A", 0.0, on=FAR)
+system.fix("V", 0.0, on=system.elements.attribute(PASSIVE).vertices().lowest())
+system.point_load("CURR", 100.0, instance=COIL)
+current = system.average("Jt", on=COIL, component="magnitude") * S / N
 ```
 
-The macros stop being order dependent (no reselecting before each command). DOF values at vertices
-(`set_dof_value(location="vertex")`) remain for grounding an H1 potential; edge and higher-order DOFs are fixed through
-boundary conditions or functions. The current functions may stay as a thin layer on top.
+* `Model`: `elements`, `boundary`, `vertices`, `set_attribute`, `add_set`, `add_boundary_set`, `remove_set`, `sets`,
+  `generate_boundary(around= | on=)` (returns the generated boundary elements), `make_periodic`, `add_cut`,
+  `set_coordinate_system(cs, on=)`.
+* `System`: `elements`, `boundary`, `vertices`, `fix` / `free` (the target decides: boundary -> a boundary condition,
+  elements -> their DOFs, vertices -> vertex DOFs, `instance=` -> a scalar unknown), `flux`, `load`, `point_load`,
+  `values`, `probe`, `integrate`, `average`.
+* `pytec3d.geometry`: radius, angle (radians), axial, radial, azimuthal, distance, rotation; `pytec3d.periodic.Periodic`
+  translation / rotation.
+* Every example uses them (the printed results unchanged); the benchmark macros still use pytec3d.selection.
+
+### Decisions (2026-12-04, taken autonomously; to review)
+
+1. **Commands live on the object that owns the data.** The setup of the serial mesh (attributes, sets, boundary
+   elements, periodicity, cuts, frames) on `Model`; the analysis data and the readings (conditions, loads, values) on
+   `System` - not on `Model` as the old functions allowed, so that a GUI can show the model tree and the analysis tree
+   apart.
+2. **One `fix` instead of `set_boundary_condition` + `set_dof_value`.** The kind of the target decides what is fixed;
+   `instance=` for the scalar unknowns of a material (VOLT, ICUT, 2D V). `free(...)` = `fix(..., None)`. A boundary set
+   must hold whole attributes (MFEM conditions are per attribute): partial sets raise and say how to fix it.
+3. **Targets accept a set, an attribute set name or attribute numbers** (a string is a set name, an int / list are
+   attributes), so scripts can keep using named surfaces.
+4. **A set belongs to its mesh**: using it after `make_periodic`, loading or refining raises (`ModelError`); sets made
+   on the serial model are made again from the system after loading (each rank has its own entities).
+5. **Angles in radians** in the geometry helpers and `Periodic.rotation` (degrees remain only inside the legacy
+   coordinate systems); `geometry.angle` about Y from X is positive towards -z (as the Y-axis cylindrical system).
+6. **`average` is a volume average** (2D axisymmetric: weighted by 2 pi r); element means stay available through
+   `values`. The 2D coil examples keep the unweighted element mean of their cross-sections (unchanged results).
+7. **pytec3d.selection stays** as the implementation layer (the methods install their sets into it for one call:
+   `entities.Scope`) and for the benchmark macros; it is no longer documented as the user API. To be folded into the
+   classes once the benchmark macros are ported.
+8. **Vertex targets only for H1 fields** (grounding a potential); edge and higher-order DOFs are fixed through
+   boundary conditions or functions on elements.
+9. `generate_boundary` returns the generated boundary elements, so the next command can refine them (the side of a
+   cut) without a position query on the whole boundary.
+
+Open points: port the benchmark macros (suites/simple) and the drivers to the methods; fold pytec3d.selection into the
+classes; `Model.refine` returns nothing that would map old sets onto the refined mesh (make them again).
 
 ## 5. No coordinate-system objects
 
@@ -146,3 +188,11 @@ stock integrator) stays; only the front end changes. Last, once the formulations
 
 Error estimators with `ThresholdRefiner` (adaptive refinement; `Model.refine` exists), curved high-order geometry,
 partial assembly for large ND problems.
+
+## Open points (all steps)
+
+* Formulations suite: closed_core and coil_core fail to run (pre-existing since the cut layers carry ICUT: their
+  CUT_LAYER hole has no cut side); port the 3D curved-geometry (lagrange) and quadratic patches to PHI3D_nodal (their
+  AVA3D_nodal variants are gone).
+* Simple suite: re-check the sphere_coil_3D* cases (informative now) after step 9.
+* The ITER suite still names AVA3D_nodal (not run on this branch).

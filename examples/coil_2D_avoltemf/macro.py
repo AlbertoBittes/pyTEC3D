@@ -39,7 +39,6 @@
 
 import os
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -62,7 +61,7 @@ model.data = Model.check_data({"materials": {
 # ---------------------------------------------------------------------------------------------------------------------
 system = LinearSystem("Elem1", order=2, out_of_plane_length=1.0)
 system.load_model(model)
-sel.set_boundary_condition(system, "A", 0.0, boundary=1)
+system.fix("A", 0.0, on=1)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The time history: current driven (CURR, VOLT free), then voltage driven (VOLT fixed, CURR removed)
@@ -73,19 +72,14 @@ comm = system.model.comm
 
 def mean(name: str, material: int) -> float:
     """The mean over the elements of a material of an output field (one value per element; summed over the ranks)."""
-    sel.select_attribute(system, material)
-    values = sel.get_selection_values(system, name, component=2 if name == "Jt" else None)
+    values = system.values(name, on=material, component=2 if name == "Jt" else None)
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
 for n, (time, drive) in enumerate([(1e-5, {"CURR": 100.0}), (2e-5, {"VOLT": 1e4})], start=1):
     system.time_step["time"] = time
-    if "CURR" in drive:
-        sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)
-        sel.set_dof_value(system, "VOLT", None, material=COIL)
-    else:
-        sel.set_point_load(system, "CURR", None, material=COIL)
-        sel.set_dof_value(system, "VOLT", drive["VOLT"], material=COIL)
+    system.point_load("CURR", drive.get("CURR"), instance=COIL)   # (None: removed)
+    system.fix("VOLT", drive.get("VOLT"), instance=COIL)          # (None: free)
     system.solve()
     system.write_output(os.path.join("output", "coil_2D_avoltemf"))
     # the coil current from its current density, J = N I / S (uniform: its mean), and the passive ring's current

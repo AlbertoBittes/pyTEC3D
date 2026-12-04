@@ -61,7 +61,7 @@ Element arrays
 
 Named arrays of one value or vector per element (``model.add_array(name, values, ncomp)``, ``model.array(name)``: a
 NumPy view), saved with the model: element components, element data. The element loads of a formulation (``Js``) are
-element arrays too, set on selections (:doc:`conditions_and_loads`).
+element arrays too, set on sets of elements (:doc:`conditions_and_loads`).
 
 Refinement
 ----------

@@ -42,7 +42,6 @@ import os
 import numpy as np
 from mpi4py import MPI
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -77,12 +76,10 @@ model = Model.read(os.path.join(HERE, "bulk_2D_tphi_axisym_000000.mfem_root"))
 model.data = Model.check_data({"materials": {str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
                                              str(BULK): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.0}},
                                "nonlinear_laws": laws()})
-sel.select_attribute(model, BOX, location="boundary")
-sel.select_position(model, 0, (-1e-9, 1e-9), mode="r", location="boundary")
-sel.set_attribute(model, AXIS, location="boundary")
-sel.select_attribute(model, BULK)
-sel.generate_boundary(model, BULK_SURFACE, other=AIR)   # (its faces on the air only: not those on the axis, where
-#                                                         T_z is free - the axis is no surface of the conductor)
+model.set_attribute(AXIS, on=model.boundary.attribute(BOX).where(lambda p: np.isclose(p[:, 0], 0.0, atol=1e-9)))
+# (the faces of the bulk on the air only: not those on the axis, where T_z is free - the axis is no surface of the
+# conductor)
+model.generate_boundary(BULK_SURFACE, around=model.elements.attribute(BULK), other=AIR)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The system: Elem5, Newton with an absolute tolerance
@@ -90,30 +87,26 @@ sel.generate_boundary(model, BULK_SURFACE, other=AIR)   # (its faces on the air 
 system = NonlinearSystem("Elem5", order=1, newton_abs_tol=1e-10, newton_rel_tol=1e-30, newton_max_iter=100)
 system.load_model(model)
 comm = system.model.comm
+bulk = system.elements.attribute(BULK)
+inside = bulk.vertices() - system.boundary.attribute(BULK_SURFACE).vertices()
 
 
 def gauges(static: bool) -> None:
     """Static: T = 0 on every edge of the bulk, PHI free inside. Transient: T free inside, n x T = 0 on the surface,
     PHI = 0 inside."""
-    sel.select_attribute(system, BULK)
-    sel.set_dof_value(system, "T", 0.0 if static else None, location="elem")
-    sel.set_boundary_condition(system, "T", 0.0, boundary=BULK_SURFACE)
-    sel.select_attribute(system, BULK_SURFACE, location="boundary")
-    sel.select_attribute(system, BULK)
-    sel.nsle(system)
-    sel.nslb(system, mode="u")
-    sel.set_dof_value(system, "PHI", None if static else 0.0, location="vertex")
+    system.fix("T", 0.0 if static else None, on=bulk)
+    system.fix("T", 0.0, on=BULK_SURFACE)
+    system.fix("PHI", None if static else 0.0, on=inside)
 
 
 def solve(t: float, ba: float, static: bool = False) -> None:
     gauges(static)
-    sel.set_boundary_condition(system, "PHI", lambda p: -ba / MU0 * p[:, 1], boundary=BOX)
+    system.fix("PHI", lambda p: -ba / MU0 * p[:, 1], on=BOX)
     system.time_step.update(time=t, transient_effects=not static)
     system.solve()
     system.write_output(os.path.join("output", "bulk_2D_tphi_axisym"))
-    bz = sel.get_values_at(system, "B", PROBE)[0, 1]
-    sel.select_attribute(system, BULK)
-    jt = sel.get_selection_values(system, "Jt", component=2)
+    bz = system.probe("B", PROBE, component=1)[0]
+    jt = system.values("Jt", on=bulk, component=2)
     j_max = comm.allreduce(float(np.abs(jt).max(initial=0.0)), op=MPI.MAX)
     iterations = system.newton_info.iterations
     if comm.rank == 0:

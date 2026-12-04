@@ -59,7 +59,6 @@
 
 import os
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -87,7 +86,7 @@ system.load_model(model)
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. Boundary condition: A_z = 0 on the external boundary (boundary attribute 1)
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(system, "A", 0.0, boundary=1)
+system.fix("A", 0.0, on=1)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The time history: theta method (theta = 1: backward Euler), dt = 1e-5 s
@@ -96,32 +95,29 @@ sel.set_boundary_condition(system, "A", 0.0, boundary=1)
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
 steps = [(1e-5, {"AMPS": 100.0}), (2e-5, {"V": 1e4})]
+comm = system.model.comm
+
+
+def mean(name: str, material: int, component: int | None = None) -> float:
+    """The mean of the element means of a material (system.values: those of this rank; summed over the ranks)."""
+    values = system.values(name, on=material, component=component)
+    return comm.allreduce(values.sum()) / comm.allreduce(values.size)
+
+
 for n, (time, drive) in enumerate(steps, start=1):
     system.time_step["time"] = time
-    if "AMPS" in drive:
-        sel.set_point_load(system, "AMPS", drive["AMPS"], material=ACTIVE)
-        sel.set_dof_value(system, "V", None, material=ACTIVE)            # (free)
-    else:
-        sel.set_point_load(system, "AMPS", None, material=ACTIVE)        # (removed)
-        sel.set_dof_value(system, "V", drive["V"], material=ACTIVE)
+    system.point_load("AMPS", drive.get("AMPS"), instance=ACTIVE)   # (None: removed)
+    system.fix("V", drive.get("V"), instance=ACTIVE)                # (None: free)
     system.solve()
     system.write_output(os.path.join("output", "coil_2D_avolt"))
 
     # the currents of the two rings: the mean of the hoop current density Jt_z over the cross-section (its elements
-    # are equal) times its area, 0.2 m x 0.2 m. (sel.integrate integrates over the volume: in axisymmetry it includes
+    # are equal) times its area, 0.2 m x 0.2 m. (system.integrate integrates over the volume: in axisymmetry it includes
     # the 2 pi r of each point.) pyTEC3D's z is -phi: a current along +phi is negative.
-    # (get_selection_values gives the elements of this rank: the sums are taken over the ranks)
-    comm = system.model.comm
-    currents = {}
-    for material in (ACTIVE, PASSIVE):
-        sel.select_attribute(system, material)
-        jt = sel.get_selection_values(system, "Jt", component=2)
-        currents[material] = comm.allreduce(jt.sum()) / comm.allreduce(jt.size) * 0.2 * 0.2
+    currents = {material: mean("Jt", material, component=2) * 0.2 * 0.2 for material in (ACTIVE, PASSIVE)}
     # the terminal voltage: the scalar unknown V of the conductor, an output field like the others (one value per
     # element: the conductor's value on its elements - also in the output files)
-    sel.select_attribute(system, ACTIVE)
-    v = sel.get_selection_values(system, "V")
-    voltage = comm.allreduce(v.sum()) / comm.allreduce(v.size)
+    voltage = mean("V", ACTIVE)
     if comm.rank == 0:
         print(f"step {n}, t = {time:g} s: active ring {currents[ACTIVE]:.6g} A, V = {voltage:.6g} V; "
               f"passive ring {currents[PASSIVE]:.6g} A")

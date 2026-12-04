@@ -14,7 +14,7 @@
 #   * the CUT: outside the conductors H = -grad(PHI) has no circulation, so a loop around the ring could not see its
 #     current. A one-cell layer of CUT_LAYER elements spanning the hole (0 < z < 0.25 inside the ring) carries the
 #     jump: T = ICUT grad(zeta) in the layer, zeta from 0 to 1 across it, ICUT the ring current - one scalar unknown of
-#     the layer's material, induced here. set_cut names the layer's side where zeta = 1: the current is positive
+#     the layer's material, induced here. add_cut names the layer's side where zeta = 1: the current is positive
 #     across the layer towards it;
 #   * the ring current read as an output field (ICUT: one value per element of the layer).
 #
@@ -37,7 +37,6 @@ import os
 
 import numpy as np
 
-from pytec3d import selection as sel
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -59,18 +58,16 @@ model.data = Model.check_data({"materials": {
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The cut: the faces of the layer on the air get boundary elements (attribute 30); those of its top face z = 0.25
-#    get the attribute 31 and the name "cut side" (zeta = 1 there). set_cut gives the layer its side.
+#    get the attribute 31 and the name "cut side" (zeta = 1 there). add_cut gives the layer its side.
 # ---------------------------------------------------------------------------------------------------------------------
-sel.select_attribute(model, LAYER)
-sel.generate_boundary(model, LAYER_FACES, other=AIR)
-sel.select_position(model, 2, (0.25 - 1e-6, 0.25 + 1e-6), mode="r", location="boundary")
-sel.set_attribute(model, SIDE, location="boundary")
-sel.set_attribute_set(model, "cut side", location="boundary")
-sel.set_cut(model, LAYER, "cut side")
+faces = model.generate_boundary(LAYER_FACES, around=model.elements.attribute(LAYER), other=AIR)
+side = faces.where(lambda p: np.isclose(p[:, 2], 0.25, atol=1e-6))
+model.set_attribute(SIDE, on=side)
+model.add_set("cut side", on=side)
+model.add_cut(LAYER, "cut side")
 
 # the surface of the ring: boundary elements on all its faces (attribute 40), for n x T = 0
-sel.select_attribute(model, RING)
-sel.generate_boundary(model, RING_SURFACE)
+model.generate_boundary(RING_SURFACE, around=model.elements.attribute(RING))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The system: Elem12; the layer's ICUT is created when the model is loaded
@@ -81,17 +78,14 @@ system.load_model(model)
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The gauges: n x T = 0 on the ring's surface; PHI = 0 at the vertices of the ring not on its surface
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(system, "T", 0.0, boundary=RING_SURFACE)
-sel.select_attribute(system, RING_SURFACE, location="boundary")
-sel.select_attribute(system, RING)
-sel.nsle(system)                      # the vertices of the ring ...
-sel.nslb(system, mode="u")            # ... but those of its surface
-sel.set_dof_value(system, "PHI", 0.0, location="vertex")
+system.fix("T", 0.0, on=RING_SURFACE)
+interior = system.elements.attribute(RING).vertices() - system.boundary.attribute(RING_SURFACE).vertices()
+system.fix("PHI", 0.0, on=interior)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 5. The applied field: PHI = -H0 z on the box (a function of the positions, evaluated once for all its DOFs)
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(system, "PHI", lambda p: -H0 * p[:, 2], boundary=BOX)
+system.fix("PHI", lambda p: -H0 * p[:, 2], on=BOX)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 6. The time history: backward Euler, 30 steps of 0.01 s; the ring current: ICUT, an output field on the layer
@@ -102,9 +96,7 @@ for n in range(1, 31):
     system.time_step["time"] = 0.01 * n
     system.solve()
     system.write_output(os.path.join("output", "ring_3D_tphi"))
-    sel.select_attribute(system, LAYER)
-    icut = sel.get_selection_values(system, "ICUT")
-    current = comm.allreduce(icut.sum()) / comm.allreduce(icut.size)
+    current = system.average("ICUT", on=LAYER)
     if comm.rank == 0:
         print(f"step {n:2d}, t = {0.01 * n:.2f} s: ring current {current:.6g} A")
 system.close()

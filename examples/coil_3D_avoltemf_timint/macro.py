@@ -25,16 +25,15 @@ import os
 
 import numpy as np
 
-from pytec3d import selection as sel
 from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
+from pytec3d.geometry import Y, angle, radius
 from pytec3d.model import Model
-from pytec3d.periodic import PeriodicBoundary
+from pytec3d.periodic import Periodic
 from pytec3d.system import LinearSystem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COIL, PASSIVE, AIR = 23, 24, 21
-CYL = YAxisCylindricalCoordinateSystem()   # r, theta [deg], y
-SIZE, SECTOR, TOL = 1.0, 30.0, 1e-5
+SIZE, SECTOR, TOL = 1.0, np.deg2rad(30.0), 1e-5
 FAR = 10                                   # the boundary attribute of the far faces
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -47,28 +46,20 @@ model.data = Model.check_data({"materials": {
                 "volume": 2.0 * np.pi * 0.5 * 0.04, "symmetry": 12.0, "T": [0.0, 1.0, 0.0]},
     str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 2e-8},
 }})
-sel.select_attribute(model, COIL)
-sel.set_coordinate_system(model, CYL)
+model.set_coordinate_system(YAxisCylindricalCoordinateSystem(), on=model.elements.attribute(COIL))
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. Cyclic symmetry: the vertices of the face theta = 0 identified with their images on theta = 30 degrees
+# 2. Cyclic symmetry: the vertices of the face theta = 0 identified with their images, rotated by 30 degrees about y
 # ---------------------------------------------------------------------------------------------------------------------
-sel.select_position(model, 1, (-TOL, TOL), coordinate_system=CYL, location="vertex")
-PeriodicBoundary(model, dy=SECTOR, coordinate_system=CYL, tolerance=TOL)
+cut = model.vertices.where(lambda p: np.isclose(angle(p, axis=Y), 0.0, atol=TOL))
+model.make_periodic(Periodic.rotation(SECTOR, axis=Y), on=cut, tolerance=TOL)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The far faces r = 1, y = +-1: the boundary elements whose vertices all lie there get the boundary attribute 10
 # ---------------------------------------------------------------------------------------------------------------------
-sel.select_position(model, 0, (SIZE - TOL, SIZE + TOL), coordinate_system=CYL, location="vertex")
-sel.select_position(model, 2, (SIZE - TOL, SIZE + TOL), mode="a", coordinate_system=CYL, location="vertex")
-sel.select_position(model, 2, (-SIZE - TOL, -SIZE + TOL), mode="a", coordinate_system=CYL, location="vertex")
-sel.bsln(model, all_vertices=True)
-sel.set_attribute(model, FAR, location="boundary")
-
-# the vertex that grounds the passive ring: its lowest vertex (chosen on the serial model, the same on every rank)
-sel.select_attribute(model, PASSIVE)
-sel.nsle(model)
-ground = min(map(tuple, sel.positions(model, "vertex")[sel.selected(model, "vertex")]))
+far = model.vertices.where(lambda p: np.isclose(radius(p, axis=Y), SIZE, atol=TOL) |
+                           np.isclose(np.abs(p[:, 1]), SIZE, atol=TOL))
+model.set_attribute(FAR, on=far.boundary())
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. The system: Elem11, edge A, the electric unknowns time-integrated
@@ -77,40 +68,25 @@ system = LinearSystem("Elem11", order=1, rel_tol=1e-10)   # (1e-12, the default,
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 5. The conditions: the tangential A = 0 on the far faces; V = 0 at the grounding vertex
+# 5. The conditions: the tangential A = 0 on the far faces; V = 0 at the lowest vertex of the passive ring
 # ---------------------------------------------------------------------------------------------------------------------
-sel.set_boundary_condition(system, "A", 0.0, boundary=FAR)
-sel.select_where(system, lambda p: np.linalg.norm(p - np.array(ground), axis=1) < TOL, location="vertex")
-sel.set_dof_value(system, "V", 0.0, location="vertex")
+system.fix("A", 0.0, on=FAR)
+system.fix("V", 0.0, on=system.elements.attribute(PASSIVE).vertices().lowest())
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 6. The time history (backward Euler, dt = 1e-3 s): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
-comm = system.model.comm
-
-
-def mean(name: str, material: int, component=None) -> float:
-    """The mean over the elements of a material of an output field (summed over the ranks)."""
-    sel.select_attribute(system, material)
-    values = sel.get_selection_values(system, name, component=component)
-    return comm.allreduce(values.sum()) / comm.allreduce(values.size)
-
-
 for n, (time, drive) in enumerate([(1e-3, {"CURR": 100.0}), (2e-3, {"VOLT": 1e4})], start=1):
     system.time_step["time"] = time
-    if "CURR" in drive:
-        sel.set_point_load(system, "CURR", drive["CURR"], material=COIL)
-        sel.set_dof_value(system, "VOLT", None, material=COIL)
-    else:
-        sel.set_point_load(system, "CURR", None, material=COIL)
-        sel.set_dof_value(system, "VOLT", drive["VOLT"], material=COIL)
+    system.point_load("CURR", drive.get("CURR"), instance=COIL)   # (None: removed)
+    system.fix("VOLT", drive.get("VOLT"), instance=COIL)          # (None: free)
     system.solve()
     system.write_output(os.path.join("output", "coil_3D_avoltemf_timint"))
-    # |J| = N I / S in the coil (its element means: a little off 100 A on the faceted elements of the ring)
-    coil_current = mean("Jt", COIL, "magnitude") * 0.04 / 2000.0
-    volt, emf = mean("VOLT", COIL), mean("EMF", COIL)   # (collective: on every rank)
-    if comm.rank == 0:
+    # |J| = N I / S in the coil (its volume average: a little off 100 A on the faceted elements of the ring)
+    coil_current = system.average("Jt", on=COIL, component="magnitude") * 0.04 / 2000.0
+    volt, emf = system.average("VOLT", on=COIL), system.average("EMF", on=COIL)   # (collective: on every rank)
+    if system.model.comm.rank == 0:
         print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, int VOLT = {volt:.6g} V s, "
               f"Psi = {emf:.6g} Wb")
 system.close()

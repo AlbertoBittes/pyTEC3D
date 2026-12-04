@@ -2,14 +2,12 @@
 
 A typical analysis::
 
-    from pytec3d import selection as sel
     from pytec3d.system import LinearSystem
 
     system = LinearSystem("Elem8", order=2)           # the formulation (element type) and the order
-    model = system.load_model("coil")                  # the model files (or a Model): distributed, materials fixed
-    sel.set_boundary_condition(model, "A", 0.0, boundary="box")   # on boundary attributes (a set, or numbers)
-    sel.select_attribute_set(model, "coil")            # loads: on the selected elements
-    sel.set_load(model, "Js", [0.0, 0.0, 1e6])
+    system.load_model("coil")                          # the model files (or a Model): distributed, materials fixed
+    system.fix("A", 0.0, on="box")                     # on boundary attributes (a set name, numbers, boundary elements)
+    system.load("Js", [0.0, 0.0, 1e6], on="coil")      # on elements (an attribute set, materials, an Entities)
     system.time_step["transient_effects"] = False
     system.solve()                                     # a static step (time_step: the end time, theta, ...)
     system.write_output("coil")                        # the solution and the output fields (ParaView)
@@ -22,11 +20,11 @@ the 2D formulations: the length of a planar model, the fraction of the revolutio
 options of the solves.
 
 A model is serial until it is loaded (every rank holds all of it: the setup - attributes, boundary elements, attribute
-sets, periodic boundaries: pytec3d.selection, pytec3d.periodic - works on the whole mesh); ``load_model`` distributes
-it (MFEM's partitioning), clears the selection and freezes its materials and frames; then the block layout of its DOF
-fields (_blocks.py), the coefficients (_coefficients.py), the forms of the kernels (_forms.py) and a zero state. After
-it only the loads (e.g. Js: every step takes the values set on the model then) and the boundary conditions change,
-between the steps:
+sets, periodic boundaries: Model, pytec3d.entities, pytec3d.periodic - works on the whole mesh); ``load_model``
+distributes it (MFEM's partitioning), clears the selection and freezes its materials and frames; then the block layout
+of its DOF fields (_blocks.py), the coefficients (_coefficients.py), the forms of the kernels (_forms.py) and a zero
+state. After it only the loads (e.g. Js: every step takes the values set on the model then) and the boundary conditions
+change, between the steps:
 
 - essential true DOFs (``essential``): the inactive DOFs of every block (zero: outside the field's regions), the
   boundary conditions (MFEM's essential DOFs of boundary attributes, _boundary_conditions.py) and the DOFs fixed by
@@ -381,6 +379,184 @@ class System:
         root = self.model.write(stem)
         LOGGER.info("Model files written: '%s' (%.2f s).", root.absolute(), time.perf_counter() - start)
         return root
+
+    # ---- the analysis data and the results, on explicit sets (pytec3d.entities) -------------------------------------
+
+    @property
+    def elements(self) -> Any:
+        """Every local element of the loaded model (an Entities): ``system.elements.attribute(COIL)``."""
+        return self._require_model().elements
+
+    @property
+    def boundary(self) -> Any:
+        """Every local boundary element of the loaded model (an Entities)."""
+        return self._require_model().boundary
+
+    @property
+    def vertices(self) -> Any:
+        """Every local vertex of the loaded model (an Entities)."""
+        return self._require_model().vertices
+
+    def fix(self, field: str, value: Any, on: Any = None, *, instance: int | None = None,
+            component: int | str | None = None) -> None:
+        """Fix DOFs of a field (essential DOFs; None frees them). Analysis data: may change between the steps.
+
+        * ``on`` boundary elements, a boundary attribute set name, boundary attribute(s): a boundary condition - every
+          DOF of the boundary elements (whole attributes), the value by MFEM's boundary projection (the tangential
+          trace of an ND field, the normal one of an RT field);
+        * ``on`` elements: every DOF of the elements (their closure), the value projected on the field's space;
+        * ``on`` vertices: the vertex DOFs of an H1 field (grounding a potential: ``on=conductor.vertices().lowest()``);
+        * ``instance``: the scalar DOF of a material (``VOLT`` of a coil, the 2D ``V`` of a conductor).
+
+        DOFs fixed on elements, vertices or instances win over boundary conditions; among boundary conditions the later
+        wins on shared DOFs.
+
+        Args:
+            field: The field, or one of its blocks (``A_z``).
+            value: A number, a vector, a function of the coordinates (n, sdim) -> values, one value per vertex
+                (``on`` vertices), or None (free).
+            on: The target (see above).
+            instance: The material of a scalar DOF (instead of ``on``).
+            component: One component of a vector field (an index or a label); None: all.
+
+        Raises:
+            ModelError: If no model is loaded, or the target does not fit the field.
+            ValueError: If both or neither of ``on`` and ``instance`` are given.
+        """
+        from . import selection
+        from .entities import Entities, Scope, boundary_attributes
+        model = self._require_model()
+        if (on is None) == (instance is None):
+            raise ValueError("fix: on= a set (boundary elements, elements, vertices) or instance= a material")
+        if instance is not None:
+            selection.set_dof_value(model, field, value, material=instance, component=component)
+        elif isinstance(on, Entities) and on.kind != "boundary":
+            location = "elem" if on.kind == "elements" else "vertex"
+            with Scope(model, on):
+                selection.set_dof_value(model, field, value, location=location, component=component)
+        else:
+            selection.set_boundary_condition(model, field, value, boundary=boundary_attributes(on),
+                                             component=component)
+
+    def free(self, field: str, on: Any = None, *, instance: int | None = None,
+             component: int | str | None = None) -> None:
+        """Free DOFs fixed by :meth:`fix` (the same target)."""
+        self.fix(field, None, on, instance=instance, component=component)
+
+    def flux(self, name: str, value: Any, on: Any, total: bool = False) -> None:
+        """Impose a natural boundary flux of the formulation (``J_in``, ``B_in``) on boundary elements (whole
+        attributes), a boundary attribute set name or attribute(s). Analysis data.
+
+        Args:
+            name: The flux.
+            value: A density (a number or a function of the coordinates); ``total=True``: the total over the
+                target, spread uniformly; None removes it.
+            on: The target.
+            total: The value is a total (a current in A).
+        """
+        from . import selection
+        from .entities import boundary_attributes
+        selection.set_boundary_flux(self._require_model(), name, value, boundary_attributes(on), total)
+
+    def load(self, name: str, value: Any, on: Any, component: int | None = None) -> None:
+        """Set an element load of the formulation (``Js``, ``M``) or an element array on elements. Analysis data: the
+        next step takes the values set now.
+
+        Args:
+            name: The load or the array.
+            value: One value (a vector), or one per element of the target (increasing order).
+            on: Elements: an Entities, an attribute set name, or attribute(s) (materials).
+            component: One component of a vector load; None: all.
+        """
+        from . import selection
+        from .entities import Scope
+        model = self._require_model()
+        with Scope(model, _elements(model, on)):
+            selection.set_load(model, name, value, component)
+
+    def point_load(self, name: str, value: Any, on: Any = None, *, instance: int | None = None) -> None:
+        """Set a load concentrated on DOFs: on the vertices of an H1 field (``AMPS`` entering a 3D conductor), or on
+        the scalar DOF of a material (``instance``: ``CURR`` of a coil). None removes it. Analysis data.
+
+        Args:
+            name: The load.
+            value: One value, or one per vertex of the target (increasing order).
+            on: Vertices (an Entities).
+            instance: The material of a scalar DOF (instead of ``on``).
+        """
+        from . import selection
+        from .entities import Scope
+        model = self._require_model()
+        if (on is None) == (instance is None):
+            raise ValueError("point_load: on= vertices or instance= a material")
+        if instance is not None:
+            selection.set_point_load(model, name, value, material=instance)
+            return
+        if on.kind != "vertices":
+            raise ValueError(f"point_load: on= vertices, not {on.kind} (.vertices())")
+        with Scope(model, on):
+            selection.set_point_load(model, name, value)
+
+    def values(self, name: str, on: Any = None, component: int | str | None = None) -> np.ndarray:
+        """The values of elements (a copy, increasing order): MATERIAL, an element array, or the element means of a DOF
+        field or an output field (B, H, E, Jt, ...). Collective.
+
+        Args:
+            name: The quantity.
+            on: Elements (an Entities, a set name, attribute(s)); None: all the local ones.
+            component: One component of a vector, "magnitude", or None (all).
+        """
+        from . import selection
+        from .entities import Scope
+        model = self._require_model()
+        with Scope(model, _elements(model, model.elements if on is None else on)):
+            return selection.get_selection_values(self, name, component)
+
+    def probe(self, name: str, points: Any, component: int | str | None = None) -> np.ndarray:
+        """The values of a DOF field or an output field at physical points (any rank may give any points; NaN outside
+        the mesh). Collective."""
+        from . import selection
+        self._require_model()
+        return selection.get_values_at(self, name, points, component)
+
+    def integrate(self, quantity: Any, on: Any = None, fields: tuple[str, ...] = (),
+                  component: int | None = None) -> Any:
+        """The integral over elements of a DOF field or an output field, or of a function of the point values of
+        ``fields`` (``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``). Collective.
+
+        Args:
+            quantity: A field name or a function.
+            on: Elements (an Entities, a set name, attribute(s)); None: the whole model.
+            fields: The fields a function reads.
+            component: One component of a vector; None: all.
+
+        Returns:
+            A number, or a vector of the components.
+        """
+        from . import selection
+        from .entities import Scope
+        model = self._require_model()
+        with Scope(model, _elements(model, model.elements if on is None else on)):
+            return selection.integrate(self, quantity, fields, component)
+
+    def average(self, quantity: Any, on: Any = None, fields: tuple[str, ...] = (),
+                component: int | str | None = None) -> Any:
+        """The volume (2D: area) average over elements of a field or of a function of fields (as :meth:`integrate`);
+        ``component="magnitude"``: of the magnitude of a vector field. Collective."""
+        if component == "magnitude":
+            name = quantity
+            quantity, fields, component = (lambda v: np.linalg.norm(v[name].reshape(len(v[name]), -1), axis=1),
+                                           (name,), None)
+        def unit(v: dict[str, np.ndarray]) -> np.ndarray:
+            return np.ones(len(next(iter(v.values()))))
+        reference = fields[0] if fields else quantity
+        volume = self.integrate(unit, on, (reference,))
+        return self.integrate(quantity, on, fields, component) / volume
+
+    def _require_model(self) -> Model:
+        if self.model is None:
+            raise ModelError("no model loaded: load_model(model) first")
+        return self.model
 
     # ---- the steps -------------------------------------------------------------------------------------------------
 
@@ -955,3 +1131,15 @@ class NonlinearSystem(System):
             LOGGER.debug("Extrapolated start rejected: ||R|| %.3e, at the previous solution %.3e.", norms[1], norms[0])
         else:
             self.report.start = "extrapolated"
+
+
+def _elements(model: Model, on: Any) -> Any:
+    """Elements as an Entities: an Entities of elements, an attribute set name, or attribute(s)."""
+    from .entities import Entities
+    if isinstance(on, Entities):
+        if on.kind != "elements":
+            raise ValueError(f"elements expected, not {on.kind} (.elements())")
+        return on
+    if isinstance(on, str):
+        return model.elements.in_set(on)
+    return model.elements.attribute(on)
