@@ -118,8 +118,8 @@ def check_solver_settings(settings: Mapping[str, Any]) -> None:
       or a name, ``mumps`` with ``block_low_rank``;
     * ``nonlinear``: ``max_iterations`` >= 1; tolerances finite and >= 0; ``minimum_step_length`` in (0, 1];
       ``linear_tolerance_multiplier`` > 0; the switches bools;
-    * ``reduced_order``: ``enabled``, ``check_residual`` and ``fallback`` bools; ``krylov_vectors``, ``max_enrichments`` integers
-      >= 0; the tolerances finite and > 0; ``shift_dt`` finite and >= 0;
+    * ``reduced_order``: ``enabled``, ``check_residual`` and ``fallback`` bools; ``krylov_vectors``,
+      ``max_enrichments`` integers >= 0; the tolerances finite and > 0; ``shift_dt`` finite and >= 0;
     * ``petsc_options``: names starting with "-", values strings or numbers.
 
     Unknown keys are errors, so that a misspelled setting is not silently ignored.

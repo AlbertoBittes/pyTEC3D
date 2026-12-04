@@ -5,8 +5,9 @@ import pytest
 
 pytest.importorskip("pytec3d_solver.pytec3d_solver")
 
-from pytec3d import mesh  # noqa: E402
 from test_restart import FIELDS, make_solver, step  # noqa: E402
+
+from pytec3d import mesh  # noqa: E402
 
 # A static first step, then transient steps of shrinking dt (each a new K_eff for the full order).
 TIMES = np.cumsum([0.0, 1e-3, 9e-4, 8e-4, 7e-4, 6e-4, 5e-4, 4e-4])

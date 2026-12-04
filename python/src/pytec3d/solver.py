@@ -72,7 +72,8 @@ DEFAULT_SOLVER_SETTINGS: dict[str, Any] = {
     # a rational Krylov basis about that step (krylov_vectors vectors, then grown while the full-order residual of a
     # step is above residual_tolerance, at most max_enrichments vectors per step before a full-order solve; with
     # fallback False no full-order solve: the step keeps its reduced solution, one factorization for the transient;
-    # shift_dt > 0: the kept factorization is K + C / (theta shift_dt) instead of the matrix of the first transient step).
+    # shift_dt > 0: the kept factorization is K + C / (theta shift_dt) instead of the matrix of the first transient
+    # step).
     "reduced_order": {
         "enabled": False,
         "krylov_vectors": 10,
@@ -757,7 +758,8 @@ class Solver:
             ``K``, ``C``, ``M`` (None without mass): CSR dicts {"shape", "indptr", "indices", "data"};
             ``loads``, ``Kg``, ``Cg``: arrays of the unknowns; ``free_dofs``: the global DOF of each unknown;
             ``dof_node``: its mesh point id (-1 if not nodal); ``dof_variable``: its index in ``variables`` (the
-            variable names, e.g. "A", "V"), ``dof_component`` its component in the variable (0, 1, 2 of a vector A); ``keff_c_v``: K^ was recovered as P^T (K + c C) P - c C^ with this c (a
+            variable names, e.g. "A", "V"), ``dof_component`` its component in the variable (0, 1, 2 of a vector
+            A); ``keff_c_v``: K^ was recovered as P^T (K + c C) P - c C^ with this c (a
             relative rounding of about 1e-16 c |C| / |K|).
 
         Raises:
