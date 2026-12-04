@@ -47,6 +47,12 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
 - **Cuts.** `pytec3d.cut` makes the constraints of a cut from its layer of cells and the points of one face; the layer
   itself is chosen by the user. No cohomology basis. One free cut DOF per independent hole; an extra free cut on the
   same loop is singular.
+- **Automatic cut layers (on hold, user 2026-12-04).** Today the user picks the layer (cells, by position in the
+  examples) and the points of one face; `cut()` only sorts the edges and writes the constraints. Two possible steps:
+  (1) a check of the user's layer before the solve: it blocks every loop around the conductor, one cut per hole, one
+  cell thick with complete faces; (2) layers found from the mesh alone: one per hole of the non-conducting region
+  (a cohomology basis, as Gmsh's homology plugin / GetDP), needed on real geometry (many coils, linked loops,
+  conductors touching the boundary). A wrong layer gives no error today: a wrong current or a singular system.
 - **T0 of a coil given as fixed T by hand** (user: kept so). No helper building T0 from a winding on a general mesh.
 - **PHI3D_nodal is static** (user: on purpose); its Hs adds an unknown per edge of the mesh (user: accepted; the
   workaround is Hs given on the edges).
