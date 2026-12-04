@@ -46,7 +46,9 @@ def make_solver(tmp_path, monkeypatch, settings, law=False):
 
 
 GMRES = {"linear": {"ksp_type": "gmres", "pc_type": "none", "max_iterations": 3}}
-NO_MEMORY = {"petsc_options": {"-mat_mumps_icntl_23": "1", "-mat_mumps_icntl_14": "0"}}
+# Out of core, to a folder that does not exist: MUMPS cannot write the factors (a cap of the memory, ICNTL(23), is no
+# longer a failure: the factorization is done again out of core, and this model fits in 1 MB on disk).
+FAILING_FACTORIZATION = {"petsc_options": {"-mat_mumps_icntl_22": "1", "-mat_mumps_ooc_tmpdir": "/nonexistent/folder"}}
 
 
 def test_unconverged_linear_solve(tmp_path, monkeypatch):
@@ -67,7 +69,7 @@ def test_solve_again_after_a_failure(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("law", [False, True])
 def test_failed_factorization(tmp_path, monkeypatch, law):
-    with make_solver(tmp_path, monkeypatch, NO_MEMORY, law=law) as solver:
+    with make_solver(tmp_path, monkeypatch, FAILING_FACTORIZATION, law=law) as solver:
         with pytest.raises(ConvergenceError, match="MUMPS"):
             solver.solve()
         # The options of PETSc are global: dropping them also cleans up for the next test. The solve then recovers.

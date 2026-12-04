@@ -16,6 +16,11 @@
  *     in place (MatPtAP, MAT_REUSE_MATRIX), PETSc redoes only the numeric factorization;
  *   - full: other constraint rows (another P), another matrix or other solver settings (invalidate_pattern()): a new
  *     KSP, symbolic and numeric factorization.
+ *
+ * Out of core: when MUMPS cannot get the memory of an in-core factorization (INFOG(1) = -13, an allocation failed, or
+ * -19, more than the cap ICNTL(23)), the factorization is done again out of core (ICNTL(22) = 1: the factors on
+ * disk), and the following ones of this solver too, until the solver settings change. The files go to the folder of the -mat_mumps_ooc_tmpdir option,
+ * else of the MUMPS_OOC_TMPDIR environment variable, else the working folder (MUMPS itself would use /tmp).
  */
 #pragma once
 
@@ -45,6 +50,7 @@ public:
         unsigned int full = 0;
         unsigned int numeric = 0;
         unsigned int reused = 0;
+        unsigned int out_of_core = 0; ///< Factorizations done again out of core after running out of memory.
         double seconds_ptap = 0.0;          ///< P^T A P (the reduced matrix).
         double seconds_factorization = 0.0; ///< KSPSetUp: the preconditioner / the factorization (MUMPS).
         double seconds_linear_solve = 0.0;  ///< KSPSolve after the setup: the triangular solves or the iterations.
@@ -76,13 +82,20 @@ public:
                                                  const std::optional<double> tol = std::nullopt,
                                                  const std::optional<unsigned int> m_its = std::nullopt) override;
 
-    /** @brief The next factorization is a full one (other settings). */
-    void invalidate_pattern() { pattern_valid_ = false; }
+    /** @brief The next factorization is a full one, in core again (other settings). */
+    void invalidate_pattern()
+    {
+        pattern_valid_ = false;
+        out_of_core_ = false;
+    }
 
     /** @brief Check whether the reduced matrix is symmetric each time it changes. */
     void set_check_symmetry(bool check) { check_symmetry_ = check; }
     /** @brief The reduced matrix was checked and is symmetric (to round-off). */
     bool symmetric() const { return symmetric_; }
+
+    /** @brief The factorizations are done out of core (after one ran out of memory). */
+    bool out_of_core() const { return out_of_core_; }
 
     Factorization last_factorization() const { return last_; }
     const Counts &counts() const { return counts_; }
@@ -99,6 +112,12 @@ private:
     void update_symmetry(Factorization level);
     /** @brief A new KSP (the reduced matrix of a full factorization). */
     void reset_ksp();
+    /** @brief The operators, tolerances, options and settings of the KSP, then its setup (the factorization). */
+    void set_up_ksp(Factorization level, const std::optional<double> tol, const std::optional<unsigned int> m_its);
+    /** @brief INFOG(1) of the MUMPS factorization of the KSP, 0 without one; @p in_core: it was in core. */
+    PetscInt mumps_status(bool *in_core = nullptr) const;
+    /** @brief The MUMPS factor of the KSP is set to work out of core (after the settings, before the setup). */
+    void set_out_of_core();
 
     libMesh::WrappedPetsc<Mat> P_;            ///< Constraint prolongation: all the DOFs x the unconstrained ones.
     libMesh::WrappedPetsc<Vec> g_;            ///< The constraint values (0 at the unconstrained DOFs).
@@ -113,6 +132,7 @@ private:
     bool pattern_valid_ = false;
     bool check_symmetry_ = false;
     bool symmetric_ = false;
+    bool out_of_core_ = false;
     std::string prefix_;
     bool has_prefix_ = false;
     Factorization last_ = Factorization::full;

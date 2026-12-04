@@ -6,6 +6,8 @@
 #include "reduced_linear_solver.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
 #include <map>
 #include <set>
 
@@ -208,6 +210,79 @@ void ReducedPetscLinearSolver::update_symmetry(Factorization level)
         symmetric_ = pytec3d::diagnostics::is_symmetric(submat_);
 }
 
+void ReducedPetscLinearSolver::set_up_ksp(Factorization level, const std::optional<double> tol,
+                                          const std::optional<unsigned int> m_its)
+{
+    const KSP ksp = this->ksp();
+    LibmeshPetscCall(KSPSetOperators(ksp, submat_, submat_));
+    LibmeshPetscCall(KSPSetReusePreconditioner(ksp, level == Factorization::reused ? PETSC_TRUE : PETSC_FALSE));
+    // As PetscLinearSolver::solve: the tolerances of the caller or of the settings, the command line, then the
+    // pyTEC3D settings.
+    const double rel_tol = this->get_real_solver_setting("rel_tol", tol);
+    const double abs_tol = this->get_real_solver_setting("abs_tol", std::nullopt, static_cast<double>(PETSC_DEFAULT));
+    const double max_its = this->get_int_solver_setting("max_its", m_its);
+    LibmeshPetscCall(KSPSetTolerances(ksp, rel_tol, abs_tol, PETSC_DEFAULT, static_cast<PetscInt>(max_its)));
+    LibmeshPetscCall(KSPSetFromOptions(ksp));
+    if (this->_solver_configuration)
+        this->_solver_configuration->configure_solver();
+    if (out_of_core_)
+        set_out_of_core();
+    // the setup apart (the factorization of a direct solver), then the solve
+    const auto t_setup = std::chrono::steady_clock::now();
+    LibmeshPetscCall(KSPSetUp(ksp));
+    counts_.seconds_factorization += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_setup).count();
+}
+
+namespace
+{
+    /** @brief The MUMPS factor of the direct preconditioner @p pc, nullptr if it has none. */
+    Mat mumps_factor(PC pc, bool set_up)
+    {
+        PetscBool direct = PETSC_FALSE;
+        LibmeshPetscCallA(PETSC_COMM_WORLD, PetscObjectTypeCompareAny(reinterpret_cast<PetscObject>(pc), &direct, PCLU,
+                                                                      PCCHOLESKY, ""));
+        if (!direct)
+            return nullptr;
+        MatSolverType package = nullptr;
+        LibmeshPetscCallA(PETSC_COMM_WORLD, PCFactorGetMatSolverType(pc, &package));
+        if (!package || std::string(package) != MATSOLVERMUMPS)
+            return nullptr;
+        if (set_up)
+            LibmeshPetscCallA(PETSC_COMM_WORLD, PCFactorSetUpMatSolverType(pc));
+        Mat factor = nullptr;
+        LibmeshPetscCallA(PETSC_COMM_WORLD, PCFactorGetMatrix(pc, &factor));
+        return factor;
+    }
+} // namespace
+
+PetscInt ReducedPetscLinearSolver::mumps_status(bool *in_core) const
+{
+    const Mat factor = mumps_factor(const_cast<ReducedPetscLinearSolver *>(this)->pc(), false);
+    PetscInt status = 0, out_of_core = 0;
+    if (factor)
+    {
+        LibmeshPetscCall(MatMumpsGetInfog(factor, 1, &status));
+        LibmeshPetscCall(MatMumpsGetIcntl(factor, 22, &out_of_core));
+    }
+    if (in_core)
+        *in_core = factor && out_of_core == 0;
+    return status;
+}
+
+void ReducedPetscLinearSolver::set_out_of_core()
+{
+    const Mat factor = mumps_factor(this->pc(), true);
+    if (!factor)
+        return;
+    LibmeshPetscCall(MatMumpsSetIcntl(factor, 22, 1));
+    // MUMPS would write the factors to /tmp: the folder of the option, of the environment variable, else the working
+    // folder. Given as the option, read when the factorization starts (the MUMPS data does not exist before).
+    PetscBool given = PETSC_FALSE;
+    LibmeshPetscCall(PetscOptionsHasName(nullptr, nullptr, "-mat_mumps_ooc_tmpdir", &given));
+    if (!given && !std::getenv("MUMPS_OOC_TMPDIR"))
+        LibmeshPetscCall(PetscOptionsSetValue(nullptr, "-mat_mumps_ooc_tmpdir", "."));
+}
+
 std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::SparseMatrix<libMesh::Number> &matrix_in,
                                                                        libMesh::SparseMatrix<libMesh::Number> &precond_in,
                                                                        libMesh::NumericVector<libMesh::Number> &solution_in,
@@ -269,24 +344,23 @@ std::pair<unsigned int, libMesh::Real> ReducedPetscLinearSolver::solve(libMesh::
     }
     libMesh::VecScatterBeginEnd(this->comm(), free_, solution->vec(), subsolution_, INSERT_VALUES, SCATTER_FORWARD);
 
+    set_up_ksp(level, tol, m_its);
+    // Not enough memory for the factors in core: the same factorization again, out of core. INFOG(1) is global: the
+    // same decision on all the ranks.
+    bool in_core = false;
+    if (const PetscInt status = mumps_status(&in_core); in_core && (status == -13 || status == -19))
+    {
+        pytec3d::logging::warn("MUMPS could not get the memory of the factorization (INFOG(1) = {}): factorizing again "
+                               "out of core, with the factors on disk; the following factorizations too.",
+                               status);
+        out_of_core_ = true;
+        ++counts_.out_of_core;
+        reset_ksp();
+        set_up_ksp(Factorization::full, tol, m_its);
+    }
     const KSP ksp = this->ksp();
-    LibmeshPetscCall(KSPSetOperators(ksp, submat_, submat_));
-    LibmeshPetscCall(KSPSetReusePreconditioner(ksp, level == Factorization::reused ? PETSC_TRUE : PETSC_FALSE));
-    // As PetscLinearSolver::solve: the tolerances of the caller or of the settings, the command line, then the
-    // pyTEC3D settings.
-    const double rel_tol = this->get_real_solver_setting("rel_tol", tol);
-    const double abs_tol = this->get_real_solver_setting("abs_tol", std::nullopt, static_cast<double>(PETSC_DEFAULT));
-    const double max_its = this->get_int_solver_setting("max_its", m_its);
-    LibmeshPetscCall(KSPSetTolerances(ksp, rel_tol, abs_tol, PETSC_DEFAULT, static_cast<PetscInt>(max_its)));
-    LibmeshPetscCall(KSPSetFromOptions(ksp));
-    if (this->_solver_configuration)
-        this->_solver_configuration->configure_solver();
-    // the setup apart (the factorization of a direct solver), then the solve
-    const auto t_setup = std::chrono::steady_clock::now();
-    LibmeshPetscCall(KSPSetUp(ksp));
     const auto t_solve = std::chrono::steady_clock::now();
     LibmeshPetscCall(KSPSolve(ksp, subrhs_, subsolution_));
-    counts_.seconds_factorization += std::chrono::duration<double>(t_solve - t_setup).count();
     counts_.seconds_linear_solve += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_solve).count();
 
     PetscInt its = 0;
