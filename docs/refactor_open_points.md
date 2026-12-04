@@ -114,6 +114,27 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
   second order in time. Several processes: only the edge coil with iron (4 processes, 1e-8).
 - **No laws of sigma** (`power_law_e`) and no terminals on solid conductors.
 
+## Sparks of A with edge elements (2026-12-04)
+
+Manual: "Sparks in A with edge elements" (outputs.rst); test `tests/test_gauge_sparks.py`.
+
+- **Cause** (`ITER_3D_evol_coils_edge`, static step): the tree gauge sets A = 0 on the tree edges, so a cotree edge
+  carries the whole flux through its tree loop. The tree grows from the outer sphere; where the fronts meet, a loop
+  goes around the plasma and one edge holds the whole toroidal flux of the poloidal plasma current (largest edge value
+  0.7585 Wb = flux of B_phi 0.7585 Wb). Without poloidal current the largest A_Z is 0.0005 instead of 6.7. B, J and
+  the fluxes are correct; A_phi and the poloidal flux too (toroidal edges are closed by the periodic coupling, always
+  cotree). The sparks are a gradient: removing it takes the largest in-plane A from 5.7 to 0.08.
+- **Source not divergence-free** (second effect): J_p = F'B_p, constant per cell, misses up to 39 A at a node; it
+  changes B_phi by at most 0.001 T (1 %) and the sparks by a few %. Made exactly divergence-free: largest A_Z 6.58.
+- **Possible fixes** (none implemented, user to decide): (1) remove the gradient after the solve (Coulomb projection,
+  one scalar solve per output, B unchanged; needs a new output array) - general; (2) a tree grown from the magnetic
+  axis that touches the sphere once (compatible with n x A = 0: the sphere counts as one node) - helps only in thin
+  symmetric sectors, with several toroidal layers the poloidal flux would spark too; (3) Coulomb gauge with a
+  multiplier; (4) no gauge + iterative solver, which needs an exactly divergence-free source; (5) a divergence-free
+  J_p (1 % on B_phi).
+- **Not tested:** steps with halo currents (t > 0.41 s), where the current put into the wall may enlarge the source
+  error.
+
 ## Not verified
 
 - **CREATE_* tests and the full APEC algorithm tests** were not run (too long). Their `model_data.json` were edited
