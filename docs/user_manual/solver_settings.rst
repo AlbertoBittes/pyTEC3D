@@ -78,7 +78,8 @@ Iterative solvers (``ksp_type`` ``gmres`` [SaadSchultz1986]_, ``fgmres``, ``bcgs
 preconditioners converge poorly on curl-curl operators, which need auxiliary-space preconditioners such as the AMS of
 `hypre <https://hypre.readthedocs.io/>`_ [HiptmairXu2007]_ (:petsc:`PCHYPRE <PC/PCHYPRE>`). Check
 ``linear_iterations`` and the true residual of each step; the tolerances are those of :petsc:`KSPSetTolerances
-<KSP/KSPSetTolerances>`.
+<KSP/KSPSetTolerances>`. pyTEC3D does not give AMS what it needs (the edge-to-node map, no tree gauge, a separate
+circuit block), so for large models stay with MUMPS and see :ref:`large-models-mumps`.
 
 Accepted ``ksp_type`` (:petsc:`KSPType <KSP/KSPType>`): ``preonly gmres fgmres bcgs bcgsl cgs cg minres symmlq lgmres
 ibcgs gcr tfqmr tcqmr cr lsqr bicg richardson chebyshev``. Accepted ``pc_type`` (:petsc:`PCType <PC/PCType>`): ``auto lu
@@ -115,6 +116,91 @@ described in :petsc:`KSPMonitor <KSP/KSPMonitor>`, :petsc:`KSPView <KSP/KSPView>
      - Ordering (5 = METIS [KarypisKumar1998]_).
    * - ``"-ksp_monitor": None``, ``"-ksp_view": None``, ``"-log_view": None``
      - Remove the default monitors (they print to the standard output only, not to the log).
+
+.. _large-models-mumps:
+
+Large models: time and memory of MUMPS
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+MUMPS solves in two phases. The **analysis** orders the unknowns; it runs once, when the pattern of the matrix
+changes (the first step, new constraints). The **factorization** runs each time the values change (a Newton iteration,
+a new time step size); with the same matrix the old factors are reused. Three options help on large 3D models. None of
+them is on by default, because they change the results slightly or are slower on small models.
+
+Measured on a cube of 80 x 80 x 80 HEX20 cells (``AVA3D_edge``, a conductor and a coil with its circuit, 1.6 million
+unknowns), 8 MPI processes, one static and one transient step:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 16 14 16
+
+   * - Options
+     - Analysis [s]
+     - Factorization [s]
+     - Memory [GB]
+     - Change of B
+   * - default
+     - 11.7
+     - 19.5
+     - 16.7
+     - (reference)
+   * - block low-rank (BLR)
+     - 11.8
+     - 11.9
+     - 14.3
+     - 2e-7
+   * - BLR + GMRES (2-3 iterations)
+     - 11.8
+     - 13.2
+     - 14.1
+     - 1e-12
+   * - parallel ordering, ParMETIS
+     - 4.0
+     - 27.3
+     - 18.8
+     - 1e-12
+   * - parallel ordering, PT-Scotch
+     - 2.5
+     - 43.9
+     - 25.4
+     - 1e-12
+   * - out of core
+     - (not measured at this size; on a 40^3 cube 0.36 GB instead of 1.0 GB, about the same time)
+     -
+     -
+     -
+
+**Block low-rank (BLR).** MUMPS compresses the blocks of the factors that carry little information, to a precision
+you choose. This saves time and memory, but the solution is no longer exact to rounding: precision 1e-10 changed B by
+2e-7, and 1e-8 changed it by 6e-5. Add a few GMRES iterations with the compressed factors as preconditioner and the
+result is exact again, at little cost:
+
+.. code-block:: python
+
+    solver.solver_settings = {
+        "linear": {"ksp_type": "gmres", "relative_tolerance": 1e-12, "absolute_tolerance": 1e-30},
+        "petsc_options": {"-mat_mumps_icntl_35": "1", "-mat_mumps_cntl_7": "1e-10"},
+    }
+
+The iterative refinement of MUMPS itself (``-mat_mumps_icntl_10``) did not improve the result in this test.
+
+**Parallel ordering.** The analysis normally runs on one process. ``"-mat_mumps_icntl_28": "2"`` runs it on all
+processes, with ParMETIS (``"-mat_mumps_icntl_29": "2"``) or PT-Scotch (``"1"``). The analysis gets 3 to 5 times
+faster, but the ordering is worse, so every factorization is slower and needs more memory. With 8 processes this was
+a loss. It may pay off with many processes, where the serial analysis becomes the slowest part, or when the analysis
+does not fit in the memory of one process.
+
+**Out of core.** ``"-mat_mumps_icntl_22": "1"`` keeps the factors on disk instead of in memory. pyTEC3D also does this
+by itself: when MUMPS reports that it cannot get the memory for the factorization (INFOG(1) = -13, an allocation
+failed, or -19, more than the cap below), the factorization is done again out of core, with a warning, and so are the
+next ones until the solver settings change. The files go to the folder of ``-mat_mumps_ooc_tmpdir``, else of the
+``MUMPS_OOC_TMPDIR`` environment variable, else the working folder (MUMPS alone would use ``/tmp``); MUMPS deletes
+them at the end.
+
+To be sure the fallback works, give MUMPS a memory budget: ``"-mat_mumps_icntl_23": "<MB per process>"``. Without it,
+the operating system or the job scheduler may simply kill a process that asks for too much memory, and no error ever
+reaches MUMPS. Note that with a budget MUMPS uses more of it than it needs (in a test, 3 GB of a 5 GB budget for a
+factorization of 1 GB), so set it to the memory you can really give.
 
 Nonlinear solver
 ----------------

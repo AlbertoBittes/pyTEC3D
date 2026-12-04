@@ -229,10 +229,36 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
 
 - 3D edge coil, matrices, 1 / 4 / 8 threads: 1.03 / 0.27 / 0.20 s. `ITER_2D_fine2`, whole run: 11.4 / 7.0 / 7.4 s.
 - No hypre AMS data (discrete gradient, coordinates) is given to PETSc: large 3D models rely on the direct solver.
+- **Iterative solvers: not on this branch (user, 2026-12-04).** AMS would need four things: the circuit unknowns as a
+  separate block, a small mass term in the preconditioner (A-V systems), the gradient part removed from the
+  right-hand side, and the edge-to-node map built by hand. Too much work for the gain: MUMPS runs well in parallel.
+  The iterative route lives on `pymfem-api`, where MFEM builds the map itself and the rest is done.
+- **MUMPS on large models (measured 2026-12-04, user manual "Large models: time and memory of MUMPS").** Cube of
+  80^3 HEX20, AVA3D_edge, 1.6 million unknowns, 8 processes: analysis 11.7 s, factorization 19.5 s, 16.7 GB.
+  - Block low-rank (`-mat_mumps_icntl_35 1`, `-mat_mumps_cntl_7 1e-10`): factorization 11.9 s, 14.3 GB, B changes by
+    2e-7 (1e-8: 6e-5). With GMRES (rtol 1e-12) around it, 2-3 iterations: 13.2 s, B exact to 1e-12. MUMPS's own
+    iterative refinement (ICNTL(10)) changed nothing. Not on by default (results change, and small models gain
+    nothing): could become the default for large models.
+  - Parallel ordering (ICNTL(28) = 2): analysis 3-5x faster, but worse orderings: ParMETIS 27 s and 18.8 GB,
+    PT-Scotch 44 s and 25 GB per factorization. A loss at 8 processes; not on by default.
+  - Out of core: done again automatically when MUMPS reports INFOG(1) = -13 or -19 (`ReducedPetscLinearSolver`,
+    test `tests/test_out_of_core.py`), files in the working folder, not /tmp. Reliable only with a memory budget
+    (ICNTL(23)): without it the system may kill the process before MUMPS sees an error (-13 could not be produced
+    with ulimit: PETSc's own allocations fail first). With a budget MUMPS takes more than it needs (3 GB of 5 GB for
+    a 1 GB factorization), so pyTEC3D does not set one by itself. Not measured on a large model.
+  - The ITER edge sector (256 000 unknowns) factorizes in 0.25 s with 0.55 GB: far from any limit.
+- **Schur complement of the circuit unknowns (studied 2026-12-04, not implemented).** It would be easy: PETSc's
+  PCFIELDSPLIT (type schur, full, the Schur complement computed exactly: one solve per circuit unknown, a few dozen),
+  and the circuit unknowns found automatically (the columns of P with many entries: a coupling of many nodes). About
+  100-150 lines. But it pays only when the rest of the matrix is symmetric, so that it gets LDL^T: A-only models with
+  coils. A-V models are not symmetric even without circuits (measured: static step of the cube, LU without the coil
+  circuit too), so ITER-like models would gain nothing. MUMPS's own Schur option (ICNTL(19)) needs the whole matrix
+  symmetric, so it does not help either. Scaling the V rows of transient A-V by dt (as a time-integrated potential)
+  would make that block symmetric: a formulation change, to decide first.
 - Memory: dense field operators per element; the whole mesh in Python on every rank, gathered output arrays.
 
 ### Gaps against general FEM codes
 
-High: adaptive time steps, scalable 3D solver, automatic choice of the cut layers of T-phi. Medium: circuits of T-phi, thermal and
+High: adaptive time steps, automatic choice of the cut layers of T-phi. Medium: circuits of T-phi, thermal and
 force coupling on `main` (branch `thermomech`), temperature-dependent laws and quench, frequency domain, hysteresis,
 error estimates and adaptive meshes, infinite domain, second-order T-phi. Low: moving parts, GPU and matrix-free.
