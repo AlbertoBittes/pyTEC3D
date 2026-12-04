@@ -1,11 +1,12 @@
 .. _theory-potentials:
 
-Scalar potential formulations: PHI and T-phi
-=============================================
+Other formulations: PHI, T-phi and A*-A
+========================================
 
-Besides the A, V-A formulation (:doc:`formulation_2d`, :doc:`formulation_3d`), the element library has a
-the magnetic scalar potential: for magnetostatics with source currents (``PHI3D_nodal``), and T-phi for eddy currents,
-common in applied superconductivity (``TPHI3D_edge``). The names follow the usual convention of the literature: the comma groups the potentials of the
+Besides the A, V-A formulation (:doc:`formulation_2d`, :doc:`formulation_3d`), the element library has the magnetic
+scalar potential, for magnetostatics with source currents (``PHI3D_nodal``) and, as T-phi, for eddy currents, common in
+applied superconductivity (``TPHI3D_edge``); and A*-A, eddy currents in 3D without the electric potential
+(``AA3D_edge``). The names follow the usual convention of the literature: the comma groups the potentials of the
 conductors and the dash separates them from those of the non-conducting regions. "A, V-A" is one formulation, with A and
 V in the conductors and A outside them. The element type names spell them without the
 punctuation (``AVA3D_edge`` is A, V-A). This page derives its weak form; the element types are listed in
@@ -34,6 +35,9 @@ of the conductors, the dash separates them from those outside [Kuczmann2009]_:
    * - A and V
      - **A, V-A** (``AVA*``)
      - A, V-:math:`\phi` (not implemented)
+   * - A*
+     - **A*-A** (``AA3D_edge``)
+     - A*-:math:`\phi` (not implemented)
    * - T (and :math:`\phi`), or H
      - T-A family: T-A, h-a, A, T-A (not implemented)
      - **T,** :math:`\phi` **-** :math:`\phi` = **T-phi** (``TPHI3D_edge``)
@@ -184,6 +188,59 @@ the inner nodes or, equivalently, by a tree gauge of T in the conductors (T = 0 
 2D magnetostatics uses ``AVA2D_nodal`` (planar or axisymmetric): the out-of-plane vector potential is the 2D scalar
 unknown, without a source field.
 
+.. _theory-astar:
+
+A*-A: ``AA3D_edge``
+-------------------
+
+**Field and potentials.** The modified vector potential absorbs the electric potential of A, V-A,
+:math:`\mathbf{A}^*=\mathbf{A}+\int_0^t\nabla V\,dt` [Kuczmann2009]_ (§2.3.2), so that in the conductors
+
+.. math::
+
+   \mathbf{B}=\nabla\times\mathbf{A}^*, \qquad \mathbf{E}=-\partial_t\mathbf{A}^*, \qquad
+   \mathbf{J}=-\sigma\,\partial_t\mathbf{A}^*,
+
+and there is no V. Outside, A as in A, V-A. One field ``A`` holds both.
+
+**Equation.** With the test function :math:`\mathbf{w}`, the A rows of A, V-A without V:
+
+.. math::
+
+   \int_\Omega\nabla\times\mathbf{w}\cdot\nu\,\nabla\times\mathbf{A}
+   + \int_{\Omega_c}\mathbf{w}\cdot\sigma\,\partial_t\mathbf{A}
+   + \text{(coil terms)}
+   = \int_{\Omega_s}\mathbf{w}\cdot\mathbf{J}_s + \int_\Omega\nabla\times\mathbf{w}\cdot\mathbf{M}.
+
+Taken with :math:`\mathbf{w}=\nabla q` it gives :math:`\nabla\cdot\mathbf{J}=0` and no current through the conductor
+surface. The matrix is symmetric without stranded coils, and has fewer unknowns than A, V-A.
+
+In 2D A is out of plane and the ``SOLID_CONDUCTOR`` of ``AVA2D_nodal`` has no V: it already is A*-A.
+
+**Edge elements** (``AA3D_edge``). A* is unique in the conductors, as :math:`\sigma\,\partial_t\mathbf{A}^*` fixes its
+gradient part. The tree gauge covers the air only and leaves all the edges of the conductors free (``excluded_cell_ids``; why:
+:ref:`theory-gauge`). The normal component of
+A* may jump at the conductor surface.
+
+With V of first order, A, V-A has the same solution: the gradients of V are in the edge space, A* holds them. The
+benchmarks agree to round-off, also with **two conductivities** in one ring (``ring_two_sigma``). [Kuczmann2009]_ states
+that V = 0 only for a constant :math:`\sigma`: this concerns the V of a Coulomb-gauged A, while the edge A* is not
+gauged and holds :math:`\nabla V`. With second-order V (the default of the edge A, V-A models) the two differ by the
+discretization of V (0.8 % on the J of ``eddy_sphere``, 2.3 % in ``ring``).
+
+**No nodal type.** [Kuczmann2009]_ requires an ungauged A*, and a nodal A* is continuous in all its components: its
+normal jump at a conductor surface, and at a jump of :math:`\sigma`, cannot be represented. A nodal type was tried and
+removed: equal to A, V-A where the current flows along the surfaces (coils and rings about an axis), but 46 % off on J
+in a square ring.
+
+**Limits.**
+
+* No ``AMPS``, no terminals on solid conductors: there is no V to load. Stranded coils (VOLT, EMF) are as in A, V-A.
+* A static step has no :math:`\sigma\,\partial_t\mathbf{A}^*`: an edge model gauges all its edges on that step, then
+  frees those of the conductors (:ref:`el-aa3d`).
+* Iterative solvers: [Kuczmann2009]_ reports many more iterations than for A, V-A. Here only the direct solver was
+  tested.
+
 Validation
 ----------
 
@@ -198,6 +255,8 @@ the A, V-A types on the same mesh, and, where MAPDL has the formulation, against
 * eddy currents: a conducting ball in a field switched on (3D and axisymmetric), with a static step first; a ring
   with a cut (induced, imposed current, imposed voltage) or a filled hole; a fixed-T solenoid around a conducting
   core, linear and iron (against A, V-A);
+* A*-A: the ball and the ring of the eddy currents, a ring with two conductivities, a stranded coil with a passive ring
+  (current and voltage steps, also with iron), all against A, V-A;
 * superconductors: power-law slabs against a 1D reference (n = 20, Kim model Jc(B) with ``power_law_b``), the AC loss
   of a slab and of a round wire with a transport current through a cut against Bean's and Norris's critical state.
 

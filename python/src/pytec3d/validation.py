@@ -36,10 +36,10 @@ KSP_TYPES = frozenset({
     "preonly", "gmres", "fgmres", "bcgs", "bcgsl", "cgs", "cg", "minres", "symmlq", "lgmres", "ibcgs", "gcr",
     "tfqmr", "tcqmr", "cr", "lsqr", "bicg", "richardson", "chebyshev",
 })
-#: PC types accepted in the solver settings (lu and cholesky use MUMPS).
+#: PC types accepted in the solver settings (auto, lu and cholesky use MUMPS).
 PC_TYPES = frozenset({
-    "lu", "cholesky", "ilu", "icc", "asm", "gasm", "bjacobi", "jacobi", "sor", "eisenstat", "hypre", "ml", "gamg",
-    "mg", "ksp", "none",
+    "auto", "lu", "cholesky", "ilu", "icc", "asm", "gasm", "bjacobi", "jacobi", "sor", "eisenstat", "hypre", "ml",
+    "gamg", "mg", "ksp", "none",
 })
 
 #: Shapes a parameter of each type may have: a number stands for a vector with equal components.
@@ -114,7 +114,8 @@ def check_solver_settings(settings: Mapping[str, Any]) -> None:
 
     * ``linear``: ``ksp_type`` and ``pc_type`` names of :data:`KSP_TYPES` and :data:`PC_TYPES`; tolerances finite
       and > 0, the absolute one not above the relative one; ``divergence_tolerance`` None or > 0;
-      ``max_iterations`` >= 1; ``initial_guess_nonzero`` a bool; ``factor_solver_type`` None or a name;
+      ``max_iterations`` >= 1; ``initial_guess_nonzero`` and ``block_low_rank`` bools; ``factor_solver_type`` None
+      or a name, ``mumps`` with ``block_low_rank``;
     * ``nonlinear``: ``max_iterations`` >= 1; tolerances finite and >= 0; ``minimum_step_length`` in (0, 1];
       ``linear_tolerance_multiplier`` > 0; the switches bools;
     * ``reduced_order``: ``enabled``, ``check_residual`` and ``fallback`` bools; ``krylov_vectors``, ``max_enrichments`` integers
@@ -171,10 +172,12 @@ def check_solver_settings(settings: Mapping[str, Any]) -> None:
     if linear.get("divergence_tolerance") is not None:
         positive(linear, "linear", "divergence_tolerance")
     integer(linear, "linear", "max_iterations")
-    flags(linear, "linear", ("initial_guess_nonzero",))
+    flags(linear, "linear", ("initial_guess_nonzero", "block_low_rank"))
     factor = linear.get("factor_solver_type")
     if factor is not None and (not isinstance(factor, str) or not factor):
         problems.append(f"linear.factor_solver_type must be a name (e.g. 'mumps') or None, got {factor!r}.")
+    if linear.get("block_low_rank") is True and factor != "mumps":
+        problems.append(f"linear.block_low_rank needs factor_solver_type 'mumps', got {factor!r}.")
 
     nonlinear = group("nonlinear")
     integer(nonlinear, "nonlinear", "max_iterations")
@@ -651,7 +654,8 @@ class _ModelChecker:
                 if cell_ids[source].size and row_id not in set(np.unique(cell_ids[source]).tolist()):
                     LOGGER.warning("%s: no cell has the %s id %d.", label, source.rstrip("s").replace("_", " "), row_id)
 
-    def curve(self, entry: Mapping[str, Any], x_key: str, y_key: str, label: str, args: list[str] | None = None) -> None:
+    def curve(self, entry: Mapping[str, Any], x_key: str, y_key: str, label: str,
+              args: list[str] | None = None) -> None:
         """A curve of a law (curve.h): the x and y arrays (numeric, finite, same length >= 2, x strictly increasing);
         with arguments a table (the axes x and the arguments, each strictly increasing, y of their shape); or an
         analytic law, y and its x derivative "d<y>" expressions (strings; parsed by the solver)."""

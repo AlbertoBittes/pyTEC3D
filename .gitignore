@@ -56,47 +56,28 @@ dkms.conf
 # Visual Studio Code workspace settings
 .vscode
 
-# Compiled binaries
-.vscode
-.vscode/c_cpp_properties.json
+# Runs and builds
 simulations
-utils/__pycache__
 debug
-python/pytec3d/__pycache__/
-tests/__pycache__/
 .pytest_cache/
 docs/_build/
 build
 **/__pytec3d__/
 
-python/pytec3d/local_packages/*
 *.egg-info/
 **/emat_files/
-**/emat_files/*
+**/emat/
 **/output/
-**/output/*
 **/temp/
-**/temp/*
 **/_pytec3d_/
-**/_pytec3d_/*
 **/__apec__/
-**/__apec__/*
 **/__pycache__/
-**/__pycache__/*
-
-# Ignore the run folders of the examples and tests (emat, output)
-tests/**/emat/
-tests/**/output/
-examples/**/emat/
-examples/**/output/
-tests/**/temp/
 
 # Sphinx generated docs
 docs/generated/
 
 # Job logs of the runs (Solver log_file)
 *.log
-
 
 # APEC (separate repository, a submodule of the benchmark repository) when checked out inside this tree
 /APEC/

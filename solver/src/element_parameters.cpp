@@ -39,23 +39,30 @@ namespace pytec3d
     } // namespace
 
     ElementParameterValues::ElementParameterValues(const ElementType &type, const Inputs &inputs)
-        : type_(type), inputs_(inputs), values_(registry::kNumParameterId), computed_(registry::kNumParameterId, 0)
+        : type_(type), inputs_(inputs)
     {
+        slot_.fill(-1);
+        values_.reserve(registry::kNumParameterId);
     }
 
     const ParameterValue &ElementParameterValues::symbol(registry::ParameterId id)
     {
         const std::size_t index = static_cast<std::size_t>(id);
-        if (!computed_.at(index))
+        if (slot_.at(index) < 0)
         {
             if (!registry::defined(type_.id(), id, inputs_.domain))
                 fail("'" + std::string(registry::name(id)) + "' is not defined for element type " + std::string(type_.name()) +
                      " in domain " + std::string(inputs_.domain == registry::Domain::COUNT ? "?" : registry::name(inputs_.domain)) + ".");
             const ParameterValue computed = compute(id);
-            values_[index] = computed;
-            computed_[index] = 1;
+            slot_[index] = static_cast<signed short>(values_.size());
+            values_.push_back(computed);
         }
-        return values_[index];
+        return values_[static_cast<std::size_t>(slot_[index])];
+    }
+
+    libMesh::Real ElementParameterValues::r() const
+    {
+        fail("an expression of the radius r of element type " + std::string(type_.name()) + " is read outside the quadrature points.");
     }
 
     ParameterValue ElementParameterValues::compute(registry::ParameterId id)

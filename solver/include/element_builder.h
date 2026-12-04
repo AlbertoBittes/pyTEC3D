@@ -63,8 +63,6 @@ public:
     {
         DOF_SOLUTION_MATRICES,      ///< {Ke, Ce} and Me for second-order element types
         TANGENT_STIFFNESS_MATRICES,
-        NODAL_SOLUTION_MATRICES,    ///< Static nodal fields: {F u, F du/dt, F d2u/dt2} (terms without trial: at output)
-        ELEMENT_SOLUTION_MATRICES,  ///< Static element fields: same layout
         NUM_MATRICES_SETS
     };
 
@@ -137,9 +135,14 @@ public:
     unsigned int get_n_dofs() const { return n_dofs; }
 
     /** @brief Shares canonical nodal-load injector ownership data with this builder instance. */
-    /** @brief The operators of the static fields of the active element, read in place by build_nodal_solution() /
-     * build_element_solution() instead of get_matrices() (null: those). */
-    void set_field_operators(const std::vector<libMesh::DenseMatrix<libMesh::Number>> *operators) { field_operators_ = operators; }
+    /** @brief The static fields of the active element, as build_element() left them in static_fields(), read in place by
+     * build_nodal_solution() / build_element_solution(). */
+    void set_static_fields(const pytec3d::ElementEvaluator::StaticFields *fields) { static_fields_in_ = fields; }
+    /** @brief The static nodal or element fields computed by build_element(), to be moved out. */
+    pytec3d::ElementEvaluator::StaticFields &static_fields(pytec3d::FieldKind kind)
+    {
+        return static_fields_[kind == pytec3d::FieldKind::Nodal ? 0 : 1];
+    }
     /** @brief The local array of the solution of the field system the fields are written into (null: through set()). */
     void set_field_output(libMesh::Number *local_array) { field_output_ = local_array; }
 
@@ -177,7 +180,8 @@ private:
     unsigned int n_dofs = 0; ///< Number of DOFs on the active element.
     std::vector<libMesh::dof_id_type> dof_indices_; ///< DOF system indices of the active element.
     const NodalLoadInjectorElemByVarMap *nodal_load_map_ = nullptr;
-    const std::vector<libMesh::DenseMatrix<libMesh::Number>> *field_operators_ = nullptr;
+    std::array<pytec3d::ElementEvaluator::StaticFields, 2> static_fields_; ///< Nodal, element.
+    const pytec3d::ElementEvaluator::StaticFields *static_fields_in_ = nullptr;
     libMesh::Number *field_output_ = nullptr;
 
     pyTEC3DEquationSystems *equation_systems_ = nullptr;

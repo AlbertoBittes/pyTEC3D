@@ -6,14 +6,14 @@
  * where the result goes is the business of the evaluation. Four shapes, by what the kernel has:
  *
  *   test and trial  Matrix(i, j) = sum_qp w_qp * dot(test_i, value(C, trial_j))   (blocks of K, C, M, mass matrices)
- *                   or, applied to a vector u, F(i) = sum_qp w_qp * dot(test_i, sum_j value(C, trial_j) u_j)
  *   test only       Vector(i)    = sum_qp w_qp * dot(test_i, C)                     (right-hand side)
  *   trial only      Table[qp][j] = value(C, trial_j) at each quadrature point, no weight (like the JVe matrices)
+ *                   or, applied to a vector u, Values[qp] = sum_j value(C, trial_j) u_j
  *   neither         Values[qp]   = C at each quadrature point
  *
  * value(C, u) is computed once per quadrature point and trial shape function, then dotted with every test
- * shape function. The weights are JxW (times the out-of-plane length of 2D elements); the coefficient is
- * constant over the element or has one value per quadrature point (law outputs).
+ * shape function. The weights are JxW, times the scalar factor of the coefficient (dl); the coefficient is
+ * constant over the element or has one value per quadrature point (point expressions, law outputs).
  *
  *   value(C, u):  Real*Real  Real*Vector  Real*Tensor  Tensor*Vector  Vector*Real  Vector.Vector (Real)
  *   dot(t, x):    Real*Real  Vector.Vector  Tensor:Tensor
@@ -31,22 +31,14 @@
 #include <libmesh/tensor_value.h>
 #include <libmesh/vector_value.h>
 
-#include "nabla.h"
+#include "coefficient.h"
+#include "value_table.h"
 
 namespace pytec3d::kernel
 {
     using Real = libMesh::Real;
     using Vec = libMesh::RealVectorValue;
     using Ten = libMesh::RealTensorValue;
-
-    /** @brief A coefficient: one value, or one per quadrature point. */
-    template <typename C>
-    struct Coefficient
-    {
-        const C *values = nullptr;
-        bool per_qp = false;
-        const C &operator[](std::size_t qp) const { return per_qp ? values[qp] : values[0]; }
-    };
 
     // ---- products -------------------------------------------------------------------------------------------
 
@@ -112,7 +104,7 @@ namespace pytec3d::kernel
      * the upper triangle is computed.
      */
     template <bool Symmetric = false, typename Test, typename C, typename Trial>
-    void matrix(const QpDofTable<Test> &test, const Coefficient<C> &coefficient, const QpDofTable<Trial> &trial,
+    void matrix(const QpDofTable<Test> &test, const CoefficientView<C> &coefficient, const QpDofTable<Trial> &trial,
                 const std::vector<Real> &weights, libMesh::DenseMatrix<Real> &out)
     {
         using Value = decltype(value(std::declval<C>(), std::declval<Trial>()));
@@ -153,7 +145,7 @@ namespace pytec3d::kernel
 
     /** @brief F(i) = sum_qp w * dot(test_i, C); F is resized to the test dofs. */
     template <typename Test, typename C>
-    void vector(const QpDofTable<Test> &test, const Coefficient<C> &coefficient, const std::vector<Real> &weights,
+    void vector(const QpDofTable<Test> &test, const CoefficientView<C> &coefficient, const std::vector<Real> &weights,
                 libMesh::DenseVector<Real> &out)
     {
         const std::size_t nq = weights.size();
@@ -168,32 +160,31 @@ namespace pytec3d::kernel
         }
     }
 
-    /**
-     * @brief F(i) += sum_qp w * dot(test_i, sum_j value(C, trial_j) u_j): the matrix kernel applied to @p u, computed
-     * at the quadrature points (O(nq (n_test + n_trial)) instead of building the matrix).
-     */
-    template <typename Test, typename C, typename Trial>
-    void applied(const QpDofTable<Test> &test, const Coefficient<C> &coefficient, const QpDofTable<Trial> &trial,
-                 const libMesh::DenseVector<Real> &u, const std::vector<Real> &weights, libMesh::DenseVector<Real> &out)
+    /** @brief values[qp] += sum_j value(C, trial_j) u_j: the kernel applied to @p u, at the quadrature points. */
+    template <typename C, typename Trial, typename Out>
+    void add_applied(const CoefficientView<C> &coefficient, const QpDofTable<Trial> &trial, const libMesh::DenseVector<Real> &u,
+                     std::vector<Out> &values)
     {
-        using Value = decltype(dense(value(std::declval<C>(), std::declval<Trial>())));
-        for (std::size_t qp = 0; qp < weights.size(); ++qp)
+        for (std::size_t qp = 0; qp < values.size(); ++qp)
         {
             const C &c = coefficient[qp];
-            Value x{};
             const auto &trial_qp = trial[qp];
             for (std::size_t j = 0; j < trial_qp.size(); ++j)
-                x += dense(value(c, trial_qp[j])) * u(static_cast<unsigned int>(j));
-            const Real w = weights[qp];
-            const auto &t = test[qp];
-            for (std::size_t i = 0; i < t.size(); ++i)
-                out(static_cast<unsigned int>(i)) += w * dot(t[i], x);
+                values[qp] += dense(value(c, trial_qp[j])) * u(static_cast<unsigned int>(j));
         }
+    }
+
+    /** @brief values[qp] += C: a source at the quadrature points. */
+    template <typename C, typename Out>
+    void add_source(const CoefficientView<C> &coefficient, std::vector<Out> &values)
+    {
+        for (std::size_t qp = 0; qp < values.size(); ++qp)
+            values[qp] += coefficient[qp];
     }
 
     /** @brief Table[qp][j] = value(C, trial_j): the coefficient times the trial at each point, no weight. */
     template <typename C, typename Trial, typename Out>
-    void table(const Coefficient<C> &coefficient, const QpDofTable<Trial> &trial, QpDofTable<Out> &out)
+    void table(const CoefficientView<C> &coefficient, const QpDofTable<Trial> &trial, QpDofTable<Out> &out)
     {
         out.assign(trial.size(), {});
         for (std::size_t qp = 0; qp < trial.size(); ++qp)

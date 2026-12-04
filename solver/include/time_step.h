@@ -52,6 +52,7 @@ struct TimeStep
 struct FactorizationReport
 {
     bool available = false;        ///< The preconditioner is a MUMPS factorization.
+    bool symmetric = false;        ///< LDL^T of a symmetric matrix, else LU.
     int status = 0;                ///< INFOG(1): 0 ok, < 0 error, > 0 warning.
     int status_detail = 0;         ///< INFOG(2).
     double flops = 0.0;            ///< RINFOG(3): of the elimination.
@@ -129,12 +130,26 @@ struct StepReport
     double seconds_solve = 0.0; ///< Assembly and solve.
     double seconds_rhs = 0.0;            ///< The right-hand side: loads and history.
     double seconds_matrix_update = 0.0;  ///< K_eff = K + c_v C of a new scheme (global matrices).
-    double seconds_ptap = 0.0;           ///< P^T K_eff P.
-    double seconds_factorization = 0.0;  ///< Full or numeric factorization (KSPSetUp).
-    double seconds_linear_solve = 0.0;   ///< The solve with the factorization (KSPSolve).
     double seconds_nodal_fields = 0.0;
     double seconds_element_fields = 0.0;
     double seconds_output = 0.0;
+    // the parts of seconds_solve: the assemblies of the Newton iterations (Jacobian with residual / residual only,
+    // e.g. the line search) and of the linear solves (the reduced matrix, the factorization, the solve)
+    double seconds_jacobian = 0.0;
+    double seconds_residual = 0.0;
+    // the parts of these assemblies: J = K_eff (zero + copy), R = K_eff u - F, the law terms of the elements (tangent
+    // and residual, threads), their insertion into the global matrix / vector, the closing (and residual projection)
+    double seconds_assembly_jacobian_init = 0.0;
+    double seconds_assembly_residual_init = 0.0;
+    double seconds_assembly_elements = 0.0;
+    double seconds_assembly_insertion = 0.0;
+    double seconds_assembly_close = 0.0;
+    std::size_t law_elements = 0;
+    unsigned int jacobian_assemblies = 0;
+    unsigned int residual_assemblies = 0;
+    double seconds_ptap = 0.0;
+    double seconds_factorization = 0.0;
+    double seconds_linear_solve = 0.0;
 };
 
 /** @brief The coefficients of v and a in u and in the state at the start of the step (see the file comment). */

@@ -62,6 +62,9 @@ Transient analysis
 * Choosing theta: 1 after sudden changes, a lower value only for smooth excitations (:ref:`choosing-theta`).
 * The time step should resolve the shortest time constant of interest, :math:`\tau\approx\mu_0\sigma\ell^2` for a
   conductor of size :math:`\ell` (L/R of a circuit).
+* ``solver.solve()`` also computes the fields derived from the unknowns (B, H, Jt...). When a step is solved several
+  times, ``solver.solve(output_fields=False)`` leaves them out and ``solver.compute_output_fields()`` computes them once
+  at the end (:meth:`pytec3d.Solver.compute_output_fields`); ``write_output()`` raises an error in between.
 * Repeating a solve at the same time re-solves the step (e.g. with other loads, as the plasma algorithm does at
   every Picard iteration); theta, beta, gamma and transient_effects must then be unchanged. A time smaller than the
   previous one is an error (the solver stops).

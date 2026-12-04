@@ -106,8 +106,8 @@ pytec3d.model.periodic_boundaries(
 # 5. Far field and gauge
 #    a) Tangential A = 0 on the faces r = 1, y = +1 and y = -1: component 2 of _A on the selected nodes (only the
 #       midside nodes carry edge DOFs; the value on the corner nodes is not used by the edge field).
-#    b) tree_gauge(): builds a spanning tree of the edges of the selected cells (all of them: select_all() selected
-#       every cell), grown from the selected nodes (the far-field faces), and sets _A = 0 on the midside nodes of the
+#    b) tree_gauge(): builds a spanning tree of all the edges of the mesh,
+#       grown from the selected nodes (the far-field faces), and sets _A = 0 on the midside nodes of the
 #       tree edges. The periodic slave edges of CP_1 are left to the periodic constraint.
 # ---------------------------------------------------------------------------------------------------------------------
 selection.select_all(pytec3d.model.mesh)

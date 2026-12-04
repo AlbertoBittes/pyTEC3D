@@ -152,3 +152,61 @@ Derived quantities in Python
 as ``<name>e``), ``poloidal_flux`` (the flux function :math:`\psi = rA_\theta` of an axisymmetric field),
 ``add_component`` (one component of an array as a new array), ``to_local_coordinates`` and
 ``map_vector_field_to_local_components`` (e.g. B in cylindrical components).
+
+.. _a-sparks:
+
+Sparks in A with edge elements
+------------------------------
+
+With edge elements A can show a line of very large values ("sparks") on a few edges, where B is zero or smooth. In the
+static step of ``ITER_3D_evol_coils_edge`` A_Z reaches 6.7 T m on such a line, as much as the toroidal component. B, the
+poloidal flux and the currents are right: **the sparks are only a property of the gauge.**
+
+**Why.** The tree gauge sets A = 0 on the tree edges. Take an edge that is not in the tree: together with the tree
+it closes a loop. The sum of A along a loop is the magnetic flux through the loop. All the other edges of the loop are
+zero, so this single edge must hold the *whole* flux. If the two branches of the tree meet behind a region with flux, the
+edge where they meet holds all of it, even far from that region. Nodal elements spread the same flux smoothly, because
+their gauge makes A smooth.
+
+**In ITER** the flux is the toroidal one made by the poloidal part of the plasma current, J_p = F' B_p. Checked on the
+frozen static state, solved again with other sources:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 18 18 18
+
+   * - Source
+     - largest A_Z
+     - largest B_phi
+     - poloidal B
+   * - as it is
+     - 6.71
+     - 0.118 T
+     -
+   * - without the poloidal current
+     - 0.0005
+     - 0.001 T
+     - the same
+   * - poloidal current made exactly divergence-free
+     - 6.58
+     - 0.118 T
+     - the same
+   * - only the part that is not divergence-free
+     - 0.84
+     - 0.0004 T
+     - the same
+
+The flux of B_phi through the section of the model is 0.7585 Wb. The largest edge value (A times the
+length of the edge) is 0.7585 Wb too: the loop of that edge goes around the whole plasma. Loops that go around a part
+of it have edges with a part of the flux. After a gradient is taken away from A, the largest A in the plane falls from 5.7 to 0.08 T m, and B does not
+change.
+
+**The divergence of the source** is a second, small effect. J_p is constant in each cell, so its flow does not balance at the
+nodes: up to 39 A at a node, 7e3 A summed over all the nodes (the toroidal part balances to 1e-10 A). Such a source cannot be
+the curl of any H. The solver drops the equations of the tree edges, so the missing current flows along the tree. Here it
+changes B_phi by at most 0.001 T (1% of its largest value) and adds a few percent to the sparks. Poloidal B does not change,
+because a poloidal current in an axisymmetric model makes only B_phi.
+
+**What to do.** Look at B, the flux and the currents, not at A: A in a tree gauge is not a smooth field. A comparison of A
+with a nodal model is meaningless, unless it is done on closed loops. Changing the tree only moves the sparks.
+The test ``tests/test_gauge_sparks.py`` shows the same in a small model whose source is exactly divergence-free.

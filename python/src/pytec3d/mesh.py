@@ -117,9 +117,18 @@ def cell_connectivity(mesh: vtkUnstructuredGrid) -> tuple[np.ndarray, np.ndarray
     return offsets, connectivity
 
 
+def cell_types_array(mesh: vtkUnstructuredGrid) -> vtkDataArray:
+    """The VTK cell type array of the mesh (``GetCellTypes()`` from VTK 9.6, ``GetCellTypesArray()`` before)."""
+    try:
+        array = mesh.GetCellTypes()
+    except TypeError:  # VTK < 9.6: GetCellTypes(vtkCellTypes) fills its argument
+        array = None
+    return array if array is not None and hasattr(array, "GetNumberOfTuples") else mesh.GetCellTypesArray()
+
+
 def cell_types(mesh: vtkUnstructuredGrid) -> np.ndarray:
     """VTK cell type of each cell (``VTK_TRIANGLE``, ``VTK_QUADRATIC_HEXAHEDRON``...)."""
-    return np.asarray(vtknp.vtk_to_numpy(mesh.GetCellTypesArray()), dtype=np.int64)
+    return np.asarray(vtknp.vtk_to_numpy(cell_types_array(mesh)), dtype=np.int64)
 
 
 def cell_dimensions(mesh: vtkUnstructuredGrid) -> np.ndarray:

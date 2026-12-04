@@ -1,17 +1,16 @@
 /**
  * @file element_type.cpp
- * @brief ElementType: FEs, quadrature and nablas of a spec; reinit and element matrix indices.
+ * @brief ElementType: the options of a spec, the FEs each operation needs, the element vector indices.
  */
 #include "element_type.h"
 
 #include <algorithm>
 #include <atomic>
-#include <unordered_map>
 
 #include <libmesh/dof_map.h>
 #include <libmesh/fe_interface.h>
-#include <libmesh/quadrature_gauss.h>
 
+#include "element_fes.h"
 #include "formulations.h"
 #include "logging.h"
 
@@ -71,22 +70,19 @@ namespace pytec3d
         switch (operation)
         {
         case Operation::Matrices:
-            // The operators of the static fields, stored with the element matrices: the terms with a trial only.
+            // The operators of the static fields and the geometry of their source terms, stored with the element matrices.
             if (field)
-                return !dynamic(evaluation, domain, laws) && term.trial_field >= 0;
+                return !dynamic(evaluation, domain, laws);
             return evaluation.kind == EvaluationKind::Block && term.stage == Stage::Linear;
         case Operation::Rhs:
             return evaluation.kind == EvaluationKind::Rhs && term.stage == Stage::Linear;
         case Operation::Nonlinear:
             return term.stage == Stage::Tangent || term.stage == Stage::Residual || term.stage == Stage::RateResidual;
-        // At output: the dynamic fields, and the terms without trial of every field (e.g. Jt = Js), which read
-        // the current loads.
+        // At output: the dynamic fields.
         case Operation::NodalFields:
-            return evaluation.kind == EvaluationKind::L2Projection &&
-                   (dynamic(evaluation, domain, laws) || term.trial_field < 0);
+            return evaluation.kind == EvaluationKind::L2Projection && dynamic(evaluation, domain, laws);
         case Operation::ElementFields:
-            return evaluation.kind == EvaluationKind::Average &&
-                   (dynamic(evaluation, domain, laws) || term.trial_field < 0);
+            return evaluation.kind == EvaluationKind::Average && dynamic(evaluation, domain, laws);
         case Operation::Parameters:
             // The law variants are evaluated from the solution; their parameters are read there.
             return evaluation.kind != EvaluationKind::Quadrature && term.law < 0;
@@ -102,6 +98,10 @@ namespace pytec3d
             fail(context + ": order must be >= 1.");
         if (options.axisymmetric && dimension() != 2)
             fail(context + ": axisymmetric requires a 2D element type.");
+        if (options.axisymmetric)
+            for (const formulation::OperandSpec &operand : spec_->operands)
+                if (operand.axisymmetric.empty())
+                    fail(context + ": an operator of its kernels is not defined on axisymmetric elements.");
         if (spec_->fes.empty())
             fail(context + " has no finite element.");
 
@@ -112,7 +112,7 @@ namespace pytec3d
             quadrature_order_ = std::max(quadrature_order_, static_cast<unsigned int>(type.default_quadrature_order()));
         }
         // The FEs of this thread, built now: the checks of their construction (and the FE families) fail here.
-        workspace();
+        ElementFEs::of_thread(*this);
 
         for (const formulation::LawSpec &law : spec_->laws)
             laws_ |= registry::bit(law.id);
@@ -134,8 +134,8 @@ namespace pytec3d
                 for (unsigned int t = evaluation.first_term; t < evaluation.first_term + evaluation.n_terms; ++t)
                 {
                     const formulation::TermSpec &term = spec_->terms[t];
-                    if (active(term, static_cast<registry::Domain>(d)) && selected(term, 0))
-                        field_operators_[nodal ? 0 : 1][d] |= term.trial_field < 0 ? 8u : 1u << term.trial_dt;
+                    if (term.trial_field >= 0 && active(term, static_cast<registry::Domain>(d)) && selected(term, 0))
+                        field_operators_[nodal ? 0 : 1][d] |= 1u << term.trial_dt;
                 }
         }
 
@@ -154,11 +154,13 @@ namespace pytec3d
                     bool computes = false;
                     const auto add_kernel = [&](std::size_t k)
                     {
-                        for (const int nabla : {spec_->kernels[k].trial, spec_->kernels[k].test})
+                        // The nodal fields at output: the values at the points alone, projected by a stored G.
+                        const int test = operation == Operation::NodalFields ? -1 : spec_->kernels[k].test;
+                        for (const int operand : {static_cast<int>(spec_->kernels[k].trial), test})
                         {
-                            if (nabla < 0)
+                            if (operand < 0)
                                 continue;
-                            const std::size_t fe = spec_->nablas[static_cast<std::size_t>(nabla)].fe;
+                            const std::size_t fe = spec_->operands[static_cast<std::size_t>(operand)].fe;
                             if (std::find(needed.begin(), needed.end(), fe) == needed.end())
                                 needed.push_back(fe);
                         }
@@ -167,12 +169,18 @@ namespace pytec3d
                         for (unsigned int t = evaluation.first_term; t < evaluation.first_term + evaluation.n_terms; ++t)
                         {
                             const formulation::TermSpec &term = spec_->terms[t];
+                            // G of the nodal fields, dynamic ones included: its mass matrix.
+                            if (operation == Operation::Matrices && evaluation.mass_kernel >= 0 && active(term, domain))
+                            {
+                                computes = true;
+                                add_kernel(static_cast<std::size_t>(evaluation.mass_kernel));
+                            }
                             if (!uses(evaluation, term, operation, 0, domain) &&
                                 !(nonlinear && uses(evaluation, term, operation, laws_, domain)))
                                 continue;
                             computes = true;
                             add_kernel(term.kernel);
-                            if (evaluation.mass_kernel >= 0)
+                            if (evaluation.mass_kernel >= 0 && operation != Operation::NodalFields)
                                 add_kernel(static_cast<std::size_t>(evaluation.mass_kernel));
 
                             // A law output is computed from the law's input.
@@ -242,7 +250,6 @@ namespace pytec3d
         fail("unknown order rule.");
     }
 
-
     bool ElementType::has_stiffness(std::size_t field, registry::Domain domain) const
     {
         for (const formulation::EvaluationSpec &evaluation : spec_->evaluations)
@@ -259,42 +266,9 @@ namespace pytec3d
         return false;
     }
 
-    const libMesh::FEAbstract *ElementType::reinit(const libMesh::Elem &elem, registry::Domain domain, Operation operation,
-                                                   registry::LawMask laws) const
+    const std::vector<std::size_t> &ElementType::needed_fes(registry::Domain domain, Operation operation, registry::LawMask laws) const
     {
-        if (operation == Operation::Parameters)
-            return nullptr;
-        const auto &needed = needed_fes_.at(needed_index(domain, operation, laws != 0));
-        Workspace &work = workspace();
-        for (const std::size_t fe : needed)
-            work.fes[fe]->reinit(&elem);
-        return needed.empty() ? nullptr : work.fes[needed.front()].get();
-    }
-
-    ElementType::Workspace &ElementType::workspace() const
-    {
-        // The FE objects are reinit()ed on an element: each thread has its own (built at its first use of the type).
-        thread_local std::unordered_map<std::size_t, std::unique_ptr<Workspace>> workspaces;
-        std::unique_ptr<Workspace> &work = workspaces[instance_];
-        if (work)
-            return *work;
-        work = std::make_unique<Workspace>();
-        work->quadrature = std::make_unique<libMesh::QGauss>(dimension(), static_cast<libMesh::Order>(quadrature_order_));
-        for (const formulation::FESpec &fe : spec_->fes)
-        {
-            work->fes.push_back(libMesh::FEAbstract::build(dimension(), libMesh::FEType(order(fe.order), fe.family)));
-            work->fes.back()->attach_quadrature_rule(work->quadrature.get());
-        }
-        // Any of them can give the geometry of an operation.
-        for (auto &fe : work->fes)
-        {
-            fe->get_JxW();
-            fe->get_xyz();
-        }
-        work->nablas.reserve(spec_->nablas.size());
-        for (const formulation::NablaSpec &nabla : spec_->nablas)
-            work->nablas.emplace_back(nabla, *work->fes[nabla.fe], dimension(), options_.axisymmetric);
-        return *work;
+        return needed_fes_.at(needed_index(domain, operation, laws != 0));
     }
 
     const std::vector<unsigned int> &ElementType::variable_numbers(const libMesh::System &system) const

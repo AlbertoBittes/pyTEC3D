@@ -51,7 +51,8 @@ All derive from :class:`pytec3d.errors.PyTEC3DError` and from the matching built
    * - :class:`~pytec3d.errors.SolverStateError` (RuntimeError)
      - A call in the wrong state (solve before load, closed solver, no mesh).
    * - :class:`~pytec3d.errors.ConvergenceError` (RuntimeError)
-     - The plasma algorithm did not converge.
+     - A linear solve failed (not converged, or a failed factorization), or Newton or the plasma algorithm did not
+       converge. The step is recorded, but the fields on the mesh are not a solution.
    * - ``RuntimeError``
      - An error of the C++ solver (in a parallel run the solver aborts instead).
 

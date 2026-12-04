@@ -27,7 +27,7 @@ A load is an array value, read at every solve. Loads can change freely between s
        current injected into the conductor at the node [A] (a negative value extracts it).
    * - ``CSG``
      - midside nodes
-     - ``AVA3D_edge``, ``AVA3D_edge_timint``
+     - ``AVA3D_edge``, ``AVA3D_edge_timint``, ``AA3D_edge``
      - Load of the edge DOF of A (the circulation of A along the edge), on the midside point of the edge, in the
        libMesh orientation of the edge (from its lexicographically smaller end point to the larger one).
    * - ``VLTG``

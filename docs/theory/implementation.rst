@@ -17,7 +17,7 @@ The element types of :doc:`../user_manual/element_library` are lists of **kernel
 
 with :math:`\mathcal{T}` and :math:`\mathcal{L}` the test and trial operators (identity, ``grad``, ``curl`` or
 ``div``), :math:`P` a coefficient (a parameter, an expression or a law output: scalar, vector or tensor), and :math:`d`
-the number of ``dt()`` on the trial. In ``element_types.json`` it reads, for example,
+the number of time derivatives of the trial (the lists ``K``, ``C`` and ``M``). In ``element_types.json`` it reads, for example,
 ``{"trial": "grad(V)", "coeff": "sigma", "test": "A", "domain": ["SOLID_CONDUCTOR"]}``. A kernel goes into the stiffness
 K for :math:`d=0`, the damping C for :math:`d=1` and the mass M for :math:`d=2`; a kernel without trial is a
 right-hand side term :math:`\int\mathcal{T}(\boldsymbol\phi_i)^T P`. The semi-discrete system of a model is
@@ -31,10 +31,10 @@ with :math:`\mathbf{u}` all the DOFs (A, V, VOLT, EMF). Each section of the theo
 
 * **Quadrature**: Gauss rule of the default order of the finite elements of the element type (the finite elements
   and quadrature rules of libMesh [Kirk2006]_).
-* **2D weights**: the weight of each quadrature point is multiplied by the out-of-plane length :math:`L`
-  (``thickness``, times :math:`2\pi r` in axisymmetry), so every 2D integral is an integral over the 3D body.
+* **2D measure**: the kernels of the 2D element types name the out-of-plane length :math:`L` (``dl``) in their
+  coefficients (``thickness``, times :math:`2\pi r` in axisymmetry), so every 2D integral is an integral over the 3D body.
 * **Coefficients**: material properties and real constants are constant over a cell (or computed per quadrature point
-  by a law). Vector and tensor parameters are rotated from the element coordinate system of the cell to the global
+  by a law or an expression of the radius). Vector and tensor parameters are rotated from the element coordinate system of the cell to the global
   frame (:ref:`theory-element-cs`).
 * **Operators**: K, C (and M) are assembled once per session, at the first solve, as global (unconstrained)
   matrices, and the operators of the output fields are kept in memory; the following steps reuse them (the
@@ -137,9 +137,12 @@ After each solve the derived fields of the element types are computed from the s
   so that :math:`\sum_e \bar J_e\,|e|` over a cross-section is the current through it. Where a field varies strongly
   inside a cell the mean hides the variation, and it differs from the value at the cell centroid.
 * The terms of a field that depend on the solution are linear operators computed with the element matrices; the terms
-  without trial (a load or a parameter alone, e.g. ``Jt = Js`` of a stranded conductor) are evaluated at every output
-  from the current loads.
-* Where a law applies, its secant is used (e.g. :math:`\mathbf{H}=\nu_s(B)\,\mathbf{B}`).
+  without trial (a load or a parameter alone, e.g. ``Jt = Js`` of a stranded conductor) are :math:`G\,\mathbf{c}`, with
+  :math:`\mathbf{c}` the coefficient at the quadrature points, read at every output from the current loads, and
+  :math:`G` computed once: :math:`G_{iq}=\sum_j (M_e^{-1})_{ij}\,\phi_j(x_q)\,w_q` for the nodal fields and
+  :math:`JxW_q/\sum_q JxW_q` for the element fields.
+* Where a law applies, its secant is used (e.g. :math:`\mathbf{H}=\nu_s(B)\,\mathbf{B}`). The nodal fields are then
+  :math:`G` times their values at the quadrature points, with the same :math:`G`.
 * ``H`` is :math:`\nu\nabla\times\mathbf{A}`: in a magnetized cell the magnetization is not subtracted.
 * The time derivatives of the output (e.g. :math:`\partial_t\mathbf{A}` in the eddy current density) are the
   velocity :math:`\mathbf{v}^{n+1}` (and acceleration :math:`\mathbf{a}^{n+1}`) of the time scheme, those of the

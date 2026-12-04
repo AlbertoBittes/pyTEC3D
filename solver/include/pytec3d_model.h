@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "solver_state.h"
 #include "array_io.h"
 #include "model_input.h"
 #include "reduced_operators.h"
@@ -45,11 +46,19 @@ public:
     /** @brief Replaces the array views (same sizes as at the load). */
     void set_arrays(const pytec3d::ModelArrays &arrays);
 
-    /** @brief Solves one time step and writes the solution of every system into the output arrays. */
-    void solve(const TimeStepInput &time_step, const SolverSettings &settings);
+    /** @brief Solves one time step and writes the unknowns into the output arrays; with @p output_fields also calls
+     * compute_output_fields(). */
+    void solve(const TimeStepInput &time_step, const SolverSettings &settings, bool output_fields = true);
+
+    /** @brief Computes the nodal and element fields of the last solve and writes them into the output arrays. */
+    void compute_output_fields();
 
     /** @brief Writes the solution of the system @p system_name into the output arrays. */
     void write_system_output(const std::string &system_name);
+
+    /** @brief The status vectors after the last solve (solver_state.h), and back to them; collective. */
+    pytec3d::SolverState get_state();
+    void set_state(const pytec3d::SolverState &state);
 
     /** @brief What the last solve() did. */
     const StepReport &last_step_report() const;
@@ -83,4 +92,5 @@ private:
     std::unique_ptr<pyTEC3DEquationSystems> equation_systems_;
     std::size_t flipped_elements_ = 0; ///< Reoriented when the mesh was imported.
     bool loaded_ = false;
+    bool solved_ = false; ///< The last solve() is the state of the systems: compute_output_fields() can be called.
 };

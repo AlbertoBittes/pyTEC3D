@@ -173,7 +173,7 @@ def run(ni_list, bh=True, hs_given=False, log="core.log"):
         mids, start, end = tree_gauge.edges(grid)
         circulation = tree_gauge.edge_circulations(grid, start, end, t0)
     else:
-        info = tree_gauge.tree_gauge(grid, array_name="_Hs")       # selected cells: all; roots: the box points
+        info = tree_gauge.tree_gauge(grid, array_name="_Hs")       # roots: the box points
         selection.set_value_on_selection(grid, "_Hs", 0.0, 2)      # n x Hs = 0 on the box
     selection.select(grid, "ID", int(box[0]))
     selection.set_value_on_selection(grid, "_PHI", 0.0)

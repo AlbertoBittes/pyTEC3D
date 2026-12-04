@@ -79,14 +79,20 @@ Overview
      - PHI (Lagrange), T (Nedelec, in-plane)
      - 2D T-phi (the 2D H-formulation of superconductor cross-sections): H in the plane, J and E out of plane;
        planar or axisymmetric.
+   * - 9
+     - ``AA3D_edge``
+     - 3
+     - A (Nedelec, first kind); VOLT, EMF (Lagrange)
+     - 3D eddy currents, A*-A (no V), edge elements.
 
-The A, V-A types, 6 and 8 are first order in time (``time_order = 1``: the theta method, see
+The A, V-A types, 6, 8 and 9 are first order in time (``time_order = 1``: the theta method, see
 :ref:`theory-time-integration`); 7 is static (``time_order = 0``). A model uses one element type for all its cells, with
-any of its domains. 2D magnetostatics uses ``AVA2D_nodal`` (or ``TPHI2D_edge`` without conductors). Theory of 6, 7
-and 8: :doc:`../theory/formulations_potentials`. Which type for which problem:
+any of its domains. 2D magnetostatics uses ``AVA2D_nodal`` (or ``TPHI2D_edge`` without conductors). Theory of 6
+to 9: :doc:`../theory/formulations_potentials`. Which type for which problem:
 
 * coils with circuits (voltage-driven, stranded coils with EMF), plasma simulations, eddy currents in structures:
   the A, V-A types (0-5);
+* 3D eddy currents in conductors without terminals, with fewer unknowns and a symmetric matrix: ``AA3D_edge``;
 * magnetostatics with saturated iron loops and given coil currents: ``PHI3D_nodal`` (or ``AVA3D_edge``);
 * superconductors (power laws, Jc(B)), conductors in applied fields, few unknowns outside the conductors: ``TPHI3D_edge``,
   ``TPHI2D_edge`` (coils as fixed T, conductors with a net current through cuts).
@@ -521,7 +527,8 @@ Setup
    * ``_T`` = 0 (component 2) on the midside nodes of the conductor surfaces, and ``_PHI`` = 0 on the conductor nodes
      that are not on a surface: :math:`\phi` only extends the outer potential into the conductors.
    * Or a tree gauge of T: ``_PHI`` free everywhere, ``_T`` = 0 on the surface and on the tree of the conductor edges
-     rooted on the surface points, ``tree_gauge.tree_gauge(grid, conductor_points, surface_points, array_name="_T")``.
+     rooted on the surface points, ``tree_gauge.tree_gauge(grid, start_surface_point_ids=surface_points,
+     excluded_cell_ids=other_cells, array_name="_T")``, ``other_cells`` all the cells but the conductors.
      The same solution and the same number of unknowns (each removes one unknown per inner node, a :math:`\phi` or a
      tree edge of T). Benchmark: ``eddy_sphere`` (``TPHI3D_edge_tree``).
    * First order only (``"second_order": false`` in the library, option2 = 2 refused before the solve): T is a
@@ -622,6 +629,22 @@ non-conducting region): a ring needs one disk spanning its hole; a wire or a tap
 a cut from its surface to the outer boundary (or, in 3D, between its terminals on the boundary); a 2D cross-section of
 a conductor carrying :math:`I_z`, a strip from the conductor to the boundary.
 
+*In practice* :func:`pytec3d.cut.cut` does steps 3 to 5 below, from the selection: the cells of the layer, and the points
+of one of its two faces (c = 0). Call it after the gauge of the conductor (step 4):
+
+.. code-block:: python
+
+   from pytec3d import cut
+
+   selection.select(grid, "TYPE", 3, location="elem")         # the cells of the layer
+   selection.select_pos(grid, 2, (-tol, tol))                 # the points of its lower face
+   ring = cut.cut(solver.model)                               # induced current: one coupled DOF
+   # or: ring = cut.cut(solver.model, current=1000.0)         # imposed current [A]
+
+It returns the crossing edges (midside points) and their signs, e.g. for a current that changes with time,
+``_T`` = ``ring.sign * I``, or a voltage, ``VLTG`` = ``ring.sign[0] * V`` on ``ring.crossing[0]``. It refuses a layer
+that is not one cell thick, or that ends in cells without T.
+
 *Step by step* (the same in 3D, ``TPHI3D_edge``, and in 2D, ``TPHI2D_edge``):
 
 1. **Choose** :math:`\Sigma`: a set of mesh faces (3D) or mesh edges (2D) in the non-conducting region, from the
@@ -646,7 +669,7 @@ a conductor carrying :math:`I_z`, a strip from the conductor to the boundary.
    * *imposed current*: ``_T`` = :math:`\pm I(t)` on every crossing edge (signed as in 3), no coupling (``ring_transport``
      ``current``, ``norris_wire``);
    * *imposed voltage* around the loop: the coupling of *induced* and ``VLTG`` = V(t) on one midside node of a crossing
-     edge (``ring_transport`` ``voltage``).
+     edge, with the sign of step 3 (``ring_transport`` ``voltage``).
 6. **The outer boundary.** A free boundary (flux wall) needs nothing. Where the cut meets a boundary with a given
    :math:`\phi`, :math:`\phi` jumps by I across the cut, but it is one nodal field: the jump is across the layer
    (carried there by T), so the boundary nodes on :math:`\Sigma` take the value of the side away from the layer and the
@@ -671,7 +694,8 @@ connected, so making more of them is the way, with one rule: **one free cut DOF 
 cut on the same loop is singular (a constant shift of :math:`\phi` between the two cuts trades one DOF for the other);
 an extra cut whose crossing edges are all given (0, or a current) is harmless. Connections:
 
-* *series* (the same current): one coupling id for the crossing edges of all their cuts, or the same imposed I on each;
+* *series* (the same current): one coupling id for the crossing edges of all their cuts
+  (``cut.cut(model, coupling_id=first.coupling_id)``), or the same imposed I on each;
 * *parallel* (the same voltage, the currents sharing by themselves): each its own coupled DOF, each loaded with the
   same ``VLTG``;
 * a *total* current shared between conductors in parallel, a resistor in series, an external network: not available
@@ -753,8 +777,8 @@ Outputs
    ``Jt`` :math:`=\nabla\times\mathbf{H}_s` (elements: the current the source field carries); ``Hs`` (nodes).
 
 Setup
-   * Gauge of Hs: a tree of all the edges rooted on the box, ``tree_gauge.tree_gauge(grid, all_points, box_points,
-     array_name="_Hs")``, and ``_Hs`` = 0 on the box edges (:math:`\mathbf{n}\times\mathbf{H}_s=0`). Needed also
+   * Gauge of Hs: a tree of all the edges rooted on the box, ``tree_gauge.tree_gauge(grid,
+     start_surface_point_ids=box_points, array_name="_Hs")``, and ``_Hs`` = 0 on the box edges (:math:`\mathbf{n}\times\mathbf{H}_s=0`). Needed also
      without a source (Hs = 0).
    * ``_PHI`` as in T-phi: the applied field on the boundary, or a free boundary (a flux wall) with one node fixed.
    * **No cancellation error** in iron: :math:`\mathbf{H}_s` and :math:`\nabla\phi` are in the same edge space (the
@@ -772,6 +796,33 @@ Setup
    * Example: ``examples/core_3D_phi`` (a coil on a closed iron frame, B-H curve); tutorial
      :doc:`../tutorials/tutorial_scalar_potential` (Hs solved or given on the edges, linear and saturating iron).
 
+.. _el-aa3d:
+
+``AA3D_edge`` (index 9): A*-A
+-----------------------------
+
+``AVA3D_edge`` without V: in a SOLID_CONDUCTOR :math:`\mathbf{E}=-\partial_t\mathbf{A}`,
+:math:`\mathbf{J}=-\sigma\,\partial_t\mathbf{A}`. The other domains, the parameters, the coils, the loads (no
+``AMPS``) and the outputs are those of ``AVA3D_edge``. ``option2`` is the order of VOLT and EMF.
+Nonlinear law: ``bh_curve``. Theory: :ref:`theory-astar`.
+
+Setup
+   * No ``_V``; cyclic symmetry couples ``("A",)``.
+   * Quadratic mesh. The tree gauge must leave the edges of the conductors free:
+
+     .. code-block:: python
+
+        selection.select(grid, "MATERIAL", 24, location="elem")      # the SOLID_CONDUCTOR cells
+        conductors = selection.selected_ids(grid, "elem")
+        # the selected points: the boundary, where _A is fixed
+        tree_gauge.tree_gauge(grid, excluded_cell_ids=conductors)
+
+     A tree through the conductors, as A, V-A uses, gives wrong currents (24 % in ``ring``).
+   * Static step: the conductors have no eddy-current term, call ``tree_gauge`` without
+     ``excluded_cell_ids``; before the transient set ``_A`` to NaN, then the boundary values and the gauge above again.
+
+Benchmarks: ``eddy_sphere``, ``eddy_sphere_static``, ``ring``, ``ring_two_sigma``, ``coil_astar``. Example: ``examples/ring_3D_astar``.
+
 .. _el-laws:
 
 Nonlinear laws in the element types
@@ -788,7 +839,7 @@ at each quadrature point (secant in the residual, tangent in the Jacobian):
      - Element types
      - Replaces
    * - ``bh_curve``
-     - the A, V-A types (0-5)
+     - the A, V-A types (0-5), ``AA3D_edge``
      - ``nu`` (and ``nu_gauge`` of the 3D nodal types, secant only), input :math:`|\mathbf{B}|`: secant
        :math:`\nu_s=H(|B|)/|B|`, tangent :math:`\nu_s\mathbf{I}+(H'-\nu_s)\,\hat{\mathbf{b}}\otimes\hat{\mathbf{b}}`
    * - ``bh_curve_h``
@@ -814,20 +865,28 @@ How an element type is written
 
 Each element type of ``element_types.json`` lists:
 
-* ``dimension``, ``domains`` (the domains a TYPE row may give it), ``time_order``, ``out_of_plane_length`` (2D),
+* ``dimension``, ``domains`` (the domains a TYPE row may give it), ``time_order``,
   ``constants`` (``mu0``);
 * ``parameters``: ``mat.`` material properties, ``rc.`` real constants, ``me.`` element loads (cell arrays), ``mn.``
   nodal loads (point arrays), each with the domains where it exists and an optional default; the suffix ``[]`` or ``[][]`` makes it a vector or a tensor;
-* ``expressions``: derived coefficients, C++ expressions on the libMesh types, optionally per domain;
-* ``dof_fields``, ``nodal_fields``, ``element_fields``: the fields, their finite elements and domains; a Lagrange
+* ``expressions``: derived coefficients, C++ expressions on the libMesh types, optionally per domain. One that names
+  ``r``, the radius of a 2D axisymmetric element, or another such expression, is evaluated at each quadrature point.
+  ``dl`` is the out-of-plane measure of a 2D type, ``thickness * (axisymmetric ? 2 * pi * r : 1.0)``: the kernels name
+  it;
+* ``dof_fields``, ``nodal_fields``, ``element_fields``: the fields, their finite elements and domains. ``A_z`` is the
+  component z alone of the vector field ``A`` (the array stays ``A``). A Lagrange
   DOF field may name an ``mn.`` parameter of its own type as its ``nodal_loads`` (a scalar for a scalar field, a
   vector, in the nodal frames, for a vector field: :doc:`loads`); Lagrange fields have the order ``option2``,
   NEDELEC_ONE fields first order;
 * ``second_order``: ``false`` when the type cannot run second order (``TPHI3D_edge``, ``PHI3D_nodal``: option2 = 2 is
   refused by the model check); absent by default;
-* ``dof_kernels`` (``K`` and ``F`` lists), ``nodal_kernels``, ``element_kernels``: the terms, each
-  ``{"trial": "grad(dt(V))", "coeff": "-sigma", "test": "A", "domain": [...]}``. A trial with ``dt()`` goes to C;
-  a coefficient is a parameter or expression with an optional sign, or a sign alone (``"-"``: minus one);
+* ``dof_kernels`` (``K``, ``C``, ``M`` and ``F`` lists), ``nodal_kernels``, ``element_kernels``: the terms, each
+  ``{"trial": "grad(V)", "coeff": "-sigma", "test": "A", "domain": [...]}``. ``C`` and ``M`` act on the first and second
+  time derivatives of the unknowns; only the trials of the output fields are written with ``dt()``. The Jacobian of the
+  nonlinear laws is derived, not written. A coefficient is a parameter or expression with an optional sign, or a sign
+  alone (``"-"``: minus one); with a test, a scalar factor may come before it (``"dl * nu"``). The parser adds the
+  cylindrical terms of the operators (the A / r of ``curl(A_z)``) on axisymmetric elements, and weights the nodal
+  fields with ``dl``;
 * ``inherits``: start from another type and replace sections key by key (how the ``_edge`` and ``_timint`` types are
   defined).
 

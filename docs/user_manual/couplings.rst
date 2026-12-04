@@ -59,6 +59,8 @@ The crossing edges of a cut layer are coupled on one DOF, the net current of the
 circulation in the edge's own orientation, so the solver must know which way each edge crosses the layer: the corner
 nodes of the two faces of the layer get two more ids, which only give that orientation:
 
+:func:`pytec3d.cut.cut` does it from the cells of the layer and the points of one face (:ref:`el-cuts`). By hand:
+
 .. code-block:: python
 
    selection.select(mesh, "ID", crossing_mids)                # midside nodes of the crossing edges

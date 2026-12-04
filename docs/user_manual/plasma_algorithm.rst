@@ -4,6 +4,7 @@ Plasma Equilibrium and Evolution
 :class:`pytec3d.algorithm.Algorithm` computes free-boundary plasma equilibria and follows their evolution in time,
 coupled with the finite-element field solution of the coils and of the conducting structures. It only uses the public
 API of the solver: it writes the plasma current density into ``Js``, calls ``solver.solve()`` and reads the result.
+The iterations only read ``A``: the derived fields (B, H, Jt...) are computed once, when the step has converged.
 The notebooks :doc:`../tutorials/tutorial_iter_equilibrium` and :doc:`../tutorials/tutorial_iter_evolution` use it
 step by step on ITER.
 

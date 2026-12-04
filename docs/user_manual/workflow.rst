@@ -93,6 +93,18 @@ Writing the output
    (:doc:`outputs`). ``Solver.save_model(path=None)`` saves it as ``<name>.vtu`` in the working directory, or at a
    given path: note that, run from the folder of the input mesh, it overwrites the input file.
 
+Restarting
+   ``Solver.save_restart(path=None)`` saves the model as ``save_model()`` does, and the state of the last solve
+   (solution, rates, history of the laws, time step) in the field data of the file, ``<name>_restart.vtu`` by default. It
+   is written whether the solve converged or not. In another run, ``Solver.read_restart(path)`` reads it, loads it and
+   goes on from there: set the next ``time_step["time"]``, the loads and the solver settings, and solve. The number of
+   processes may differ. The outputs, the log and the steps table of the first run are continued. Only the files of
+   ``save_restart()`` hold a state.
+
+   Within a run, ``state = solver.get_state()`` keeps the state in memory and ``solver.set_state(state)`` goes back to it,
+   e.g. to try a failed step again with a smaller time step. The loads and the Dirichlet values are not changed: set those
+   of the new time.
+
 Changing the model after a load
    Close the session (``solver.close_session()``), change the model, and load it again. A new session starts from
    zero fields.

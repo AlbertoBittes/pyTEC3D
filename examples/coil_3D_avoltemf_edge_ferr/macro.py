@@ -140,7 +140,7 @@ pytec3d.model.periodic_boundaries(
         )
 
 # 9. Far field: tangential A = 0 (component 2 of _A, midside nodes) on r = 1 and y = +-1; then the tree-cotree
-#    gauge over the edges of all the (selected) cells, grown from the selected far-field nodes.
+#    gauge over all the edges, grown from the selected far-field nodes.
 selection.select_all(pytec3d.model.mesh)
 selection.select_pos(
     pytec3d.model.mesh,

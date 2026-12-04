@@ -88,6 +88,168 @@ A law may read more than one field: ``"inputs"`` in ``nonlinear_laws.json`` list
 quadrature points, values only (no Jacobian of their variation), and ``"curves"`` extra named curves, each with its
 own two arrays in the law's entry (``power_law_b``). The full grammar is in ``solver/tools/generate_registries.py``.
 
+.. _nonlinear-settings-practice:
+
+The nonlinear solver settings in practice
+-----------------------------------------
+
+Where to start, for each kind of problem. The numbers of this section come from one small test: a slab 1 m thick, 5 time
+steps that take it from zero into deep saturation and back through zero, or 4 steps for the superconductor
+(``tests/test_nonlinear_formulations.py``). They show tendencies; another problem has other numbers.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Problem
+     - Settings to start from
+   * - Iron, A, V-A or A*-A types (``bh_curve``)
+     - The defaults.
+   * - Iron, T-phi types (``bh_curve_h``)
+     - ``"require_residual_reduction": True``. With the default, the full steps jumped for ever between the steep start
+       and the flat end of the B(H) curve.
+   * - Superconductor, T-phi types
+     - ``{"absolute_residual_tolerance": tol, "relative_residual_tolerance": 1e-30, "max_iterations": 200}``, ``tol``
+       from :ref:`superconductor-settings`; end the E-J table with the normal state. Try
+       ``require_residual_reduction`` both ways.
+   * - ``power_law_e`` (A, V-A types)
+     - Only for low exponents (the test: n up to 5), ``"max_iterations": 200``.
+
+What each setting does
+~~~~~~~~~~~~~~~~~~~~~~
+
+**The four tolerances.** The iterations stop as soon as *any one* of them is met, not all of them. So a single loose
+tolerance is enough to stop too early, and to switch one off it must be made very small (``1e-30``).
+
+.. list-table:: Iron slab: total Newton iterations of 5 steps, and the error of B at the end (largest over the cells)
+   :header-rows: 1
+   :widths: 40 15 15 15 15
+
+   * - Tolerances
+     - ``AVA3D_edge``
+     - error
+     - ``TPHI2D_edge``
+     - error
+   * - default (relative residual 1e-8)
+     - 20
+     - 5e-14
+     - 34
+     - 3e-14
+   * - relative residual 1e-4
+     - 20
+     - 5e-14
+     - 34
+     - 3e-14
+   * - relative residual 1e-2
+     - 11
+     - **88%**
+     - 29
+     - **6%**
+   * - relative step 1e-2
+     - 19
+     - **110%**
+     - 27
+     - **21%**
+   * - relative step 1e-4
+     - 25
+     - 3e-14
+     - 37
+     - 2e-14
+
+* A loose tolerance saves almost nothing and can give a wrong field. Newton squares the error at each iteration near the
+  solution: the last iteration takes the residual from 1e3 to 1e-10, so a tight tolerance costs one iteration at most.
+* The relative residual compares with the *first* residual of the step. If the starting guess is very bad, that first
+  residual is huge and the test is met too soon. Then use an absolute tolerance.
+* The absolute tolerances have units (they depend on the size of the model): choose them from the residuals printed in
+  the log of a good step.
+* The step tolerances can stop on a step that the line search made short, not on a solution. Keep them tight.
+
+**require_residual_reduction** (default False). False: the full Newton step is always taken. True: the step is shortened
+until the residual goes down.
+
+* True helps when the full steps run away or go round in circles: T-phi with iron (above: no convergence without it, 34
+  iterations with it), a current forced through a superconductor cut.
+* False is better when the residual has to grow first: a superconductor whose field changes direction. On the slab at
+  n = 30 and n = 100 all the steps converged with False (40 and 31 iterations), with True the step that reverses the
+  field stopped with *diverged*. With A types and iron both work (20 iterations in both).
+* If a step fails with one value, solve the same step again with the other (below).
+
+**brent_line_search** (default True) is how the short step is found. It matters only when the step is shortened. Plain
+backtracking (False) halves the step: the same solution, usually more iterations (A types 26 instead of 20, T-phi 46
+instead of 34). Keep True, try False when the log ends with *diverged*.
+
+**minimum_step_length**: the shortest step accepted. When the log shows step lengths near it, the search direction is bad
+and a smaller value seldom helps: use a smaller time step.
+
+**picard** (default False). True is simpler but slower. It is no cure: T-phi with iron took 173 iterations instead of 34;
+the A types with this iron curve, and the power law, did not converge in 200 to 300 iterations. It works on gentle curves and
+small loads.
+
+**max_iterations** (default 50). Iron needs 3 to 10 per step, superconductors 5 to 40. If a step needs more than 50, look
+at the history before raising the limit.
+
+**The linear solver** must be accurate: with a direct solver there is nothing to set. ``linear_tolerance_multiplier``
+matters only for iterative ones.
+
+How to read the Newton history
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``solver.steps[-1]["report"]["newton_history"]``, and the table in the log.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - What the residuals do
+     - What it means, what to do
+   * - 2e4, 1e6, 2e5, 6e3, 2e-10
+     - Healthy. It may grow at first; once it is close, it falls by many powers of ten in one iteration.
+   * - The same value for ever, step length 1
+     - Going round in circles: ``require_residual_reduction`` True, or smaller time steps.
+   * - Falls slowly, by the same factor each time
+     - The Jacobian is not exact: ``picard``, a law with extra inputs (Jc(B)), or a wrong derivative in an analytic law.
+   * - Step lengths of 1e-5, then *diverged*
+     - The line search is stuck. ``require_residual_reduction`` False, or a smaller time step. If it only happens at
+       very small residuals, the tolerance asks for more than the rounding errors allow: loosen it.
+   * - Falls well, then grows slowly again
+     - Usually a singular system: a missing gauge (A, V-A needs the tree gauge in the conductors too, only A*-A does not),
+       a missing V = 0. The first residual of each step also grows, from step to step.
+   * - Stops at once, 0 or 1 iteration
+     - Right if the load did not change. Otherwise a tolerance is too loose.
+   * - NaN, or a factorization error
+     - An iterate went too far: add the normal-state end to the E-J table; check that B(H) always increases.
+
+Order of things to try
+~~~~~~~~~~~~~~~~~~~~~~
+
+1. Look at the data: a monotone curve, a sensible last segment, the units, the gauge.
+2. Reduce the time step, or ramp the load. With 4 times more steps the iron slab (A types) went from at most 8 to at
+   most 3 iterations per step, the superconductor from 13 to 6 (n = 10) and from 14 to 8 (n = 30).
+3. Switch ``require_residual_reduction``.
+4. ``brent_line_search`` False.
+5. ``picard`` True, for a gentle curve only.
+
+Settings can change from step to step, so a script can try again by itself:
+
+.. code-block:: python
+
+   from pytec3d import ConvergenceError
+
+   base = {"max_iterations": 100}
+   try:
+       solver.solver_settings = {"nonlinear": base}
+       solver.solve()
+   except ConvergenceError:                       # the same step again, with the other line search rule
+       solver.solver_settings = {"nonlinear": base | {"require_residual_reduction": True}}
+       solver.solve()
+
+To be sure that the second attempt starts from the state before the step, and not from the failed one, keep
+``state = solver.get_state()`` before the step and call ``solver.set_state(state)`` before trying again (tested in
+``test_retry_from_a_saved_state``).
+
+Always check a nonlinear result: compare two time steps, and two tolerances; in a superconductor compare the largest E with
+:math:`E_c`; look at the operating range in the log, which tells if the curve was extrapolated.
+
 .. _superconductor-settings:
 
 Superconductors: the nonlinear settings
@@ -212,11 +374,8 @@ Each step iterates from the solution of the previous step. The settings are in `
 
 ``solver.steps[-1]["report"]`` holds the same data in Python, and the steps CSV the iteration counts.
 
-Convergence tips:
+What to set, and what to do when a step does not converge: :ref:`nonlinear-settings-practice`.
 
-* start with a static step at a small load, or ramp the load over a few steps;
-* smaller time steps help in transients that cross the knee of the curve;
-* if the line search fails, try ``"brent_line_search": False`` (backtracking), or a smaller ``minimum_step_length``;
 * a step that does not converge (``max_iterations`` reached, line search failed) raises
   :class:`~pytec3d.errors.ConvergenceError` from ``solve()``; the last iterate is in the mesh arrays and the step in
   the steps table. Catch the error to go on anyway (or to retry the step with other settings, e.g. a shorter step or

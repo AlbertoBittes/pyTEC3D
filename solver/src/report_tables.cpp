@@ -380,16 +380,14 @@ namespace pytec3d::report
             .row({"Units", "SI: m, kg, s, A, V, T; the model data and the mesh must use them"})
             .row({"Time order", std::to_string(element_types.time_order()) + " (0 static, 1 first order, 2 second order)"});
         if (planar || axisymmetric)
-            analysis.row({"2D out-of-plane length", "per TYPE below (x 2 pi r if axisymmetric)"});
+            analysis.row({"2D out-of-plane length", "dl of the element type (element library)"});
 
-        // The out-of-plane length of a 2D element type: its parameter, or 1.
+        // The out-of-plane measure of a 2D element type: its dl, or 1.
         const auto out_of_plane = [](const ElementType &type) -> std::string
         {
             if (type.dimension() != 2)
                 return "-";
-            const auto parameter = type.spec().out_of_plane_length;
-            std::string length = parameter < 0 ? "1" : std::string(registry::name(static_cast<registry::ParameterId>(parameter)));
-            return type.options().axisymmetric ? length + " x 2 pi r" : length;
+            return type.spec().measure < 0 ? "1" : type.options().axisymmetric ? "dl (along phi)" : "dl";
         };
 
         Table types("Model: element types (TYPE ids)");
@@ -492,7 +490,8 @@ namespace pytec3d::report
             .row({"Divergence tolerance", linear.divergence_tolerance > 0 ? scientific(linear.divergence_tolerance)
                                                                           : "PETSc default"})
             .row({"Maximum iterations", std::to_string(linear.max_iterations)})
-            .row({"Initial guess", linear.initial_guess_nonzero ? "previous solution" : "zero"});
+            .row({"Initial guess", linear.initial_guess_nonzero ? "previous solution" : "zero"})
+            .row({"Block low-rank (MUMPS)", linear.block_low_rank ? "on, precision 1e-10" : "off"});
         if (nonlinear)
         {
             const NewtonSettings &newton = settings.nonlinear;
@@ -572,7 +571,7 @@ namespace pytec3d::report
         const FactorizationReport &f = report.factorization;
         if (f.available)
         {
-            table.section(std::string("Factorization (MUMPS)") + (report.system_matrix_updated ? "" : ", reused"))
+            table.section(std::string("Factorization (MUMPS, ") + (f.symmetric ? "LDL^T of a symmetric matrix)" : "LU)") + (report.system_matrix_updated ? "" : ", reused"))
                 .row({"Status INFOG(1), INFOG(2)", std::to_string(f.status) + ", " + std::to_string(f.status_detail) +
                                                        (f.status == 0 ? " (ok)" : f.status < 0 ? " (error)" : " (warning)")});
             if (f.status >= 0)
@@ -598,7 +597,21 @@ namespace pytec3d::report
         }
         table.section("Wall time (s)")
             .row({"Element matrices", seconds(report.seconds_element_matrices)})
-            .row({"Assembly and solve", seconds(report.seconds_solve)})
+            .row({"Assembly and solve", seconds(report.seconds_solve)});
+        if (report.jacobian_assemblies > 0)
+            table.row({fmt::format("  Jacobian + residual ({})", report.jacobian_assemblies), seconds(report.seconds_jacobian)});
+        if (report.residual_assemblies > 0)
+            table.row({fmt::format("  residual only ({})", report.residual_assemblies), seconds(report.seconds_residual)});
+        if (report.jacobian_assemblies + report.residual_assemblies > 0)
+            table.row({"    J = K_eff (zero, copy)", seconds(report.seconds_assembly_jacobian_init)})
+                .row({"    R = K_eff u - F", seconds(report.seconds_assembly_residual_init)})
+                .row({fmt::format("    law elements ({}, tangent + residual)", report.law_elements),
+                      seconds(report.seconds_assembly_elements)})
+                .row({"    insertion (add_matrix / add_vector)", seconds(report.seconds_assembly_insertion)})
+                .row({"    close, residual projection", seconds(report.seconds_assembly_close)});
+        table.row({"  reduced matrix (P^T A P)", seconds(report.seconds_ptap)})
+            .row({"  factorization / preconditioner", seconds(report.seconds_factorization)})
+            .row({"  linear solve", seconds(report.seconds_linear_solve)})
             .row({"Nodal fields", seconds(report.seconds_nodal_fields)})
             .row({"Element fields", seconds(report.seconds_element_fields)})
             .row({"Output to the grid", seconds(report.seconds_output)})

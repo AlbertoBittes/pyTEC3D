@@ -211,16 +211,34 @@ void pyTEC3DSession::set_arrays(const pytec3d::ModelArrays &arrays)
     model_->set_arrays(arrays);
 }
 
-void pyTEC3DSession::solve(const TimeStepInput &time_step, const SolverSettings &settings)
+void pyTEC3DSession::solve(const TimeStepInput &time_step, const SolverSettings &settings, bool output_fields)
 {
     require_loaded();
-    model_->solve(time_step, settings);
+    model_->solve(time_step, settings, output_fields);
+}
+
+void pyTEC3DSession::compute_output_fields()
+{
+    require_loaded();
+    model_->compute_output_fields();
 }
 
 void pyTEC3DSession::write_system_output(const std::string &system_name)
 {
     require_loaded();
     model_->write_system_output(system_name);
+}
+
+pytec3d::SolverState pyTEC3DSession::get_state()
+{
+    require_loaded();
+    return model_->get_state();
+}
+
+void pyTEC3DSession::set_state(const pytec3d::SolverState &state)
+{
+    require_loaded();
+    model_->set_state(state);
 }
 
 const StepReport &pyTEC3DSession::last_step_report() const

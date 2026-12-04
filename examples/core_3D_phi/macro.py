@@ -64,7 +64,7 @@ pytec3d.model.set_bh_curve(2, np.column_stack((H, MU0 * H + 1.8 * H / (H + 300.0
 #    of the box (the edge DOFs live on the midside nodes; the value on the corner nodes is not used).
 selection.select_all(grid)
 selection.nsel_ext(grid)                                    # the points of the box
-tree_gauge.tree_gauge(grid, array_name="_Hs")               # tree of the selected cells, rooted on the selected points
+tree_gauge.tree_gauge(grid, array_name="_Hs")               # tree of the mesh, rooted on the selected points
 selection.set_value_on_selection(grid, "_Hs", 0.0, 2)       # n x Hs = 0 on the box
 
 # 4. PHI: a free boundary is a flux wall; PHI is defined up to a constant: fix it on one node of the box.

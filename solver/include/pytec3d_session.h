@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "solver_state.h"
 #include "model_input.h"
 #include "reduced_operators.h"
 #include "solver_configuration.h"
@@ -65,15 +66,23 @@ public:
     static void shutdown_runtime();
 
     /**
-     * @brief Solves one time step with @p settings and writes the solution into the output arrays.
+     * @brief Solves one time step with @p settings and writes the unknowns into the output arrays; with
+     * @p output_fields also the nodal and element fields (compute_output_fields()).
      *
      * The settings may differ from one solve to the next; a change of the linear solver settings refactorizes the
      * system matrix.
      */
-    void solve(const TimeStepInput &time_step, const SolverSettings &settings);
+    void solve(const TimeStepInput &time_step, const SolverSettings &settings, bool output_fields = true);
+
+    /** @brief The nodal and element fields of the last solve, written into the output arrays. */
+    void compute_output_fields();
 
     /** @brief Writes the solution of the system @p system_name into the output arrays. */
     void write_system_output(const std::string &system_name);
+
+    /** @brief The status vectors after the last solve (solver_state.h), and back to them; collective. */
+    pytec3d::SolverState get_state();
+    void set_state(const pytec3d::SolverState &state);
 
     /** @brief What the last solve() did. */
     const StepReport &last_step_report() const;

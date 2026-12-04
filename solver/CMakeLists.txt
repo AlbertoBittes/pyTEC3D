@@ -33,6 +33,10 @@ endif()
 # The Python interpreter runs the registry generator at build time; the Python module (PYTEC3D_BUILD_PYTHON_MODULE)
 # also needs pybind11 and the Python headers. The solver core itself depends on neither, nor on VTK.
 option(PYTEC3D_BUILD_PYTHON_MODULE "Build the pybind11 module pytec3d_solver (else only the C++ core library)" ON)
+option(PYTEC3D_BUILD_TESTS "Build the C++ unit tests (tests/); ctest runs them and the examples" OFF)
+if(PYTEC3D_BUILD_TESTS)
+  enable_testing()
+endif()
 option(PYTEC3D_BUILD_CPP_EXAMPLES "Build the C++ examples (examples/), which use the core without Python" OFF)
 if(PYTEC3D_BUILD_PYTHON_MODULE)
   set(PYBIND11_FINDPYTHON ON)
@@ -82,11 +86,15 @@ set(SOURCES
   "${SOURCE_DIR}/array_io.cpp"
   "${SOURCE_DIR}/augment_sparsity_on_nodes.cpp"
   "${SOURCE_DIR}/constraints.cpp"
+  "${SOURCE_DIR}/coupling_constraints.cpp"
+  "${SOURCE_DIR}/point_constraints.cpp"
+  "${SOURCE_DIR}/time_integration_constraints.cpp"
   "${SOURCE_DIR}/curve.cpp"
   "${SOURCE_DIR}/expression.cpp"
   "${SOURCE_DIR}/element_builder.cpp"
   "${SOURCE_DIR}/element_evaluator.cpp"
   "${SOURCE_DIR}/element_parameters.cpp"
+  "${SOURCE_DIR}/element_fes.cpp"
   "${SOURCE_DIR}/element_type.cpp"
   "${SOURCE_DIR}/model_element_types.cpp"
   "${SOURCE_DIR}/logging.cpp"
@@ -94,16 +102,23 @@ set(SOURCES
   "${SOURCE_DIR}/model_data.cpp"
   "${SOURCE_DIR}/model_input.cpp"
   "${SOURCE_DIR}/nabla.cpp"
+  "${SOURCE_DIR}/operand.cpp"
   "${SOURCE_DIR}/parameter_value.cpp"
   "${SOURCE_DIR}/pytec3d_equation_systems.cpp"
   "${SOURCE_DIR}/pytec3d_model.cpp"
   "${SOURCE_DIR}/pytec3d_session.cpp"
+  "${SOURCE_DIR}/field_output.cpp"
+  "${SOURCE_DIR}/law_history.cpp"
+  "${SOURCE_DIR}/operator_assembler.cpp"
+  "${SOURCE_DIR}/pytec3d_nonlinear_system.cpp"
   "${SOURCE_DIR}/pytec3d_system.cpp"
+  "${SOURCE_DIR}/time_integrator.cpp"
   "${SOURCE_DIR}/reduced_linear_solver.cpp"
   "${SOURCE_DIR}/krylov_reduced_model.cpp"
   "${SOURCE_DIR}/report_tables.cpp"
   "${SOURCE_DIR}/solver_configuration.cpp"
   "${SOURCE_DIR}/solver_diagnostics.cpp"
+  "${SOURCE_DIR}/solver_state.cpp"
   "${SOURCE_DIR}/time_step.cpp"
   "${SOURCE_DIR}/variables_map.cpp"
 )
@@ -145,6 +160,9 @@ add_custom_command(
   COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_registries.py"
           --resources "${PYTEC3D_RESOURCE_DIR}" --output "${PYTEC3D_GENERATED_DIR}"
   DEPENDS ${PYTEC3D_REGISTRY_JSON} "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_registries.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/registry_checks.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/registry_parsing.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/registry_writing.py"
   COMMENT "Compiling the JSON registries and element types"
   VERBATIM)
 list(APPEND SOURCES ${PYTEC3D_GENERATED_FILES})
@@ -204,6 +222,19 @@ target_compile_definitions(pytec3d_core PUBLIC
   pyTEC3D_VERSION=${PROJECT_VERSION}
   pyTEC3D_BUILD_TYPE="$<CONFIG>"
 )
+
+# Checks of the weekly CI job: "address,undefined" (memory errors, undefined behaviour), and gcov coverage.
+set(PYTEC3D_SANITIZE "" CACHE STRING "Sanitizers compiled in (-fsanitize=), e.g. address,undefined")
+option(PYTEC3D_COVERAGE "Compile with coverage counters (gcov)" OFF)
+if(PYTEC3D_SANITIZE)
+  target_compile_options(pytec3d_core PUBLIC -fsanitize=${PYTEC3D_SANITIZE} -fno-sanitize-recover=undefined
+                         -fno-omit-frame-pointer -g)
+  target_link_options(pytec3d_core PUBLIC -fsanitize=${PYTEC3D_SANITIZE})
+endif()
+if(PYTEC3D_COVERAGE)
+  target_compile_options(pytec3d_core PUBLIC --coverage)
+  target_link_options(pytec3d_core PUBLIC --coverage)
+endif()
 
 if(PETSC_CFLAGS_OTHER)
   target_compile_options(pytec3d_core PUBLIC ${PETSC_CFLAGS_OTHER})
@@ -284,5 +315,13 @@ if(PYTEC3D_BUILD_CPP_EXAMPLES)
       target_link_options(${example_name} PRIVATE ${PYTEC3D_STATIC_RUNTIME_OPTIONS})
     endif()
     pytec3d_set_rpath(${example_name})
+    if(PYTEC3D_BUILD_TESTS)
+      add_test(NAME ${example_name} COMMAND ${example_name})
+    endif()
   endforeach()
+endif()
+
+# --- C++ unit tests ---------------------------------------------------------------------------------------------------
+if(PYTEC3D_BUILD_TESTS)
+  add_subdirectory(tests)
 endif()

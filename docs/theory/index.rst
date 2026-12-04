@@ -29,7 +29,8 @@ domain that implement it.
   form, laws with several inputs, the rate of a law output under a time derivative.
 * :doc:`formulations_potentials`: the magnetic scalar potential: magnetostatics with the source field solved in the
   same system (``PHI3D_nodal``), and the T-phi formulation (T-Omega, H-phi) for eddy currents and superconductors,
-  3D and 2D (``TPHI3D_edge``, ``TPHI2D_edge``): cuts, coils as fixed T.
+  3D and 2D (``TPHI3D_edge``, ``TPHI2D_edge``): cuts, coils as fixed T; A*-A, 3D eddy currents without V
+  (``AA3D_edge``).
 
 **The code.** :doc:`implementation`: how the kernels of the element types become the element matrices, the time
 scheme, the constraints (Dirichlet values, nodal frames, couplings) and the output fields.

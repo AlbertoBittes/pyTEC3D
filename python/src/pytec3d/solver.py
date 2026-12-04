@@ -20,8 +20,8 @@ from typing import Any, TextIO
 import numpy as np
 from vtkmodules.vtkCommonDataModel import vtkUnstructuredGrid
 
+from . import element_library, solver_input
 from . import mesh as meshes
-from . import solver_input
 from ._logging import close_log_file, get_logger, message_counts, open_log_file, world_rank
 from ._report import Table, print_table, provenance_table
 from ._typing import Location, PathType
@@ -34,21 +34,22 @@ LOGGER = get_logger("pytec3d.solver")
 #: Name of the compiled solver module (pybind11 extension, distribution ``pytec3d-solver``).
 BACKEND_MODULE = "pytec3d_solver.pytec3d_solver"
 #: Version of the interface with the solver module (its ``INTERFACE_VERSION``): the model input, the Session methods.
-SOLVER_INTERFACE_VERSION = 4
+SOLVER_INTERFACE_VERSION = 6
 
-#: Default solver settings. ``linear``: the PETSc KSP (a direct LU factorisation with MUMPS by default), used alone
+#: Default solver settings. ``linear``: the PETSc KSP (a direct factorization with MUMPS by default), used alone
 #: or inside each Newton iteration. ``nonlinear``: the libMesh Newton solver of the models with nonlinear laws.
 #: ``petsc_options``: PETSc options set before each linear solve ("" for a flag); None removes a default one.
 DEFAULT_SOLVER_SETTINGS: dict[str, Any] = {
     "linear": {
         "ksp_type": "preonly",
-        "pc_type": "lu",
+        "pc_type": "auto",  # cholesky (LDL^T, MUMPS) for a symmetric matrix, else lu
         "relative_tolerance": 1e-6,
         "absolute_tolerance": 1e-10,
         "divergence_tolerance": None,  # the PETSc default
         "max_iterations": 100,
         "initial_guess_nonzero": False,
-        "factor_solver_type": "mumps",  # of lu / cholesky; None for the PETSc default
+        "factor_solver_type": "mumps",  # of auto / lu / cholesky; None for the PETSc default
+        "block_low_rank": False,  # MUMPS compresses the factors: faster, approximate unless ksp_type is gmres
     },
     "nonlinear": {
         "max_iterations": 50,
@@ -129,6 +130,19 @@ def _backend() -> ModuleType:
     return module
 
 
+class SolverState:
+    """The state of a solver session after a solve (:meth:`Solver.get_state`), to go back to it: opaque."""
+
+    def __init__(
+        self, session: Any, vectors: dict[str, np.ndarray], results: dict[tuple[Location, str], np.ndarray],
+        fields_pending: bool,
+    ) -> None:
+        self._session = session
+        self._vectors = vectors
+        self._results = results
+        self._fields_pending = fields_pending
+
+
 class Solver:
     """A pyTEC3D model, the settings of its solution and the C++ solver session that solves it.
 
@@ -187,6 +201,9 @@ class Solver:
         self.solver_settings: dict[str, Any] = copy.deepcopy(DEFAULT_SOLVER_SETTINGS)
         self._mesh_filepath: str | None = None
         self._session: Any | None = None
+        self._restarted = False
+        self._solved = False  # the session holds a solve: compute_output_fields() can be called
+        self._fields_pending = False  # the derived fields on the mesh are not those of the last solve
         self._load_time_arrays: dict[tuple[Location, str], np.ndarray] = {}  # copies taken at the load
         self._saved_stdio: tuple[TextIO, TextIO] | None = None
         self._closed = False
@@ -316,7 +333,8 @@ class Solver:
         path = os.path.abspath(f"{self._model.mesh_name}.log" if option is True else os.fspath(option))
         if self.rank == 0:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            open(path, "w", encoding="utf-8").close()  # noqa: SIM115 - truncate the log of a previous run
+            if not self._restarted:
+                open(path, "w", encoding="utf-8").close()  # noqa: SIM115 - truncate the log of a previous run
         open_log_file(path)
         self._log_file = path
         try:
@@ -347,9 +365,11 @@ class Solver:
             csv_path = os.path.join(directory, f"{self._model.mesh_name}_steps.csv")
             columns = ["index", "time", "nonlinear", "newton_iterations", "linear_iterations", "convergence",
                        "true_residual", "max_law_input", "wall_seconds", "output"]
-            with open(csv_path, "w", newline="", encoding="utf-8") as handle:
+            append = self._restarted and os.path.isfile(csv_path)
+            with open(csv_path, "a" if append else "w", newline="", encoding="utf-8") as handle:
                 writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
-                writer.writeheader()
+                if not append:
+                    writer.writeheader()
                 writer.writerows(self._steps)
 
         table = Table(f"Run summary: {self._model.mesh_name}")
@@ -416,6 +436,107 @@ class Solver:
         self.model.save_model(file_path, binary=True)
         LOGGER.info("Model saved to '%s'.", file_path)
 
+    def save_restart(self, path: PathType | None = None) -> str:
+        """Save the model and the state of the last solve to a ``.vtu`` file, to go on from there in another run
+        (:meth:`read_restart`): :meth:`save_model` with the status vectors (solution, rates, history of the laws, time
+        step) in the field data, whether the solve converged or not. Call it on every rank.
+
+        Args:
+            path: File to write; ``<mesh_name>_restart.vtu`` in the working directory by default.
+
+        Returns:
+            The path of the file.
+
+        Raises:
+            SolverStateError: If the model is not loaded, nothing was solved, or after ``solve(output_fields=False)``
+                without :meth:`compute_output_fields`.
+        """
+        file_path = os.path.abspath(os.fspath(path) if path is not None else f"{self.model.mesh_name}_restart.vtu")
+        if self._session is None:
+            raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        self._require_fields()
+        vectors = self._session.get_state()
+        if vectors["TIME_STEP"].size == 0:
+            raise SolverStateError("Nothing has been solved yet: there is no state to save.")
+        self.model._state = vectors
+        try:
+            self.save_model(file_path)
+        finally:
+            self.model._state = {}
+        return file_path
+
+    def read_restart(self, path: PathType) -> None:
+        """Read a file of :meth:`save_restart` and load it into a solver session, in the state it was saved in.
+
+        Replaces the model (mesh, arrays and model data of the file, nothing reset) and :attr:`time_step` (that of the
+        last solve: set the next ``time``). The solver settings are not in the file. The
+        number of processes may differ. The outputs, the steps table and the log of the previous run, when in the same
+        folders, are continued.
+
+        Raises:
+            FileNotFoundError: If the file does not exist.
+            ValueError: If the file is not a valid mesh, or not a restart file.
+        """
+        file_path = os.path.abspath(os.fspath(path))
+        model = Model.read_model(file_path, reset_arrays=False)
+        state = model._remove_state_arrays()
+        if "TIME_STEP" not in state:
+            raise ValueError(f"'{file_path}' has no state: it was not written by save_restart().")
+        model.mesh_name = model._stored_name() or model.mesh_name  # of the run, not of the file
+        self.model = model
+        self._mesh_filepath = file_path
+        self._restarted = True
+        self._cleared_outputs.add(model.mesh_name)
+        self._open_log_file()
+        LOGGER.info(meshes.summary(model.mesh, model.mesh_name, file_path))
+        # An empty vector (no older step, no rates) is not kept by the file.
+        self.load_model_into_solver()
+        for name in ("OLD_TIME_STEP", "LAW_SIZES", "LAW_RATES"):
+            state.setdefault(name, np.empty(0))
+        assert self._session is not None  # of the load
+        self._session.set_state(state)
+        end, theta, beta, gamma, transient = state["TIME_STEP"][:5].tolist()
+        self.time_step.update(time=end, theta=theta, beta=beta, gamma=gamma, transient_effects=bool(transient))
+        LOGGER.info("Restart from t = %g, '%s'.", end, file_path)
+
+    def get_state(self) -> SolverState:
+        """The state after the last solve, kept in memory, to go back to it (:meth:`set_state`), e.g. to try a step that
+        failed again with a smaller time step. Call it on every rank.
+
+        Raises:
+            SolverStateError: If the model is not loaded.
+        """
+        if self._session is None:
+            raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        results = {
+            (a.location, a.name): np.array(meshes.array_values(self.model.mesh, a.name, a.location), copy=True)
+            for a in element_library.result_arrays(self.model.element_type_names() or None)
+        }
+        return SolverState(self._session, self._session.get_state(), results, self._fields_pending)
+
+    def set_state(self, state: SolverState) -> None:
+        """Go back to a state of this session (:meth:`get_state`): the solution, its rates, the history of the laws, the
+        time and the result arrays of the mesh. The loads, the Dirichlet values and :attr:`time_step` are left as they
+        are. The next solve computes the matrices and their factorization again.
+        Call it on every rank.
+
+        Raises:
+            SolverStateError: If the model is not loaded, or was loaded again since the state was taken.
+        """
+        if self._session is None or state._session is not self._session:
+            raise SolverStateError("The state is not of this solver session: get_state() after the model is loaded.")
+        self._session.set_state(state._vectors)
+        self._solved, self._fields_pending = False, state._fields_pending
+        for (location, name), values in state._results.items():
+            meshes.array_values(self.model.mesh, name, location)[...] = values
+        self.model.mesh.Modified()
+        LOGGER.info("Back to the state of a previous solve.")
+
+    def _require_fields(self) -> None:
+        if self._fields_pending:
+            raise SolverStateError("The derived fields on the mesh are not those of the last solve "
+                                   "(solve(output_fields=False)): call compute_output_fields() first.")
+
     def write_output(self) -> str | None:
         """Save the model as ``output/<mesh_name>_out_<n>.vtu`` in the working directory, on rank 0 only.
 
@@ -430,10 +551,12 @@ class Solver:
             The path written (None on the other ranks).
 
         Raises:
-            SolverStateError: If the model has no mesh.
+            SolverStateError: If the model has no mesh, or after ``solve(output_fields=False)`` without
+                :meth:`compute_output_fields`.
         """
         if not self.model.has_mesh:
             raise SolverStateError("The model has no mesh: nothing to write.")
+        self._require_fields()
         if self.rank != 0:
             return None
         name = self.model.mesh_name
@@ -532,6 +655,7 @@ class Solver:
             session.close()
             raise
         self._session = session
+        self._solved = self._fields_pending = False
         # Only the session holds the named arrays now; the mesh views and the rotations, read by the load only, are
         # freed with model_input.
         del model_input
@@ -540,9 +664,14 @@ class Solver:
         LOGGER.info("Model '%s' loaded into the solver session in %.2f s.", self.model.mesh_name,
                     time.perf_counter() - start)
 
-    def solve(self) -> None:
+    def solve(self, output_fields: bool = True) -> None:
         """Solve the time step :attr:`time_step` with the :attr:`solver_settings`; the solution is written into the
         mesh arrays.
+
+        Args:
+            output_fields: Also compute the fields derived from the unknowns (B, H, Jt, ...). When False only the
+                unknowns (A, V, T, PHI, ...) are written and the derived fields keep their old values, until
+                :meth:`compute_output_fields` is called: for repeated solves of one step that do not need them.
 
         The session is first handed views of the current arrays of the mesh (:func:`pytec3d.solver_input.model_arrays`),
         so that an array replaced since the load is the one the solver reads and writes.
@@ -550,8 +679,8 @@ class Solver:
         Raises:
             SolverStateError: If the model is not loaded into a solver session.
             ValidationError: If the time step or the solver settings are invalid, or arrays are missing.
-            ConvergenceError: If the Newton solver of a nonlinear model does not converge (the step is recorded and the
-                mesh holds the last iterate).
+            ConvergenceError: If the linear solver does not converge, the factorization fails, or the Newton solver of a
+                nonlinear model does not converge (the step is recorded and the mesh holds the last iterate).
             RuntimeError: If the C++ solver fails (in a parallel run it aborts instead).
         """
         if self._session is None:
@@ -568,18 +697,48 @@ class Solver:
         )
         start = time.perf_counter()
         self._session.set_arrays(solver_input.model_arrays(self.model))
-        self._session.solve(step, settings)
+        self._solved, self._fields_pending = False, True  # if the solve is interrupted
+        self._session.solve(step, settings, output_fields)
+        self._solved, self._fields_pending = True, not output_fields
         self.model.mesh.Modified()
         seconds = time.perf_counter() - start
         LOGGER.info("t = %g solved in %.2f s.", step["time"], seconds)
         report = self._session.last_step_report()
         self._record_step(report, seconds)
+        failure = _linear_failure(report)
+        if failure:
+            raise ConvergenceError(
+                f"t = {step['time']:g}: the linear solve failed ({failure}). The fields on the mesh are not a "
+                "solution. See solver_settings['linear'], the constraints and the material data."
+            )
         if report["nonlinear"] and not _newton_converged(report["newton_result"]):
             raise ConvergenceError(
                 f"t = {step['time']:g}: the Newton solver did not converge ({report['newton_result']}, "
                 f"{report['newton_iterations']} iteration(s)). See solver_settings['nonlinear'] (line search, "
                 "iterations, tolerances), the loads and the nonlinear laws."
             )
+
+    def compute_output_fields(self) -> None:
+        """Compute the fields derived from the unknowns (B, H, Jt, ...) of the last solve and write them into the mesh
+        arrays: after ``solve(output_fields=False)``; :meth:`solve` does it by default. Call it on every rank, before
+        changing the loads.
+
+        Raises:
+            SolverStateError: If the model is not loaded, or not solved since the load or the last :meth:`set_state`.
+        """
+        if self._session is None:
+            raise SolverStateError("No solver session: call load_model_into_solver() first.")
+        if not self._solved:
+            raise SolverStateError("The output fields need a solve first.")
+        start = time.perf_counter()
+        self._session.set_arrays(solver_input.model_arrays(self.model))
+        self._session.compute_output_fields()
+        self._fields_pending = False
+        self.model.mesh.Modified()
+        report = self._session.last_step_report()
+        last = self._steps[-1]
+        last.update(report=report, max_law_input=_max_law_input(report),
+                    wall_seconds=last["wall_seconds"] + time.perf_counter() - start)
 
     def export_reduced_operators(self) -> dict[str, Any]:
         """The constrained operators of the model and the loads of the current arrays, after a solve.
@@ -611,7 +770,6 @@ class Solver:
 
     def _record_step(self, report: dict[str, Any], seconds: float) -> None:
         nonlinear = bool(report["nonlinear"])
-        ranges = report["law_ranges"]
         self._steps.append({
             "index": report["index"],
             "time": report["time"],
@@ -620,9 +778,7 @@ class Solver:
             "linear_iterations": report["linear_iterations"],
             "convergence": report["newton_result"] if nonlinear else report["linear_reason"],
             "true_residual": report["true_residual"],
-            "max_law_input": "; ".join(
-                f"{r['law']} {r['source']} {r['id']}: {r['max_input']:.4g}" for r in ranges
-            ),
+            "max_law_input": _max_law_input(report),
             "wall_seconds": seconds,
             "output": None,
             "report": report,
@@ -634,9 +790,31 @@ _NEWTON_CONVERGED = ("absolute residual", "relative residual", "absolute step", 
 _NEWTON_FAILED = ("maximum iterations reached", "line search failed", "linear solver failed", "diverged")
 
 
+def _max_law_input(report: dict[str, Any]) -> str:
+    return "; ".join(f"{r['law']} {r['source']} {r['id']}: {r['max_input']:.4g}" for r in report["law_ranges"])
+
+
 def _newton_converged(result: str) -> bool:
     """True when the Newton result names a convergence test and no failure."""
     return any(r in result for r in _NEWTON_CONVERGED) and not any(r in result for r in _NEWTON_FAILED)
+
+
+def _linear_failure(report: dict[str, Any]) -> str:
+    """Why the linear solve of a step failed; empty when it did not. The same on every rank (a collective report)."""
+    factorization = report["factorization"]
+    if factorization is not None and factorization["status"] < 0:
+        status, detail = factorization["status"], factorization["status_detail"]
+        meaning = {-10: ": the matrix is singular", -9: ": not enough memory", -13: ": not enough memory",
+                   -19: ": not enough memory"}.get(status, "")
+        return f"MUMPS factorization error INFOG(1) = {status}, INFOG(2) = {detail}{meaning}"
+    if report["nonlinear"]:
+        return ""  # the Newton result covers the linear solves of its iterations
+    if report["linear_reason"].startswith("DIVERGED"):
+        return (f"{report['linear_reason']}, {report['linear_iterations']} iteration(s), "
+                f"true residual {report['true_residual']:.3g}")
+    if not np.isfinite(report["true_residual"]):
+        return "the residual is not finite"
+    return ""
 
 
 def _package_version() -> str:

@@ -17,7 +17,7 @@
 #     at the cut at every step);
 #   * the CUT of a 2D conductor with a net current: a one-cell strip of CUT_LAYER cells from the wire to the box along
 #     the ray y = 0+, x > R. _T = 0 on its edges along the ray and on its other side, _T = +-I on its crossing edges
-#     (the sign from the solver's orientation of each edge: tree_gauge.edges), the crossing edge on the wire surface
+#     (the sign from the solver's orientation of each edge: cut.cut()), the crossing edge on the wire surface
 #     included (it belongs to the cut, not to n x T = 0);
 #   * the box carries the exact potential outside the wire, PHI = -I theta / (2 pi); PHI jumps by I across the cut,
 #     but it is one nodal field: the jump is across the strip (T carries it there), so the nodes on the ray take
@@ -51,7 +51,7 @@ import os
 
 import numpy as np
 
-from pytec3d import Solver, mesh, selection, tree_gauge
+from pytec3d import Solver, cut, mesh, selection
 
 MU0 = 4e-7 * np.pi
 RADIUS, JC, EC, N, RHO0 = 1.0, 1e4, 1e-4, 30.0, 1e-14
@@ -100,17 +100,12 @@ selection.nsle(grid, mode="u")
 selection.select(grid, "MidsideNodes", 0, mode="r")
 selection.set_value_on_selection(grid, "_PHI", 0.0)
 
-# 4. The cut: the edges of the strip (TYPE 3 cells), with their end points in the solver's orientation; crossing edges
-#    have exactly one end on the ray y = 0, x > 0, the others _T = 0 (all the strip edges first, then the crossing
-#    ones get the current in the loop: the crossing edge on the wire surface included).
+# 4. The cut: the cells of the strip (TYPE 3) and its points on the ray y = 0, x > 0 (c = 0). The current is imposed on
+#    the crossing edges, in the loop: the_cut gives their midside points and signs.
 on_ray = np.isclose(xyz[:, 1], 0.0) & (xyz[:, 0] > 0.0)
 selection.select(grid, "TYPE", 3, location="elem")
-mids, start, end = tree_gauge.edges(grid, selection.selected_ids(grid, "elem"))
-selection.select(grid, "ID", mids)
-selection.set_value_on_selection(grid, "_T", 0.0, 2)
-cross = on_ray[start] != on_ray[end]
-crossing = mids[cross]
-sign = np.where(on_ray[start[cross]], 1.0, -1.0)          # +I from the ray side (c = 0) to the other side (c = 1)
+selection.select(grid, "ID", np.flatnonzero(on_ray))
+the_cut = cut.cut(pytec3d.model, current=0.0)
 
 # 5. The box: theta in (0, 2 pi], 2 pi on the ray.
 selection.select_all(grid)
@@ -129,8 +124,8 @@ loss = []
 steps = PER_CYCLE + PER_CYCLE // 4
 for step in range(1, steps + 1):
     t = step * DT
-    selection.select(grid, "ID", crossing)
-    selection.set_value_on_selection(grid, "_T", sign * current(t), 2)
+    selection.select(grid, "ID", the_cut.crossing)
+    selection.set_value_on_selection(grid, "_T", the_cut.sign * current(t), 2)
     selection.select(grid, "ID", box)
     selection.set_value_on_selection(grid, "_PHI", -current(t) * theta / (2.0 * np.pi))
     pytec3d.time_step["time"] = t

@@ -41,7 +41,7 @@ namespace
 {
     /// Version of the interface between the Python package and this module (the model input dict, the Session
     /// methods); pytec3d checks it when it imports the module.
-    constexpr int kInterfaceVersion = 4;
+    constexpr int kInterfaceVersion = 6;
 
     /** @brief On several ranks, logs the error and aborts all ranks; in a serial run the exception goes on to Python. */
     void abort_if_parallel(const char *context, const char *what)
@@ -303,6 +303,7 @@ namespace
                 l.divergence_tolerance = group["divergence_tolerance"].cast<double>();
             l.max_iterations = setting(group, "max_iterations", l.max_iterations);
             l.initial_guess_nonzero = setting(group, "initial_guess_nonzero", l.initial_guess_nonzero);
+            l.block_low_rank = setting(group, "block_low_rank", l.block_low_rank);
             if (group.contains("factor_solver_type"))
                 l.factor_solver_type = group["factor_solver_type"].is_none() ? std::string()
                                                                              : group["factor_solver_type"].cast<std::string>();
@@ -392,6 +393,7 @@ namespace
         if (f.available)
         {
             py::dict factorization;
+            factorization["symmetric"] = f.symmetric;
             factorization["status"] = f.status;
             factorization["status_detail"] = f.status_detail;
             factorization["flops"] = f.flops;
@@ -455,13 +457,23 @@ namespace
         seconds["solve"] = r.seconds_solve;
         seconds["rhs"] = r.seconds_rhs;
         seconds["matrix_update"] = r.seconds_matrix_update;
-        seconds["ptap"] = r.seconds_ptap;
-        seconds["factorization"] = r.seconds_factorization;
-        seconds["linear_solve"] = r.seconds_linear_solve;
         seconds["nodal_fields"] = r.seconds_nodal_fields;
         seconds["element_fields"] = r.seconds_element_fields;
         seconds["output"] = r.seconds_output;
+        seconds["jacobian"] = r.seconds_jacobian;
+        seconds["residual"] = r.seconds_residual;
+        seconds["assembly_jacobian_init"] = r.seconds_assembly_jacobian_init;
+        seconds["assembly_residual_init"] = r.seconds_assembly_residual_init;
+        seconds["assembly_elements"] = r.seconds_assembly_elements;
+        seconds["assembly_insertion"] = r.seconds_assembly_insertion;
+        seconds["assembly_close"] = r.seconds_assembly_close;
+        seconds["ptap"] = r.seconds_ptap;
+        seconds["factorization"] = r.seconds_factorization;
+        seconds["linear_solve"] = r.seconds_linear_solve;
         out["seconds"] = seconds;
+        out["jacobian_assemblies"] = r.jacobian_assemblies;
+        out["residual_assemblies"] = r.residual_assemblies;
+        out["law_elements"] = r.law_elements;
         return out;
     }
 
@@ -589,13 +601,18 @@ PYBIND11_MODULE(pytec3d_solver, module)
              "Replaces the model arrays of the loaded model: {'ids', 'couplings', 'point_fields', 'cell_fields'} of "
              "views (see pytec3d.solver_input.model_arrays).")
         .def("solve",
-             [](Session &self, const py::dict &time_step, const py::object &solver_settings)
+             [](Session &self, const py::dict &time_step, const py::object &solver_settings, bool output_fields)
              {
                  guarded("Session.solve", [&]
-                         { self.session.solve(time_step_of(time_step), solver_settings_of(solver_settings)); });
+                         { self.session.solve(time_step_of(time_step), solver_settings_of(solver_settings), output_fields); });
              },
-             py::arg("time_step"), py::arg("solver_settings") = py::none(),
-             "Solves one time step with the solver settings and writes the solution into the output arrays.")
+             py::arg("time_step"), py::arg("solver_settings") = py::none(), py::arg("output_fields") = true,
+             "Solves one time step with the solver settings and writes the unknowns into the output arrays; with "
+             "output_fields also the nodal and element fields.")
+        .def("compute_output_fields",
+             [](Session &self)
+             { guarded("Session.compute_output_fields", [&] { self.session.compute_output_fields(); }); },
+             "Computes the nodal and element fields of the last solve and writes them into the output arrays.")
         .def("write_system_output",
              [](Session &self, const std::string &system_name)
              { guarded("Session.write_system_output", [&] { self.session.write_system_output(system_name); }); },
@@ -606,6 +623,31 @@ PYBIND11_MODULE(pytec3d_solver, module)
              [](const Session &self)
              { return guarded("Session.last_step_report", [&] { return step_report_dict(self.session.last_step_report()); }); },
              "What the last solve did: iterations, residuals, factorization, Newton history, law ranges, timings.")
+        .def("get_state",
+             [](Session &self)
+             {
+                 return guarded("Session.get_state", [&]
+                                {
+                                    py::dict out;
+                                    for (const auto &[name, values] : self.session.get_state())
+                                        out[py::str(name)] = py::array_t<double>(static_cast<py::ssize_t>(values.size()), values.data());
+                                    return out; });
+             },
+             "The status vectors after the last solve, {name: float64 array}, in the order of the mesh (solver_state.h). Collective.")
+        .def("set_state",
+             [](Session &self, const py::dict &state)
+             {
+                 guarded("Session.set_state", [&]
+                         {
+                             pytec3d::SolverState in;
+                             for (const auto &[name, values] : state)
+                             {
+                                 const auto array = values.cast<py::array_t<double, py::array::c_style | py::array::forcecast>>();
+                                 in[name.cast<std::string>()] = std::vector<double>(array.data(), array.data() + array.size());
+                             }
+                             self.session.set_state(in); });
+             },
+             py::arg("state"), "Back to the status vectors of get_state(). Collective.")
         .def("export_reduced_operators",
              [](Session &self)
              {

@@ -113,3 +113,21 @@ without conductivity the discrete curl-curl operator is singular and a gauge is 
   spanning tree of the mesh are fixed to zero (they are the gradient part), the cotree edges carry the solution
   [AlbaneseRubinacci1988]_ [MangesCendes1995]_ (:func:`pytec3d.tree_gauge.tree_gauge`);
 * in **2D** the out-of-plane potential :math:`A_z` has no gradient freedom: no gauge is needed.
+
+**Which edges may be fixed.** A gauge sets A = 0 on some edges. In a conductor this is harmless only if a change of V
+can make up for it:
+
+* **A, V-A**: :math:`\mathbf{E}=-\partial_t\mathbf{A}-\nabla V`. With A = 0 on a conductor edge, V adjusts and E stays
+  right: the tree may cover the whole mesh.
+* **A*-A**: :math:`\mathbf{E}=-\partial_t\mathbf{A}^*`, with no V. A* = 0 on a conductor edge sets the voltage along that
+  edge to zero, which changes the current. The tree must leave every conductor edge free, those of the surface too
+  (a tree over the whole mesh: 130 % off on J in the ``ring`` benchmark).
+
+A coil or a ring about an axis does not show the error: its current flows in a circle, V = 0 anyway.
+
+**The tree of A*-A** (``excluded_cell_ids``: the conductors). The freedom left is :math:`\mathbf{A}+\nabla\psi` with
+:math:`\psi` = 0 on the outer boundary and :math:`\psi` constant in each conductor: one free value per point of the air,
+plus one constant per separate conductor (a number of pieces, not of holes: 1 for a ring, 2 for a ring cut in two). Each
+connected conductor is therefore **one point** of the graph. The tree reaches it by exactly one path: with none, the
+constant stays free and the matrix is singular (B, E and J do not depend on it); with two, they close a loop and
+fix its flux and current, which is wrong.
