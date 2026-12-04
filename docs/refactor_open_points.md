@@ -223,7 +223,8 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
   `BENCHMARKS_TOKEN`: the benchmark repository is private.
 - The fast tests do not run the plasma code (the benchmarks do), the mesh converter and the ParaView plugin.
 - CI builds libMesh `master`, not the commit of the submodule: the same pyTEC3D version can change.
-- The release upload uses `--force`: it can replace a published version.
+- The release upload no longer uses `--force` (fixed 2026-12-04): a published version is never replaced, on anaconda.org or
+  on the GitHub release (`overwrite_files: false`).
 
 ### Performance
 

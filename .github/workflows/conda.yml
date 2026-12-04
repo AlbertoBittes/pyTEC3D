@@ -402,14 +402,17 @@ jobs:
           condarc: |
             channels: [conda-forge]
 
+      # A published version is never replaced: the upload fails if the same package is already on anaconda.org,
+      # and a file already attached to the release is kept. A fix is a new version.
       - name: Upload to anaconda.org
         if: vars.ANACONDA_OWNER != ''
         env:
           ANACONDA_API_KEY: ${{ secrets.ANACONDA_API_KEY }}
         run: |
-          rattler-build upload anaconda --owner "${{ vars.ANACONDA_OWNER }}" --force channel/*/*.conda
+          rattler-build upload anaconda --owner "${{ vars.ANACONDA_OWNER }}" channel/*/*.conda
 
       - name: Attach to the GitHub release
         uses: softprops/action-gh-release@v2
         with:
           files: channel/*/*.conda
+          overwrite_files: false
