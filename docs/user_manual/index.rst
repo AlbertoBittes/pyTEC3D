@@ -15,5 +15,4 @@ together.
    frames_and_periodicity
    system
    outputs
-   gui
    element_library

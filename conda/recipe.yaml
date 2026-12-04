@@ -8,14 +8,14 @@
 #                                     (native/CMakeLists.txt)
 #
 # conda install -c <channel> -c conda-forge pytec3d installs them, MPI (Open MPI on Linux, MS-MPI on Windows) and the
-# mpi4py of that MPI. ParaView is optional (pytec3d.gui): conda install paraview.
+# mpi4py of that MPI.
 #
 # Linux: rattler-build build -r conda/recipe.yaml -c conda-forge      (variants: conda/variants.yaml)
 # Windows: PyMFEM's build system refuses Windows, so MFEM (a DLL, on MSYS2's MS-MPI, hypre and METIS; no MUMPS), PyMFEM
 # and the native helpers are compiled in MSYS2 UCRT64 (conda/build_windows.sh) and staged in PYTEC3D_WINDOWS_STAGE; this
 # recipe packages them (install_*_windows.bat). libmfem.dll and the MinGW runtime DLLs are private to the package mfem.
 #
-# Python 3.12 only: the Python of ParaView 6, which runs the API in its Python shell (pytec3d.gui).
+# Python 3.12 only: the version built and tested.
 schema_version: 1
 
 context:
@@ -207,8 +207,7 @@ outputs:
         - scipy
         - ${{ pin_subpackage('pytec3d-pymfem', exact=True) }}
       run_constraints:
-        # optional: the model in the ParaView GUI (pytec3d.gui), mesh conversion (pytec3d.convert)
-        - paraview >=6.2
+        # optional: mesh conversion (pytec3d.convert)
         - vtk-base >=9.5
     tests:
       - python:

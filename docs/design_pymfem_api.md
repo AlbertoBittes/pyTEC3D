@@ -326,16 +326,11 @@ be tested.
 
 ## GUI and packaging (2026-11-26)
 
-- **GUI** (user: the old plugin's workflow, not Catalyst): ``pytec3d.gui`` (not ``paraview.py``: the name clashes with
-  ParaView's module) runs in ParaView's Python shell - ``show(model)``, ``update()``, ``pick(mode)``. The MFEM mesh stays
-  the only mesh: the sources "Mesh" / "Boundary" are VTK grids rebuilt from it at each update (material / attribute,
-  selections, sets, element arrays); ParaView's ids are the model's. Corners in one native call
-  (``Native.element_vertices``); VTK = MFEM corner order except the wedge (0 2 1 3 5 4), checked against MFEM's
-  PrintVTU. ParaView 6 selections: an AppendSelections of sources whose ``FieldType`` says points / cells.
-  Tested headless (pvpython, conda-forge ParaView 6.2.1 in env ``pytec3d-pv``); tests/test_gui.py (VTK only).
-- **ParaView binaries:** Kitware's 6.2.1 Linux binary cannot host the stack (its libstdc++ / libgfortran are older,
-  mpi4py 3 on MPICH, NumPy 1.26: PyMFEM, built on mpi4py 4, fails to import) - dropped (user). Linux GUI optional
-  (conda-forge ``paraview``); Windows through WSL2 (WSLg) or a forwarded Linux session.
+- **GUI: removed 2026-12-04** (user: ParaView is not the right tool for the GUI of pyTEC3D). It was ``pytec3d.gui``,
+  run in ParaView's Python shell (conda-forge ParaView 6.2), with ``Native.element_vertices`` for the corners (VTK =
+  MFEM corner order except the wedge, 0 2 1 3 5 4); module, test, manual page, native helper and the ``paraview`` /
+  ``gui`` dependencies went with it. ParaView and VisIt stay the viewers of the output files. Python stays 3.12 only
+  (the pin came from ParaView 6; widening it needs new package variants built and tested).
 - **Packages** (conda/recipe.yaml, rattler-build; Linux, and since 2026-12-01 Windows: PyMFEM's build asserts
   "Windows is not supported", so conda/build_windows.sh compiles MFEM (DLL, MSYS2 hypre 2.33 / METIS / MS-MPI, no MUMPS),
   the PyMFEM wrappers (conda/windows/: PyMFEM's SWIG steps + a CMake project for its setup.py) and the native helpers

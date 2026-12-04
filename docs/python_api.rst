@@ -14,5 +14,4 @@ The public modules of the package ``pytec3d``. The modules whose names start wit
    pytec3d.coordinate_system
    pytec3d.locate
    pytec3d.convert
-   pytec3d.gui
    pytec3d.errors

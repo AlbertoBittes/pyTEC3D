@@ -9,8 +9,6 @@ native/CMakeLists.txt), else compiled on first use and cached, like the numba co
 * ``Native.backtracking_newton(mesh, trial, halvings)``: MFEM's NewtonSolver with a backtracking line search (the
   hook ComputeScalingFactor, not reachable from Python: no director on NewtonSolver).
 * ``Native.quadrature_weights(space)``: the physical weights of a QuadratureSpace of any element geometries.
-* ``Native.element_vertices(mesh, boundary)``: the geometry and the ordered vertices of every (boundary) element, in
-  one call (PyMFEM gives them one element at a time).
 * ``Native.assembling()``: raises the error recorded during the assemblies inside it (no C++ exception may cross
   MFEM and PyMFEM).
 
@@ -42,8 +40,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any, ClassVar
-
-import numpy as np
 
 from ._jit import JitCache
 from ._logging import Log
@@ -119,22 +115,6 @@ class Native:
         out = cls.module().backtracking_newton(mesh, trial, int(halvings))
         out._trial = trial
         return out
-
-    @classmethod
-    def element_vertices(cls, mesh: Any, boundary: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """The geometry and the ordered vertices of every local element (or boundary element) of a mesh.
-
-        Args:
-            mesh: The mfem.Mesh (or ParMesh).
-            boundary: The boundary elements instead of the elements.
-
-        Returns:
-            (geometries, offsets, vertices): the MFEM geometry of each, the first entry of each in ``vertices`` (then
-            their number), its vertices in MFEM's order.
-        """
-        arrays = [mfem.intArray() for _ in range(3)]
-        cls.module().element_vertices(mesh, int(bool(boundary)), *arrays)
-        return tuple(np.array(a.GetDataArray(), dtype=np.int64) for a in arrays)
 
     @classmethod
     def quadrature_weights(cls, space: Any) -> Any:
@@ -291,7 +271,7 @@ class Native:
         if given:
             return shlex.split(given)
         if importlib.util.find_spec("swig") is not None:   # its binary (importing it sets SWIG_LIB for it); not by
-            import swig  # sys.executable, which may be no Python (pvpython)
+            import swig  # sys.executable, which may be no Python
             return [os.path.join(swig.BIN_DIR, "swig")]
         found = shutil.which("swig")
         if found:

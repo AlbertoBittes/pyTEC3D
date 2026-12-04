@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The Python of ParaView, which runs the API in its Python shell (pytec3d.gui).
+  # The Python version built and tested.
   PYTHON_VERSIONS: "3.12"
   # Windows: bump when the GSLIB / MFEM configuration of conda/build_windows.sh changes, to rebuild instead of restoring
   # it from the cache (the MFEM and GSLIB versions of conda/recipe.yaml are part of the key already).

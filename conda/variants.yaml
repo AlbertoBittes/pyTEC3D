@@ -1,5 +1,5 @@
 # Build variants of conda/recipe.yaml (read by rattler-build next to the recipe).
-# Python 3.12 only: the Python of ParaView 6 (pytec3d.gui runs the API in its Python shell).
+# Python 3.12 only: the version built and tested.
 python:
   - "3.12"
 

@@ -25,8 +25,8 @@ dependencies:
   # the native helpers compiled on first use (the SWIG of PyMFEM)
   - compilers
   - swig==4.5.1
-  # optional: the ParaView GUI, mesh conversion
-  - paraview>=6.2
+  # optional: mesh conversion
+  - vtk>=9.5
   - pyvista
   # tests, lint, documentation, packages
   - pytest

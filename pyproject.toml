@@ -31,8 +31,7 @@ Repository = "https://github.com/AlbertoBittes/pyTEC3D"
 [project.optional-dependencies]
 # development: tests, lint, and SWIG for the native helpers compiled on first use (the version PyMFEM was built with)
 dev = ["pytest", "ruff", "mypy", "swig==4.5.1"]
-# the model in the ParaView GUI (pytec3d.gui: run inside ParaView 6, whose VTK it uses) and mesh conversion
-gui = ["vtk>=9.5"]
+# mesh conversion (pytec3d.convert)
 convert = ["vtk>=9.5", "pyvista"]
 
 [tool.setuptools]

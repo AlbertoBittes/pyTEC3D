@@ -62,7 +62,7 @@ elements their frame (their material properties and element loads are given in i
 Linux and Windows (conda packages, `conda/recipe.yaml`, built by `.github/workflows/conda.yml`):
 
 ```bash
-conda create -n pytec3d -c <channel> -c conda-forge pytec3d     # + paraview for the GUI (pytec3d.gui)
+conda create -n pytec3d -c <channel> -c conda-forge pytec3d
 ```
 
 `pytec3d` brings `pytec3d-mfem` (MFEM 4.10: MPI, hypre, METIS, MUMPS, GSLIB), `pytec3d-pymfem` (PyMFEM 4.10, parallel),

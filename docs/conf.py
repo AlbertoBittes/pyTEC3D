@@ -34,7 +34,7 @@ autosummary_generate = True
 autosummary_imported_members = False
 napoleon_use_ivar = True
 # MFEM / MPI / numba / VTK are not needed to read the docstrings (the builders of the documentation have none of them)
-autodoc_mock_imports = ["mfem", "mpi4py", "numba", "scipy", "vtk", "vtkmodules", "paraview", "pyvista", "swig"]
+autodoc_mock_imports = ["mfem", "mpi4py", "numba", "scipy", "vtk", "vtkmodules", "pyvista", "swig"]
 autodoc_default_options = {"members": True, "undoc-members": False, "show-inheritance": True}
 autodoc_member_order = "bysource"
 

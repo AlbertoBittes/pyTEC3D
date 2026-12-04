@@ -42,12 +42,14 @@ ranks than cores, add ``--oversubscribe``.
 **BLAS.** On Linux, MFEM, hypre and MUMPS are linked against the BLAS / LAPACK interfaces of conda-forge: the implementation is
 chosen when installing (OpenBLAS by default; ``conda install "libblas=*=*mkl"`` for MKL).
 
-**Optional packages.** ``paraview`` (6.2 or later) for the model in the ParaView GUI (:doc:`user_manual/gui`), and
-``vtk`` / ``pyvista`` for the mesh converter of ANSYS ``.cdb`` files (``pytec3d-convert``):
+**Optional packages.** ``vtk`` / ``pyvista`` for the mesh converter of ANSYS ``.cdb`` files (``pytec3d-convert``):
 
 .. code-block:: bash
 
-   conda install -c conda-forge paraview          # in the pytec3d environment
+   conda install -c conda-forge vtk pyvista       # in the pytec3d environment
+
+The results are files (:doc:`user_manual/outputs`): any ParaView or VisIt opens them, no need to install it in the
+pyTEC3D environment.
 
 Windows
 -------
@@ -56,7 +58,7 @@ The Windows packages are installed the same way, in a conda environment (Minifor
 
 .. code-block:: bat
 
-   conda create -n pytec3d -c <channel> -c conda-forge pytec3d paraview
+   conda create -n pytec3d -c <channel> -c conda-forge pytec3d
    conda activate pytec3d
    mpiexec -n 4 python macro.py
 
@@ -67,8 +69,8 @@ MUMPS, which pyTEC3D does not use. ``libmfem.dll`` and the MinGW runtime DLLs it
 ``mfem`` (``site-packages/mfem/_par``). From the sources, the native helpers do not compile on first use on Windows:
 use the packages.
 
-**WSL2** is the alternative: the Linux packages in the Windows Subsystem for Linux, whose graphical tools (ParaView)
-open as ordinary windows on the Windows desktop (WSLg, Windows 11 and Windows 10 22H2 or later):
+**WSL2** is the alternative: the Linux packages in the Windows Subsystem for Linux (Windows 11 and Windows 10 22H2 or
+later):
 
 .. code-block:: powershell
 
@@ -80,13 +82,11 @@ then, in the Ubuntu terminal:
 
    curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
    bash Miniforge3-Linux-x86_64.sh -b && ~/miniforge3/bin/conda init && exec bash
-   conda create -n pytec3d -c <channel> -c conda-forge pytec3d paraview
+   conda create -n pytec3d -c <channel> -c conda-forge pytec3d
    conda activate pytec3d
-   paraview &                       # opens on the Windows desktop
 
-The Windows drives are under ``/mnt/c``, ``/mnt/d``, ... (work in the Linux home folder for speed). On a Linux server,
-the same graphical tools show on a Windows desktop through a remote desktop (VNC, X2Go) or X11 forwarding (MobaXterm;
-slower for large meshes).
+The Windows drives are under ``/mnt/c``, ``/mnt/d``, ... (work in the Linux home folder for speed); a ParaView
+installed on Windows opens the results through ``\\wsl$``.
 
 Development
 -----------
