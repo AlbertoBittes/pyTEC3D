@@ -343,13 +343,29 @@ stock integrator) stays; only the front end changes. Last, once the formulations
 - Tested: Elem13 rebuilt term by term equals its JSON definition; a new electrostatics formulation (H1 V, eps grad V
   . grad v) gives the exact uniform field; a library type extended without touching the library's copy.
 
-## 11. More of MFEM
+## 11. More of MFEM (adaptivity done; the rest open)
 
-Curved high-order geometry, partial assembly for large ND problems.
+Error estimators with `ThresholdRefiner` (adaptive refinement; `Model.refine` exists), curved high-order geometry,
+partial assembly for large ND problems.
 
-Adaptivity dropped (user, 2026-12-07: for simplicity): no error estimators, no adaptive refinement loop. An
-implementation existed (65a7e74b: Zienkiewicz-Zhu on B with H1 smoothing, `System.adapt`) and was reverted.
-`Model.refine` stays (uniform refinement, used by the tests).
+### Decisions (2026-12-07, taken autonomously; to review)
+
+- `System.error_estimate(quantity="B")`: one Zienkiewicz-Zhu indicator for every formulation, on an output field:
+  eta_e^2 = int_e |F - P F|^2, P the global L2 projection on continuous H1 of the model order (component by
+  component, one mass matrix, CG + Jacobi), at the forms' points. MFEM's `L2ZienkiewiczZhuEstimator` was tried
+  first: for edge fields its curl-curl flux needs an RT flux space (MFEM aborts on L2: ProjectCurl not implemented),
+  and curl A is H(div) already, so smoothing into RT gives zero - not an indicator. The H1 smoothing works for H1 and
+  ND fields alike and reads the physical field (B), not a unit-coefficient flux.
+- `System.adapt(fraction)`: marks eta_e >= fraction * max (the threshold strategy of MFEM's ThresholdRefiner, done
+  here because the model must refine through `Model.refine`, which carries arrays, frames and conditions), closes
+  the system and returns a new one of the same class and options (`System.of`) on the refined model. The analysis
+  data on the model carry over; the state starts from zero (static adaptive loops; transient AMR needs the state
+  transferred - open).
+- Not done (open): partial assembly (the forms combine many kernels with point coefficients into one assembled
+  matrix that AMS/AMG and the field split need; PA would need matrix-free preconditioners - LOR - first), curved
+  high-order geometry (Model.read of a high-order mesh is expected to work through MFEM's nodes; untested).
+- The adaptive test uses a finite-energy corner singularity: a jump in a Dirichlet value (B ~ 1/r) has no convergent
+  estimate.
 
 ## Open points (all steps)
 

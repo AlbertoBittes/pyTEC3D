@@ -143,6 +143,24 @@ It is solved in real form, ``[[K, -wC], [wC, K]]``, by FGMRES with the system's 
 each part (AMS, AMG, the field split); a nonlinear system has no time-harmonic solve (the laws are not linear in the
 amplitude). See the example coil_2D_harmonic.
 
+Adaptive refinement
+-------------------
+
+``system.error_estimate(quantity="B")`` gives an error indicator per element (Zienkiewicz-Zhu: the distance of the
+field from its smoothed version, its L2 projection on the continuous H1 space); ``system.adapt(fraction)`` refines the
+elements whose indicator exceeds that fraction of the largest and returns a new system of the same formulation and
+options on the refined model, the model's analysis data carried over (boundary conditions, loads; the state starts
+from zero):
+
+.. code-block:: python
+
+   system.step(1.0, Static())
+   for _ in range(4):
+       system = system.adapt(fraction=0.3)
+       system.step(1.0, Static())
+
+Hexahedra and quadrilaterals refine locally on a non-conforming mesh only (``Model.read(..., nonconforming=True)``).
+
 Options
 -------
 
