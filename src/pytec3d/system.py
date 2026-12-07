@@ -782,6 +782,104 @@ class System:
         out._kept = fes
         return out
 
+    # ---- adaptivity ------------------------------------------------------------------------------------------------
+
+    def error_estimate(self, quantity: str = "B") -> np.ndarray:
+        """An error indicator per local element, Zienkiewicz-Zhu: the distance of a field (an output field, default B,
+        or a DOF field) from its smoothed version, the global L2 projection on the continuous H1 space of the model
+        order - ``eta_e^2 = int_e |F - P F|^2`` at the quadrature points (2D: with the out-of-plane measure). A material
+        interface, where a component of the field jumps by right, is marked too. Collective.
+
+        Args:
+            quantity: The field.
+
+        Returns:
+            Shape (local elements,): the indicators (their squares sum to the squared global estimate).
+        """
+        from ._native import Native
+        from .selection import Readings
+        model = self._require_model()
+        q = self.forms.coefficients.quadrature
+        values = Readings.of(self).point_values(quantity).reshape(q.size, -1)
+        n = values.shape[1]
+        fes = model._spaces.space("h1", self.order)   # (component by component: one mass matrix)
+        a = mfem.ParBilinearForm(fes)
+        a.AddDomainIntegrator(Native.geometry_rule(mfem.MassIntegrator(), q.order))
+        a.Assemble()
+        a.Finalize()
+        M = a.ParallelAssemble()
+        jacobi = mfem.HypreDiagScale(M)
+        cg = mfem.CGSolver(self.comm)
+        cg.SetOperator(M)
+        cg.SetPreconditioner(jacobi)
+        cg.SetRelTol(1e-12)
+        cg.SetMaxIter(2000)
+        smoothed = np.zeros_like(values)
+        kept: list[Any] = [a, M, jacobi, cg]
+        marker = MfemHelpers.int_array(np.ones(int(model.mesh.attributes.Max()), dtype=np.int32))
+        for k in range(n):
+            qf = mfem.QuadratureFunction(q.space, 1)
+            qf.GetDataArray()[:] = values[:, k]
+            coefficient = Native.checked(qf)
+            b = mfem.ParLinearForm(fes)
+            b.AddDomainIntegrator(Native.geometry_rule(mfem.DomainLFIntegrator(coefficient), q.order))
+            b.Assemble()
+            B = b.ParallelAssemble()
+            X = mfem.Vector(fes.GetTrueVSize())
+            X.Assign(0.0)
+            cg.Mult(B, X)
+            smooth = mfem.ParGridFunction(fes)
+            smooth.SetFromTrueDofs(X)
+            projector = mfem.GridFunctionCoefficient(smooth)
+            if q.mixed:   # (MFEM's generic projection: its fast ones take one element geometry)
+                kept.append(projector)
+                projector = mfem.RestrictedCoefficient(projector, marker)
+            out = mfem.QuadratureFunction(q.space, 1)
+            projector.Project(out)
+            smoothed[:, k] = out.GetDataArray()
+            kept += [qf, coefficient, b, smooth, projector]
+        difference = values - smoothed
+        density = np.einsum("ij,ij->i", difference, difference)
+        weights = Readings.of(self).projection.weights
+        squares = np.bincount(q.element, weights=weights * density, minlength=model.mesh.GetNE())
+        del kept
+        return np.sqrt(squares)
+
+    def adapt(self, fraction: float = 0.5, quantity: str = "B") -> System:
+        """Refine the elements whose error indicator (:meth:`error_estimate`) exceeds ``fraction`` of the largest, and
+        give a new system of the same formulation and options on the refined model: the model's analysis data
+        (boundary conditions, loads, fixed values on the model) carry over; the state starts from zero. This system is
+        closed. For static analyses (an adaptive loop: solve, adapt, solve, ...). Collective.
+
+        Hexahedra and quadrilaterals refine locally only on a non-conforming mesh (``Model.read(...,
+        nonconforming=True)``); simplices refine conformingly otherwise.
+
+        Args:
+            fraction: The threshold, in (0, 1].
+            quantity: The field of the estimate.
+
+        Returns:
+            The new system, the refined model loaded into it.
+
+        Raises:
+            ValueError: If the fraction is not in (0, 1].
+        """
+        if not 0.0 < fraction <= 1.0:
+            raise ValueError(f"adapt: fraction must be in (0, 1], got {fraction}")
+        model = self._require_model()
+        errors = self.error_estimate(quantity)
+        peak = self.comm.allreduce(float(errors.max(initial=0.0)), op=MPI.MAX)
+        marked = np.nonzero(errors >= fraction * peak)[0] if peak > 0.0 else np.zeros(0, dtype=np.int64)
+        options = self._options()
+        self.close()
+        model.refine(marked, nonconforming=model.mesh.Nonconforming())
+        return type(self).of(model, **options)
+
+    def _options(self) -> dict[str, Any]:
+        """The options of the system (``adapt``: the new system's)."""
+        return {"quadrature_order": self.quadrature_order, "rel_tol": self.rel_tol, "max_iter": self.max_iter,
+                "print_level": self.print_level, "extrapolate": self.extrapolate}
+
     def _require_fields(self, what: str, names: tuple[str, ...]) -> None:
         """Check the formulation has the output fields a functional reads."""
         fields = self._require_model().element_type.output_fields
@@ -1299,6 +1397,10 @@ class NonlinearSystem(System):
         #: The largest residual norm of the analysis so far: the reference of the relative test.
         self.max_residual = 0.0
         super().__init__(formulation, order, out_of_plane_length, **kwargs)
+
+    def _options(self) -> dict[str, Any]:
+        return {**super()._options(), "newton_rel_tol": self.newton_rel_tol, "newton_abs_tol": self.newton_abs_tol,
+                "newton_max_iter": self.newton_max_iter, "newton_line_search": self.newton_line_search}
 
     def _forms(self, model: Model, coefficients: Coefficients) -> Forms:
         """The forms of a loaded model, its laws registered first: they override their coefficients."""
