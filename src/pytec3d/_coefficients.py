@@ -532,19 +532,43 @@ class Coefficients:
         return out
 
     def _coil_directions(self) -> None:
-        """The computed directions of the coils (materials with a ``direction``: _coil_direction.py): T replaced by
-        its point values on their regions (global coordinates, solenoidal). Collective."""
+        """The current directions of the stranded coils of a 3D formulation, made discretely solenoidal
+        (_solenoidal.py): T replaced by its point values on their regions (global coordinates). A computed direction
+        (a material with a ``direction``: _coil_direction.py) is solved first; a given one (a vector, Azimuthal: T in
+        the elements' frame) is rotated to global coordinates. Collective."""
         from ._coil_direction import CoilDirection
+        from ._solenoidal import solenoidal
         from .materials import ComputedDirection
         model = self.model
-        coils = sorted(int(m) for m, p in model.data.get("materials", {}).items() if "direction" in p)
+        if model.mesh.Dimension() != 3 or "T" not in model.element_type.parameters:
+            return
+        materials = model.data.get("materials", {})
+        local = {(r.material, r.attribute) for r in model._regions if r.domain == "STRANDED_COIL"}
+        pairs = sorted(set().union(*model.comm.allgather(local)))   # (every rank solves every coil: collective)
+        coils = sorted({m for m, _ in pairs})
         if not coils:
             return
-        values = np.zeros((self.quadrature.size, 3))
+        q = self.quadrature
+        values = np.zeros((q.size, 3))
+        regions = [r for r in model._regions if r.material in coils]
         for mid in coils:
-            spec = ComputedDirection(**dict(model.data["materials"][str(mid)]["direction"]))
-            values += CoilDirection(mid, spec).point_values(model, self.quadrature)
-        self.set_override("T", values, [r for r in model._regions if r.material in coils])
+            spec = materials.get(str(mid), {}).get("direction")
+            if spec is not None:
+                values += CoilDirection(mid, ComputedDirection(**dict(spec))).point_values(model, q)
+                continue
+            t = np.zeros((model.mesh.GetNE(), 3))
+            for r in (r for r in regions if r.material == mid):
+                local = np.asarray(self._parameters[r.attribute].get("T", np.zeros(3)), dtype=float).reshape(3)
+                kind, R = self._frame(r)
+                rows = model._attributes == r.attribute
+                if R is None:
+                    t[rows] = local
+                elif kind == "constant":
+                    t[rows] = R @ local
+                else:
+                    t[rows] = R[rows] @ local
+            values += solenoidal(model, q, t[q.element], [a for m, a in pairs if m == mid])
+        self.set_override("T", values, regions)
 
     @staticmethod
     def _constant_rotation(frame: Any) -> np.ndarray | None:

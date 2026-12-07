@@ -295,11 +295,31 @@ virtual work, the circuit quantities); point probes on FindPoints. The examples 
 - Examples: no more `mean(Jt) * area`; `current`, `joule_loss` and `average` instead. coil_2D_harmonic's ring current
   moved by 0.1 % (it was the r-weighted average); the other examples print the same digits.
 
-## 9. Divergence-free sources
+## 9. Divergence-free sources (done for coils; Js see below)
 
 `Js` as an order-0 L2 element array (APDL's BFE) is not divergence free: the root of the A sparks seen with the tree
 gauge. Sources become coefficients or grid functions projected into RT with div = 0, or the result of an electrokinetic
 sub-solve (Elem13's Hs points that way).
+
+### Decisions (2026-12-07, taken autonomously; to review)
+
+- `_solenoidal.solenoidal(model, quadrature, t, attributes, electrodes)`: T = t - grad psi, psi in H1 of the MODEL
+  ORDER on the regions (the step 6 coil projection used order 1: orthogonal only to the order-1 gradients, a latent
+  inconsistency at order 2 - fixed), integrated at the forms' points (exact). Boundary rule: natural on interfaces and
+  on boundary faces t runs along; psi = 0 on electrodes and on the mesh-boundary faces t crosses (|t . n| > |t| / 2:
+  a symmetry plane, where the current must keep crossing - a natural condition there would delete a sector's
+  current); nothing fixed: one DOF (closed coil, periodic sector).
+- Applied to EVERY stranded coil of a 3D formulation at loading (vector, Azimuthal, computed): an Azimuthal coil's
+  element-centre frames are solenoidal only on meshes symmetric about the axis; the projection makes any mesh work
+  (tested on a skewed mesh at orders 1 and 2, where the raw direction is off by > 1e-6). Examples unchanged (their
+  meshes are symmetric).
+- `Js` stays an element load: the gradient kernel (`_gradient_kernel.py`) already makes every step's right-hand side
+  consistent (the M-orthogonal projection off the kernel gradients), and the tree gauge that suffered from it is gone
+  from this branch. A per-step H1 projection of Js would repeat that work; open point if a non-solenoidal Js on a
+  conducting region (where it drives a real gradient current) ever matters.
+- Face normals from the element transformations (`CalcOrtho`), not from the vertex array: a periodic mesh identifies
+  its vertices (its geometry is in its nodes), so vertex-based normals were wrong next to the seam - fixed also in the
+  cut faces of `ComputedDirection` (a cut on the seam would have been mis-oriented).
 
 ## 10. Python weak-form front end
 

@@ -16,8 +16,8 @@ not discretely solenoidal, and the edge A formulations have no gauge: the coil's
 the discrete gradients (``int T . grad v = 0`` for the H1 functions v of the coil), else the system is inconsistent
 (a direction 1e-5 off is enough to stall GMRES). So the coil's T is t made solenoidal, ``T = t - grad psi`` with
 ``int grad psi . grad v = int t . grad v`` on the coil (psi = 0 on electrodes), integrated with the rules of the
-forms (the same points: exact), evaluated at the quadrature points (``point_values``: the override of T on the coil's
-regions, in global coordinates; Coefficients).
+forms (the same points: exact), evaluated at the quadrature points (``point_values``, _solenoidal.py: the override of
+T on the coil's regions, in global coordinates; Coefficients).
 """
 
 from __future__ import annotations
@@ -45,48 +45,13 @@ class CoilDirection:
         self._cache: dict[int, np.ndarray] = {}
 
     def point_values(self, model: Any, quadrature: Any) -> np.ndarray:
-        """T at every quadrature point of the model (zero off the coil): the direction made solenoidal, global
-        coordinates, shape (points, 3). Collective.
+        """T at every quadrature point of the model (zero off the coil): the direction made solenoidal
+        (_solenoidal.py: psi = 0 on the electrodes), global coordinates, shape (points, 3). Collective.
         """
+        from ._solenoidal import solenoidal
         t = self.directions(model)
-        mesh, spaces = model.mesh, model._spaces
-        from ._native import Native
-        fes = spaces.space("h1", 1)
-        coil = model._attributes == self.material
-        ltdof = spaces.ldof_to_ltdof(fes)
-        in_coil = spaces.element_dofs(fes, coil)
-        fixed = np.ones(fes.GetTrueVSize(), dtype=bool)
-        fixed[ltdof[in_coil & (ltdof >= 0)]] = False
-        if self.spec.cut is None:   # psi = 0 on the electrodes (the current enters and leaves there)
-            for attribute in (self.spec.entry, self.spec.exit):
-                fixed[self._essential(model, fes, attribute)] = True
-        else:                       # psi defined up to a constant: fixed at one coil DOF
-            self._fix_one(model, fixed)
-        sigma, keep = self._indicator(model)
-        tg = spaces.gridfunction(spaces.space("l2", 0, 3))
-        tg.GetDataArray()[:] = np.ascontiguousarray(t).reshape(-1)
-        tc = mfem.VectorGridFunctionCoefficient(tg)
-        keep += [tg, tc]
-        b = mfem.ParLinearForm(fes)
-        b.AddDomainIntegrator(Native.geometry_rule(mfem.DomainLFGradIntegrator(tc), quadrature.order))
-        b.Assemble()
-        a = mfem.ParBilinearForm(fes)
-        a.AddDomainIntegrator(Native.geometry_rule(mfem.DiffusionIntegrator(sigma), quadrature.order))
-        a.Assemble()
-        psi = self._solve_poisson(model, fes, a, b, fixed, np.zeros(fes.GetTrueVSize()))
-        coeff = mfem.GradientGridFunctionCoefficient(psi)
-        kept = [coeff]
-        if quadrature.mixed:   # (MFEM's generic projection: its fast ones take one element geometry)
-            marker = MfemHelpers.int_array(np.ones(int(mesh.attributes.Max()), dtype=np.int32))
-            kept += [marker]
-            coeff = mfem.VectorRestrictedCoefficient(coeff, marker)
-        qf = mfem.QuadratureFunction(quadrature.space, 3)
-        coeff.Project(qf)
-        grad = np.asarray(qf.GetDataArray()).reshape(quadrature.size, 3)
-        out = t[quadrature.element] - grad
-        out[~coil[quadrature.element]] = 0.0
-        del keep, kept
-        return out
+        electrodes = () if self.spec.cut is not None else (self.spec.entry, self.spec.exit)
+        return solenoidal(model, quadrature, t[quadrature.element], [self.material], electrodes)
 
     def directions(self, model: Any) -> np.ndarray:
         """The unit current direction of each local element of the coil (zero elsewhere), shape (elements, 3).
@@ -225,12 +190,16 @@ class CoilDirection:
         zeta.Distribute(zeta_true)
         # the cut's faces (centres, normals; MFEM's orientation of the boundary elements), on every rank
         battr = np.asarray(mesh.GetBdrAttributeArray(), dtype=np.int64).reshape(-1)
-        vertices = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(mesh.GetNV(), -1)
         centres, normals = [], []
+        normal, centre = mfem.Vector(3), mfem.Vector(3)
         for i in np.nonzero(battr == self.spec.cut)[0]:       # (the cut's faces only: a surface)
-            v = vertices[np.asarray(mesh.GetBdrElementVertices(int(i)))]
-            n = np.cross(v[1] - v[0], v[2] - v[0]) if len(v) == 3 else np.cross(v[2] - v[0], v[3] - v[1])
-            centres.append(v.mean(axis=0))
+            T = mesh.GetBdrElementTransformation(int(i))      # (the geometry with its nodes: a periodic mesh's
+            ip = mfem.Geometries.GetCenter(T.GetGeometryType())   # vertices are identified, its nodes are not)
+            T.SetIntPoint(ip)
+            mfem.CalcOrtho(T.Jacobian(), normal)
+            T.Transform(ip, centre)
+            n = np.asarray(normal.GetDataArray()).copy()
+            centres.append(np.asarray(centre.GetDataArray()).copy())
             normals.append(n / np.linalg.norm(n))
         parts = comm.allgather((np.asarray(centres).reshape(-1, 3), np.asarray(normals).reshape(-1, 3)))
         face_c = np.concatenate([c for c, _ in parts])

@@ -37,8 +37,13 @@ shape:
    model.assign({COIL: Coil(turns=2000, cross_section=0.04, resistance=20.0, volume=0.126, symmetry=12,
                             direction=ComputedDirection(cut=40))})
 
-The computed direction is made discretely divergence free (the edge formulations have no gauge: a source with a
-gradient part, even of 1e-5, makes the system inconsistent) and replaces the coil's ``T`` at the quadrature points.
+Every coil's direction in a 3D model - a vector, ``Azimuthal`` or computed - is made discretely divergence free when
+the model is loaded, and replaces the coil's ``T`` at the quadrature points: the edge formulations have no gauge, and
+a source with a gradient part, even of 1e-5 (an azimuthal direction taken at the element centres of an irregular
+mesh), makes the system inconsistent. ``T - grad psi``, with psi the H1 solution (of the model order) on the coil of
+``int grad psi . grad v = int T . grad v``: insulated where the coil meets other materials or runs along the
+boundary, psi = 0 on the electrodes and on the boundary faces the direction crosses (a sector cut by symmetry planes:
+its current keeps crossing them). On a regular mesh an ``Azimuthal`` coil is solenoidal already and unchanged.
 
 The legacy selection API keeps frames of element selections (``selection.set_coordinate_system`` with the systems of
 :mod:`pytec3d.coordinate_system`; analysis data, not in the model files); a material with an orientation refuses them.
