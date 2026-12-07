@@ -41,7 +41,8 @@
 #   * 23: Coil, mu_r = 1; cross_section S = 0.04 m^2, turns N = 2000, resistance R = 20 Ohm, volume = 0.12566 m^3 (of
 #     the WHOLE coil, 2 pi 0.5 S), symmetry = 12 (the whole coil / the modelled part), direction Azimuthal(axis=Y)
 #   * 24: Conductor, mu_r = 1, rho = 2e-8 Ohm m
-# Formulation: Elem8 (3D A-V, edge A, V in the solid conductors, the current ICOIL of the stranded coils), order 1.
+# Formulation: AV(dim=3) = Elem8 (3D A-V, edge A, V in the solid conductors, the current ICOIL of the stranded coils),
+# order 1.
 #
 # Boundary conditions
 #   * Far field: tangential A = 0 on the faces y = +-1 m and r = 1 m (boundary attribute 10, given by this macro).
@@ -60,6 +61,7 @@ import os
 import numpy as np
 
 from pytec3d.circuit import Circuit
+from pytec3d.formulations import AV
 from pytec3d.geometry import Y, angle, radius
 from pytec3d.materials import Azimuthal, Coil, Conductor, Material
 from pytec3d.model import Model
@@ -103,9 +105,9 @@ circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0)
 circuit.attach(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 4. The system: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
+# 4. The system: AV(dim=3), edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem8", order=1, rel_tol=1e-10)   # (1e-12, the default, is below the rounding floor here)
+system = LinearSystem(AV(dim=3), order=1, rel_tol=1e-10)   # (1e-12, the default, is below the rounding floor here)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------

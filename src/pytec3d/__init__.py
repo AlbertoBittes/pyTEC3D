@@ -2,6 +2,8 @@
 
 * :mod:`pytec3d.system` - :class:`~pytec3d.system.LinearSystem` and :class:`~pytec3d.system.NonlinearSystem`
   (Newton), the analysis (formulation, order, ``load_model``, ``time_step``, solves, output);
+* :mod:`pytec3d.formulations` - the named formulations (:class:`~pytec3d.formulations.AV`,
+  :class:`~pytec3d.formulations.TPhi`, :class:`~pytec3d.formulations.ReducedPhi`; also exported here);
 * :mod:`pytec3d.model` - :class:`~pytec3d.model.Model`, the mesh, its arrays and the model data;
 * :mod:`pytec3d.materials` - typed materials (Material, Conductor, Coil, ...), their orientations, coil directions and
   nonlinear laws (``model.assign``; also exported here);
@@ -26,6 +28,7 @@ Importing this package does not import MFEM; its modules do (PyMFEM, mpi4py).
 from importlib.metadata import PackageNotFoundError, version
 
 from ._logging import Log
+from .formulations import AV, Formulation, ReducedPhi, TPhi
 from .materials import (
     Azimuthal,
     BHCurve,
@@ -52,18 +55,22 @@ except PackageNotFoundError:  # Not installed: the source tree.
     __version__ = "0.0.0"
 
 __all__ = [
+    "AV",
     "Azimuthal",
     "BHCurve",
     "Coil",
     "ComputedDirection",
     "Conductor",
+    "Formulation",
     "CutLayer",
     "Cylindrical",
     "Law",
     "Magnet",
     "MagneticMaterial",
     "Material",
+    "ReducedPhi",
     "Rotation",
+    "TPhi",
     "TerminalConductor",
     "Winding",
     "__version__",

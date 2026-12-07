@@ -4,10 +4,11 @@
 #
 # What this example shows
 # -----------------------
-# The same analysis as coil_2D_avolt (read that macro first), solved with the formulation Elem3: in it the scalar
-# unknown of the circuit-coupled conductor is the TIME INTEGRAL of the terminal voltage, v(t) = int_0^t V dt [V s], so
-# that the electric terms move from the stiffness K to the damping C and the coupled A-v system is symmetric. The
-# script is the same; what changes is the meaning of the values:
+# The same analysis as coil_2D_avolt (read that macro first), solved with the formulation
+# AV(dim=2, axisymmetric=True, time_integrated=True) = Elem3: in it the scalar unknown of the circuit-coupled
+# conductor is the TIME INTEGRAL of the terminal voltage, v(t) = int_0^t V dt [V s], so that the electric terms
+# move from the stiffness K to the damping C and the coupled A-v system is symmetric. The script is the same; what
+# changes is the meaning of the values:
 #   * AMPS is still the total current through the conductor cross-section [A];
 #   * V now fixes the time-integrated voltage v [V s], not the voltage: step 2 imposes v(t = 2e-5 s) = 10000 V s.
 # The time-integrated unknowns have no row in K: on a static step (transient_effects = False) they are fixed to zero,
@@ -16,7 +17,7 @@
 #
 # Geometry, mesh and materials: as coil_2D_avolt (axisymmetric about y; lower ring 23 at z = -0.5 m, upper ring 24 at
 # z = +0.5 m, r = 0.5 m, 0.2 m x 0.2 m cross-sections; air 21; boundary attribute 1 the external boundary).
-# Formulation: Elem3 (Elem1 with the time-integrated V), order 2.
+# Formulation: AV(dim=2, axisymmetric=True, time_integrated=True) = Elem3 (Elem1 with the time-integrated V), order 2.
 # Boundary conditions: A_z = 0 on the external boundary. Steps (theta = 0.5, dt = 1e-5 s): step 1 AMPS = 100 A;
 # step 2 v = 10000 V s.
 # Results: output/coil_2D_avolt_timint (ParaView), coil_2D_avolt_timint.log; the currents and v are printed.
@@ -26,6 +27,7 @@
 
 import os
 
+from pytec3d.formulations import AV
 from pytec3d.materials import Conductor, Material, TerminalConductor
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
@@ -41,9 +43,10 @@ model = Model.read(os.path.join(HERE, "coil_2D_avolt_timint_000000.mfem_root"))
 model.assign({AIR: Material(), ACTIVE: TerminalConductor(rho=1e-7), PASSIVE: Conductor(rho=1e-8)})
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. The system: Elem3, the time-integrated terminal voltage (the unknown v = int V dt of the conductor 23).
+# 2. The system: AV(dim=2, axisymmetric=True, time_integrated=True), the time-integrated terminal voltage (the unknown
+#    v = int V dt of the conductor 23).
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem3", order=2, out_of_plane_length=1.0)
+system = LinearSystem(AV(dim=2, axisymmetric=True, time_integrated=True), order=2, out_of_plane_length=1.0)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------

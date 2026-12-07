@@ -24,7 +24,8 @@ def write() -> None:
     out = ["Element library", "===============", "",
            "The formulations (element types) of pyTEC3D, from its JSON element library (``src/pytec3d/element_library``:",
            "domains, fields, element types, nonlinear laws). This page is generated from it at each build of the",
-           "documentation. A formulation is chosen by its name: ``LinearSystem(\"Elem8\", order=1)``.", "",
+           "documentation. A formulation is chosen by its name (pytec3d.formulations):",
+           "``LinearSystem(AV(dim=3), order=1)``, or by its element type: ``LinearSystem(\"Elem8\", order=1)``.", "",
            "Domains (a material's ``domain``): " + _names(_library.Library.domains()
                                                           if hasattr(_library.Library, "domains") else ()) + ".", ""]
     for name in sorted(types, key=lambda n: int(n[4:]) if n[4:].isdigit() else 999):
@@ -32,7 +33,14 @@ def write() -> None:
         title = f"{name}"
         out += [title, "-" * len(title), "", e.description + ".", ""]
         out += [".. list-table::", "   :widths: 25 75", ""]
-        rows = [("Geometry", f"{e.geometry}" + (", axisymmetric" if e.axisymmetric else "")),
+        from pytec3d.errors import LibraryError
+        from pytec3d.formulations import Formulation
+        try:
+            named = f"``{Formulation.of(e)}``"
+        except LibraryError:
+            named = "-"
+        rows = [("Formulation", named),
+                ("Geometry", f"{e.geometry}" + (", axisymmetric" if e.axisymmetric else "")),
                 ("Domains", _names(sorted(e.supported_domains))),
                 ("Fields (DOFs)", "; ".join(f"``{f.name}`` ({'one per material' if f.fec == 'scalar' else f.fec})"
                                            for f in e.dof_fields.values())),

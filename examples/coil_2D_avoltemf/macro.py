@@ -27,7 +27,8 @@
 #     coil volume is 2 pi radius S), resistance R = 50 Ohm, symmetry = 1 (the whole coil is modelled), T = (0, 0, 1)
 #     the winding direction (z: out of plane, the hoop direction - pyTEC3D's z is -phi)
 #   * 24: SOLID_CONDUCTOR, mur = 1, rho = 1e-8 Ohm m
-# Formulation: Elem1 (2D axisymmetric A-V, the current ICOIL of the stranded coils), order 2.
+# Formulation: AV(dim=2, axisymmetric=True) = Elem1 (2D axisymmetric A-V, the current ICOIL of the stranded coils),
+# order 2.
 #
 # Boundary conditions: A_z = 0 on the external boundary.
 # Loads and time history (theta = 0.5, dt = 1e-5 s):
@@ -42,6 +43,7 @@
 import os
 
 from pytec3d.circuit import Circuit
+from pytec3d.formulations import AV
 from pytec3d.materials import Coil, Conductor, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
@@ -67,9 +69,10 @@ circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0)
 circuit.attach(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. The system (Elem1: the coil's ICOIL is created when the model is loaded) and the boundary condition
+# 2. The system (AV(dim=2, axisymmetric=True): the coil's ICOIL is created when the model is loaded) and the boundary
+#    condition
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem1", order=2, out_of_plane_length=1.0)
+system = LinearSystem(AV(dim=2, axisymmetric=True), order=2, out_of_plane_length=1.0)
 system.load_model(model)
 system.fix("A", 0.0, on=1)
 

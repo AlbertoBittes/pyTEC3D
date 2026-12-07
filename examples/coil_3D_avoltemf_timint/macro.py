@@ -4,7 +4,8 @@
 #
 # What this example shows
 # -----------------------
-# The analysis of coil_3D_avoltemf (read that macro first: the script is the same) with the formulation Elem11. In it
+# The analysis of coil_3D_avoltemf (read that macro first: the script is the same) with the formulation
+# AV(dim=3, time_integrated=True) = Elem11. In it
 # every electric unknown is a time integral, so that all the electric terms are in the damping matrix C and the coupled
 # system is symmetric:
 #   * the coil: its unknown ICOIL is the time integral of its current [A s] (the charge through it), its voltage
@@ -21,7 +22,8 @@
 # Azimuthal(axis=Y) of coil_3D_avoltemf; it works for a coil of any shape.
 #
 # Geometry, mesh, materials, boundary conditions: as coil_3D_avoltemf (30 degree sector about y; coil 23, passive ring
-# 24, air 21). Formulation: Elem11 (Elem8, edge A, with the time-integrated V and ICOIL), order 1.
+# 24, air 21). Formulation: AV(dim=3, time_integrated=True) = Elem11 (edge A, with the time-integrated V and ICOIL),
+# order 1.
 # Loads and time history (theta = 1, dt = 1e-3 s): step 1 the coil current 100 A; step 2 the terminal voltage 10 kV.
 # Results: output/coil_3D_avoltemf_timint (ParaView), coil_3D_avoltemf_timint.log.
 #
@@ -33,6 +35,7 @@ import os
 import numpy as np
 
 from pytec3d.circuit import Circuit
+from pytec3d.formulations import AV
 from pytec3d.geometry import Y, angle, radius
 from pytec3d.materials import Coil, ComputedDirection, Conductor, Material
 from pytec3d.model import Model
@@ -89,9 +92,10 @@ circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0)
 circuit.attach(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 5. The system: Elem11, edge A, the electric unknowns time-integrated
+# 5. The system: AV(dim=3, time_integrated=True), edge A, the electric unknowns time-integrated
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem11", order=1, rel_tol=1e-10)   # (1e-12, the default, is below the rounding floor here)
+# (rel_tol: 1e-12, the default, is below the rounding floor here)
+system = LinearSystem(AV(dim=3, time_integrated=True), order=1, rel_tol=1e-10)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------

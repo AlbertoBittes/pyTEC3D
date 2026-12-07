@@ -23,7 +23,8 @@
 #   * 1 - air. Boundary attribute 1: the box.
 # Model data: 1 NON_CONDUCTING; 2 SOFT_MAGNETIC, mur = 1000 (replaced by the curve); 3 STRANDED_CONDUCTOR (mur = 1).
 #   Nonlinear law of 2: bh_curve_h, B = mu0 H + Bs H / (H + Hk), Bs = 1.8 T, Hk = 300 A/m (as a table).
-# Formulation: Elem13 (3D magnetostatics: nodal PHI, edge Hs of the stranded conductors), order 1, nonlinear.
+# Formulation: ReducedPhi() = Elem13 (3D magnetostatics: nodal PHI, edge Hs of the stranded conductors), order 1,
+# nonlinear.
 #
 # Boundary conditions: the box is a flux wall (natural condition of PHI, n . B = 0), PHI = 0 at one vertex; n x Hs = 0
 # on the box.
@@ -38,6 +39,7 @@ import os
 
 import numpy as np
 
+from pytec3d.formulations import ReducedPhi
 from pytec3d.materials import BHCurve, MagneticMaterial, Material, Winding
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
@@ -62,7 +64,7 @@ model.assign({
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The system (static steps, Newton) and the conditions: n x Hs = 0 on the box, PHI = 0 at its lowest corner
 # ---------------------------------------------------------------------------------------------------------------------
-system = NonlinearSystem("Elem13", order=1, newton_rel_tol=1e-8)
+system = NonlinearSystem(ReducedPhi(), order=1, newton_rel_tol=1e-8)
 system.load_model(model)
 system.fix("Hs", 0.0, on=BOX)
 system.fix("PHI", 0.0, on=system.vertices.nearest([-2.0, -2.0, -1.5]))

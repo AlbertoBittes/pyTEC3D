@@ -33,6 +33,7 @@ documentation are being ported here (`examples/`, `docs/`).
 ```python
 from pytec3d import selection as sel
 from pytec3d.model import Model
+from pytec3d.formulations import AV
 from pytec3d.system import LinearSystem
 
 model = Model.read("coil")                      # the model files (an MFEM data collection), serial
@@ -41,7 +42,7 @@ sel.set_attribute_set(model, "coil")
 sel.select_all(model)
 sel.generate_boundary(model, 1, other="exterior")   # the outer boundary: boundary attribute 1
 sel.set_attribute_set(model, "box", location="boundary")
-system = LinearSystem("Elem8", order=2)         # the formulation (element type) and the order
+system = LinearSystem(AV(dim=3), order=2)       # the formulation and the order
 system.load_model(model)                        # distributed; materials fixed from here
 sel.set_boundary_condition(system, "A", 0.0, boundary="box")
 sel.select_attribute_set(system, "coil")

@@ -2,9 +2,10 @@
 
 A typical analysis::
 
+    from pytec3d.formulations import AV
     from pytec3d.system import LinearSystem
 
-    system = LinearSystem("Elem8", order=2)           # the formulation (element type) and the order
+    system = LinearSystem(AV(dim=3), order=2)         # the formulation and the order
     system.load_model("coil")                          # the model files (or a Model): distributed, materials fixed
     system.fix("A", 0.0, on="box")                     # on boundary attributes (a set name, numbers, boundary elements)
     system.load("Js", [0.0, 0.0, 1e6], on="coil")      # on elements (an attribute set, materials, an Entities)
@@ -14,8 +15,9 @@ A typical analysis::
     system.close()                                     # the run summary (also at exit; or: with LinearSystem(...) as s)
 
 ``LinearSystem`` solves the linear formulations; ``NonlinearSystem`` Newton's method on the nonlinear laws of the model
-data. Both take the formulation - an element type of the library (``"Elem8"`` or 8: 3D A-V with edge A,
-``"Elem1"``: 2D axisymmetric A-V, ...) -, the ``order`` of the finite elements, ``out_of_plane_length`` (``lz`` of
+data. Both take the formulation - a named one of :mod:`pytec3d.formulations` (``AV(dim=3)``: 3D A-V with edge A,
+``AV(dim=2, axisymmetric=True)``, ``TPhi(dim=3)``, ``ReducedPhi()``, ...), or an element type of the library
+(``"Elem8"`` or 8) -, the ``order`` of the finite elements, ``out_of_plane_length`` (``lz`` of
 the 2D formulations: the length of a planar model, the fraction of the revolution of an axisymmetric one) and the
 options of the solves.
 
@@ -82,7 +84,8 @@ from ._newton import OutputRates, Residual
 from ._quadrature import Quadrature
 from ._run_log import RunLog, SolveInfo, StepReport
 from ._time_scheme import TimeScheme
-from .errors import ModelError, SolveError
+from .errors import LibraryError, ModelError, SolveError
+from .formulations import Formulation
 from .model import Model
 
 #: The log of the systems.
@@ -102,14 +105,16 @@ class System:
     DEFAULT_TIME_STEP: ClassVar[dict[str, Any]] = {"time": 1.0, "transient_effects": True, "theta": 1.0, "beta": 0.25,
                                                    "gamma": 0.5}
 
-    def __init__(self, formulation: str | int | _library.ElementType, order: int = 1, out_of_plane_length: float = 1.0,
+    def __init__(self, formulation: Formulation | str | int | _library.ElementType, order: int = 1,
+                 out_of_plane_length: float = 1.0,
                  quadrature_order: int | None = None, rel_tol: float = 1e-12, max_iter: int = 2000,
                  print_level: int = 0, extrapolate: bool | None = None, log_file: bool | str | os.PathLike = True,
                  root_only_output: bool = True) -> None:
         """Create the system of a formulation.
 
         Args:
-            formulation: An element type of the library (``"Elem8"`` or 8).
+            formulation: The formulation (pytec3d.formulations: ``AV(dim=3)``, ``TPhi(dim=2, axisymmetric=True)``,
+                ...), or an element type of the library (``"Elem8"`` or 8).
             order: The order of the finite elements.
             out_of_plane_length: ``lz`` of the 2D formulations (the length of a planar model, the fraction of the
                 revolution of an axisymmetric one).
@@ -131,7 +136,7 @@ class System:
             LibraryError: If the formulation is unknown.
             TypeError: If ``log_file`` is not a bool or a path.
         """
-        #: The formulation.
+        #: The element type of the formulation (the library's kernels; :attr:`formulation`: its name).
         self.element_type = _library.Library.element_type(formulation)
         #: The order of the finite elements.
         self.order = int(order)
@@ -191,6 +196,14 @@ class System:
         The model stays loaded: the system can still be read (solution, probes).
         """
         self._log.close()
+
+    @property
+    def formulation(self) -> Formulation | None:
+        """The named formulation of the system (pytec3d.formulations; None: an element type without one)."""
+        try:
+            return Formulation.of(self.element_type)
+        except LibraryError:
+            return None
 
     @property
     def log_file(self) -> Path | None:
@@ -1000,7 +1013,8 @@ class NonlinearSystem(System):
     #: quarter to a third of the iterations elsewhere
     EXTRAPOLATE: ClassVar[bool] = False
 
-    def __init__(self, formulation: str | int | _library.ElementType, order: int = 1, out_of_plane_length: float = 1.0,
+    def __init__(self, formulation: Formulation | str | int | _library.ElementType, order: int = 1,
+                 out_of_plane_length: float = 1.0,
                  newton_rel_tol: float = 1e-10, newton_abs_tol: float = 0.0, newton_max_iter: int = 20,
                  newton_line_search: int = 0, **kwargs: Any) -> None:
         """Create the nonlinear system of a formulation.

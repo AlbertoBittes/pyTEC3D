@@ -38,6 +38,8 @@ import numpy as np
 from ._logging import Log
 from ._mfem import MPI, mfem
 from ._report import Report, Table
+from .errors import LibraryError
+from .formulations import Formulation
 
 #: The log of the analyses.
 LOGGER = Log.get("pytec3d.system")
@@ -254,7 +256,11 @@ class RunLog:
         inputs = {"Model files": model_files, "Script": script if script and os.path.isfile(script) else None}
         etype = model.element_type
         analysis = Table("Analysis")
-        analysis.row(["Formulation", f"{etype.name}: {etype.description}"])
+        try:
+            named = f"{Formulation.of(etype)} = "
+        except LibraryError:
+            named = ""
+        analysis.row(["Formulation", f"{named}{etype.name}: {etype.description}"])
         analysis.row(["Geometry", f"{etype.geometry}{', axisymmetric' if etype.axisymmetric else ''}"])
         analysis.row(["Order", model.order])
         analysis.row(["Time order", f"{etype.time_order} (0 static, 1 first order, 2 second order)"])

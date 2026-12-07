@@ -8,6 +8,7 @@ The public modules of the package ``pytec3d``. The modules whose names start wit
 
    pytec3d.model
    pytec3d.materials
+   pytec3d.formulations
    pytec3d.system
    pytec3d.entities
    pytec3d.geometry

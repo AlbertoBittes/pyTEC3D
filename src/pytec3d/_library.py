@@ -102,11 +102,12 @@ class Library:
     FUNCTIONS: ClassVar[dict[str, Any]] = {"abs": abs, "min": min, "max": max, **KernelHelpers.functions()}
 
     @classmethod
-    def element_type(cls, name_or_index: str | int | ElementType) -> ElementType:
+    def element_type(cls, name_or_index: Any) -> ElementType:
         """An element type (a formulation) of the library.
 
         Args:
-            name_or_index: Its name (``"Elem3"``) or its index (3); an ElementType as it is (one parsed apart).
+            name_or_index: A named formulation (pytec3d.formulations: ``AV(dim=2, axisymmetric=True)``), the type's
+                name (``"Elem3"``) or its index (3); an ElementType as it is (one parsed apart).
 
         Returns:
             The element type.
@@ -116,6 +117,9 @@ class Library:
         """
         if isinstance(name_or_index, ElementType):
             return name_or_index
+        from .formulations import Formulation
+        if isinstance(name_or_index, Formulation):
+            name_or_index = name_or_index.element_type
         name = f"Elem{name_or_index}" if isinstance(name_or_index, int) else name_or_index
         types = cls.element_types()
         if name not in types:

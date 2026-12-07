@@ -19,7 +19,7 @@
 #   * 4, 5 - their cut layers: max(|x|, |y|) < 0.5, zc < z < zc + 0.25 (zc = -0.5, +0.5);
 #   * 1 - air. Boundary attribute 1: the box.
 # Model data: 1 NON_CONDUCTING; 2, 3 SOLID_CONDUCTOR, rho = 1e-6 Ohm m; the cut layers CUT_LAYER (all mur = 1).
-# Formulation: Elem12 (3D T-PHI), order 1.
+# Formulation: TPhi(dim=3) = Elem12 (3D T-PHI), order 1.
 #
 # Boundary conditions: PHI = 0 on the box; the gauges and cuts of each ring.
 # Loads and time history: VLTG = 0.1 V from t = 0; backward Euler, 10 steps of 0.02 s, then one step of 1000 s (DC).
@@ -34,6 +34,7 @@ import os
 import numpy as np
 from mpi4py import MPI
 
+from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, CutLayer, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
@@ -66,7 +67,7 @@ def analysis(connection: str) -> list[float]:
         cuts = (LOWER_CUT, UPPER_CUT)
 
     name = f"rings_3D_tphi_{connection}"
-    system = LinearSystem("Elem12", order=1, log_file=f"{name}.log")
+    system = LinearSystem(TPhi(dim=3), order=1, log_file=f"{name}.log")
     system.load_model(model)
     comm = system.model.comm
 

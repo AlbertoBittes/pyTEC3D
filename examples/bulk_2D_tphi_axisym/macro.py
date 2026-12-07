@@ -26,7 +26,7 @@
 #   |z| < 5 mm, 0.5 mm elements; air 1. Boundary attribute 1: the outer boundary (2: the axis, set by this macro).
 # Model data: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR (rho replaced by the law); mur = 1. Nonlinear law of 2:
 #   power_law_b, Jc0 = 3e8 A/m^2, B0 = 0.5 T, Ec = 1e-4 V/m, n = 25, floor rho0 = 1e-16 Ohm m.
-# Formulation: Elem5 (2D axisymmetric T-PHI), order 1, nonlinear.
+# Formulation: TPhi(dim=2, axisymmetric=True) = Elem5 (2D axisymmetric T-PHI), order 1, nonlinear.
 #
 # Time history: step 1 static at t = 1 s, Ha = 2 T / mu0; then backward Euler, Ha ramped to 0 from t = 1 s to 101 s
 #   (2 s steps), then held for 200 s (steps growing from 2 to 40 s).
@@ -42,6 +42,7 @@ import os
 import numpy as np
 from mpi4py import MPI
 
+from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, Law, Material
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
@@ -80,9 +81,10 @@ model.set_attribute(AXIS, on=model.boundary.attribute(BOX).where(lambda p: np.is
 model.generate_boundary(BULK_SURFACE, around=model.elements.attribute(BULK), other=AIR)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 2. The system: Elem5, Newton with an absolute tolerance
+# 2. The system: TPhi(dim=2, axisymmetric=True), Newton with an absolute tolerance
 # ---------------------------------------------------------------------------------------------------------------------
-system = NonlinearSystem("Elem5", order=1, newton_abs_tol=1e-10, newton_rel_tol=1e-30, newton_max_iter=100)
+system = NonlinearSystem(TPhi(dim=2, axisymmetric=True), order=1, newton_abs_tol=1e-10, newton_rel_tol=1e-30,
+                         newton_max_iter=100)
 system.load_model(model)
 comm = system.model.comm
 bulk = system.elements.attribute(BULK)

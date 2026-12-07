@@ -85,11 +85,28 @@ examples becomes `source.current = 100.0`.
 * The Newton tangent forms (`K_t`, `C_t`) get the circuit stamps of their base forms (they were missing: a
   nonlinear model with a circuit was singular).
 
-## 3. Named formulations with options
+## 3. Named formulations with options (done)
 
 `Elem0` ... `Elem13` are mostly a parent plus a flag (axisymmetric, time-integrated V): APDL KEYOPT thinking. They become
-a few named formulations with options, e.g. `AV(dim=3)`, `AV(dim=2, axisymmetric=True, V="time_integrated")`,
-`TPhi(...)`, `ReducedPhi(...)`. The JSON stays the place each variant is written down; the user does not see numbers.
+a few named formulations with options, e.g. `AV(dim=3)`, `AV(dim=2, axisymmetric=True, time_integrated=True)`,
+`TPhi(...)`, `ReducedPhi()`. The JSON stays the place each variant is written down; the user does not see numbers.
+
+### Decisions (2026-12-07, taken autonomously; to review)
+
+- `pytec3d.formulations`: frozen dataclasses `AV(dim, axisymmetric, time_integrated)`, `TPhi(dim, axisymmetric)`,
+  `ReducedPhi()` on a base `Formulation` (values: hashable, equal by fields - a GUI can list and compare them). The
+  map formulation -> element type is one table in that module (`Formulation.TYPES`), not a descriptor in
+  element_types.json: ten entries, readable at a glance, and the JSON parser stays untouched. A new library type gets
+  its name by one line there; `Formulation.of(type)` is the inverse.
+- The time-integrated option is a bool `time_integrated`, not `V="time_integrated"`: it applies to V and ICOIL
+  together (as Elem2/Elem11 do), so a per-unknown string would promise more than the library has.
+- Invalid combinations fail at construction (`AV(dim=3, axisymmetric=True)`, `ReducedPhi(dim=2)`); a valid one
+  with no library type (none now) fails with LibraryError when used.
+- `Library.element_type` accepts a formulation, so the systems and `Model._load` take one with no other change;
+  the strings `"Elem8"` / indices stay accepted (the benchmark harness, old scripts). `System.formulation` gives the
+  named formulation (None for a type without one); the run log prints `AV(...) = Elem8: description`; the generated
+  element-library page has a Formulation row per type.
+- All the examples use the named formulations; their comments give both (`AV(dim=3) = Elem8`).
 
 ## 4. Selections as values (done)
 

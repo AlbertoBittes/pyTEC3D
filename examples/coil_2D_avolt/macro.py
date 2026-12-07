@@ -33,9 +33,9 @@
 #   * 23: CIRCUIT_COUPLED_CONDUCTOR, mur = 1, rho = 1e-7 active ring: A_z + its terminal voltage V
 #   * 24: SOLID_CONDUCTOR, mur = 1, rho = 1e-8          passive ring: in 2D a closed, shorted massive conductor
 #
-# Formulation: Elem1 (2D axisymmetric A-V: A_z the hoop component of the vector potential - pyTEC3D's z is -phi -,
-# the voltage V of the circuit-coupled conductors), order 2, the full revolution (out_of_plane_length = 1: the
-# fraction of the 2 pi r of each point).
+# Formulation: AV(dim=2, axisymmetric=True) = Elem1 (2D axisymmetric A-V: A_z the hoop component of the vector
+# potential - pyTEC3D's z is -phi -, the voltage V of the circuit-coupled conductors), order 2, the full revolution
+# (out_of_plane_length = 1: the fraction of the 2 pi r of each point).
 #
 # Boundary conditions
 # -------------------
@@ -60,6 +60,7 @@
 
 import os
 
+from pytec3d.formulations import AV
 from pytec3d.materials import Conductor, Material, TerminalConductor
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
@@ -78,7 +79,7 @@ model.assign({AIR: Material(), ACTIVE: TerminalConductor(rho=1e-7), PASSIVE: Con
 # 2. The system: the formulation (the element type), the order, the out-of-plane length; loading distributes the
 #    model over the MPI ranks and creates the unknowns (A_z, and one V for the conductor 23).
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem1", order=2, out_of_plane_length=1.0)
+system = LinearSystem(AV(dim=2, axisymmetric=True), order=2, out_of_plane_length=1.0)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------

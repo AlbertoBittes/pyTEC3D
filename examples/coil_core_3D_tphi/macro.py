@@ -30,7 +30,7 @@
 #   * 1 - air.
 # Model data: 1 NON_CONDUCTING; 2 and 4 SOLID_CONDUCTOR, rho = 1 (not used: T fixed); 3 SOLID_CONDUCTOR,
 #   rho = 1e-6 Ohm m (all mur = 1).
-# Formulation: Elem12 (3D T-PHI), order 1.
+# Formulation: TPhi(dim=3) = Elem12 (3D T-PHI), order 1.
 #
 # Boundary conditions: the box is a flux wall (PHI free, one vertex fixed); core: n x T = 0, PHI = 0 at its interior
 #   vertices.
@@ -47,6 +47,7 @@ import os
 import numpy as np
 from mpi4py import MPI
 
+from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
@@ -101,7 +102,7 @@ model.generate_boundary(CORE_SURFACE, around=model.elements.attribute(CORE))
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The system and the gauges: core n x T = 0, PHI = 0 at its interior vertices; PHI = 0 at a corner of the box
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem12", order=1)
+system = LinearSystem(TPhi(dim=3), order=1)
 system.load_model(model)
 comm = system.model.comm
 core = system.elements.attribute(CORE)

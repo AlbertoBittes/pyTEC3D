@@ -13,7 +13,7 @@
 #   0.4 < r < 0.6, -0.6 < y < 0.6.
 # Model data: as coil_3D_avoltemf, the passive ring rho = 1.09e-7 Ohm m, and 26: SOFT_MAGNETIC with the B-H curve
 #   of coil_2D_avoltemf_ferr.
-# Formulation: Elem8, order 1, nonlinear (Newton, to 1e-8 of the largest residual).
+# Formulation: AV(dim=3) = Elem8, order 1, nonlinear (Newton, to 1e-8 of the largest residual).
 # Loads and time history (theta = 1, dt = 1e-3 s): step 1 the coil current 15 A; step 2 the terminal
 # voltage 10 kV (the supply of the circuit).
 # Results: output/coil_3D_avoltemf_ferr (ParaView), coil_3D_avoltemf_ferr.log.
@@ -26,6 +26,7 @@ import os
 import numpy as np
 
 from pytec3d.circuit import Circuit
+from pytec3d.formulations import AV
 from pytec3d.geometry import Y, angle, radius
 from pytec3d.materials import Azimuthal, BHCurve, Coil, Conductor, MagneticMaterial, Material
 from pytec3d.model import Model
@@ -88,9 +89,9 @@ circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0)
 circuit.attach(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 4. The system: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
+# 4. The system: AV(dim=3), edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
 # ---------------------------------------------------------------------------------------------------------------------
-system = NonlinearSystem("Elem8", order=1, newton_rel_tol=1e-8, rel_tol=1e-6)   # (inexact Newton steps)
+system = NonlinearSystem(AV(dim=3), order=1, newton_rel_tol=1e-8, rel_tol=1e-6)   # (inexact Newton steps)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------

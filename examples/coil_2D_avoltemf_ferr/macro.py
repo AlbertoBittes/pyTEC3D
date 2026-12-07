@@ -14,7 +14,7 @@
 #   passive ring 24 at z = +0.5 m; air 21). The iron frame, material 26, is set by this macro: the elements whose
 #   centroid is inside 0.25 < r < 0.75, -0.75 < z < 0.75 and outside 0.4 < r < 0.6, -0.6 < z < 0.6.
 # Model data: as coil_2D_avoltemf, and 26: SOFT_MAGNETIC, mur = 1 (replaced by the curve), with the bh_curve law below.
-# Formulation: Elem1, order 2, nonlinear (Newton).
+# Formulation: AV(dim=2, axisymmetric=True) = Elem1, order 2, nonlinear (Newton).
 # Boundary conditions: A_z = 0 on the external boundary. Steps (theta = 1, dt = 1e-5 s): step 1 the coil
 # current 100 A; step 2 the terminal voltage 10 kV (the supply of the circuit).
 # Results: output/coil_2D_avoltemf_ferr (ParaView), coil_2D_avoltemf_ferr.log (with the Newton iterations).
@@ -25,6 +25,7 @@
 import os
 
 from pytec3d.circuit import Circuit
+from pytec3d.formulations import AV
 from pytec3d.materials import BHCurve, Coil, Conductor, MagneticMaterial, Material
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
@@ -72,7 +73,7 @@ circuit.attach(model)
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The system (nonlinear: Newton's method at each step, to 1e-8 of the largest residual) and the boundary condition
 # ---------------------------------------------------------------------------------------------------------------------
-system = NonlinearSystem("Elem1", order=2, out_of_plane_length=1.0, newton_rel_tol=1e-8)
+system = NonlinearSystem(AV(dim=2, axisymmetric=True), order=2, out_of_plane_length=1.0, newton_rel_tol=1e-8)
 system.load_model(model)
 system.fix("A", 0.0, on=1)
 

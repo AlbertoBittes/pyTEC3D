@@ -7,6 +7,7 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
 
    from pytec3d.materials import Material, Winding
    from pytec3d.model import Model
+   from pytec3d.formulations import AV
    from pytec3d.system import LinearSystem
 
    # 1. the model: the mesh (each element's material is its attribute) and its materials
@@ -18,7 +19,7 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
    model.add_set("box", on=box)
 
    # 3. the system: the formulation, the order; loading distributes the model and fixes its materials
-   system = LinearSystem("Elem8", order=1)
+   system = LinearSystem(AV(dim=3), order=1)
    system.load_model(model)
 
    # 4. the analysis data: boundary conditions, loads, DOF values - they may change between the steps

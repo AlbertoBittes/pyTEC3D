@@ -23,7 +23,7 @@
 #   * 3 - the cut layer: max(|x|, |y|) < 0.5, 0 < z < 0.25;
 #   * 1 - air. Boundary attribute 1: the box.
 # Model data: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR, rho = 1e-6 Ohm m; 3 CUT_LAYER (all mur = 1).
-# Formulation: Elem12 (3D T-PHI: edge T in the conductors and cut layers, nodal PHI), order 1.
+# Formulation: TPhi(dim=3) = Elem12 (3D T-PHI: edge T in the conductors and cut layers, nodal PHI), order 1.
 #
 # Boundary conditions: PHI = -H0 z on the box (B0 = mu0 H0 = 1 T along z from t = 0); the gauges above.
 # Time history: backward Euler, dt = 0.01 s, 30 steps (the L / R time of the ring is about 0.07 s).
@@ -37,6 +37,7 @@ import os
 
 import numpy as np
 
+from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, CutLayer, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
@@ -67,9 +68,9 @@ model.add_cut(LAYER, "cut side")
 model.generate_boundary(RING_SURFACE, around=model.elements.attribute(RING))
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 3. The system: Elem12; the layer's ICUT is created when the model is loaded
+# 3. The system: TPhi(dim=3); the layer's ICUT is created when the model is loaded
 # ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem("Elem12", order=1)
+system = LinearSystem(TPhi(dim=3), order=1)
 system.load_model(model)
 
 # ---------------------------------------------------------------------------------------------------------------------
