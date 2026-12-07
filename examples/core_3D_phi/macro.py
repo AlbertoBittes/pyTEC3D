@@ -38,6 +38,7 @@ import os
 
 import numpy as np
 
+from pytec3d.materials import BHCurve, MagneticMaterial, Material, Winding
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -52,12 +53,11 @@ MU0 = 4e-7 * np.pi
 # ---------------------------------------------------------------------------------------------------------------------
 H = np.concatenate(([0.0], np.geomspace(1.0, 1e8, 400)))
 model = Model.read(os.path.join(HERE, "core_3D_phi_000000.mfem_root"))
-model.data = Model.check_data({
-    "materials": {str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-                  str(IRON): {"domain": "SOFT_MAGNETIC", "mur": 1000.0},
-                  str(COIL): {"domain": "STRANDED_CONDUCTOR", "mur": 1.0}},
-    "nonlinear_laws": {str(IRON): {"type": "bh_curve_h", "H": H.tolist(),
-                                   "B": (MU0 * H + 1.8 * H / (H + 300.0)).tolist()}}})
+model.assign({
+    AIR: Material(),
+    IRON: MagneticMaterial(mu_r=1000.0, bh=BHCurve(H, MU0 * H + 1.8 * H / (H + 300.0))),
+    COIL: Winding(),
+})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The system (static steps, Newton) and the conditions: n x Hs = 0 on the box, PHI = 0 at its lowest corner

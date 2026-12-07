@@ -47,6 +47,7 @@ import os
 import numpy as np
 from mpi4py import MPI
 
+from pytec3d.materials import Conductor, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -89,12 +90,12 @@ def t0_out_of_core(p: np.ndarray) -> np.ndarray:
 # 1. The model, its materials, the surface of the core (n x T = 0)
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "coil_core_3D_tphi_000000.mfem_root"))
-model.data = Model.check_data({"materials": {
-    str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-    str(WINDING): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.0},
-    str(CORE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1e-6},
-    str(HOLE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.0},   # (T fixed: rho not used)
-}})
+model.assign({
+    AIR: Material(),
+    WINDING: Conductor(rho=1.0),
+    CORE: Conductor(rho=1e-6),
+    HOLE: Conductor(rho=1.0),   # (T fixed: rho not used)
+})
 model.generate_boundary(CORE_SURFACE, around=model.elements.attribute(CORE))
 
 # ---------------------------------------------------------------------------------------------------------------------

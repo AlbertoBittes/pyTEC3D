@@ -26,8 +26,8 @@ import os
 import numpy as np
 
 from pytec3d.circuit import Circuit
-from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.geometry import Y, angle, radius
+from pytec3d.materials import Azimuthal, BHCurve, Coil, Conductor, MagneticMaterial, Material
 from pytec3d.model import Model
 from pytec3d.periodic import Periodic
 from pytec3d.system import NonlinearSystem
@@ -48,7 +48,7 @@ BH = [
     (17528.87526, 2.386338652), (18959.20013, 2.408834349), (20396.79471, 2.434974089)]
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 1. The model, its materials, and the frame of the coil's elements (before loading: analysis data)
+# 1. The model and its materials (the coil's current: toroidal about y; the iron's B-H curve)
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "coil_3D_avoltemf_ferr_000000.mfem_root"))
 # the iron frame: the elements in 0.25 < r < 0.75, -0.75 < y < 0.75 but not in 0.4 < r < 0.6, -0.6 < y < 0.6
@@ -59,14 +59,13 @@ def inside(r_max: float, y_max: float, r_min: float):
 
 
 model.set_attribute(IRON, on=inside(0.75, 0.75, 0.25) - inside(0.6, 0.6, 0.4))
-model.data = Model.check_data({"materials": {
-    str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-    str(COIL): {"domain": "STRANDED_COIL", "mur": 1.0, "cross_section": 0.04, "turns": 2000.0, "resistance": 20.0,
-                "volume": 2.0 * np.pi * 0.5 * 0.04, "symmetry": 12.0, "T": [0.0, 1.0, 0.0]},
-    str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.09e-7},
-    str(IRON): {"domain": "SOFT_MAGNETIC", "mur": 1.0},
-}, "nonlinear_laws": {str(IRON): {"type": "bh_curve", "H": [h for h, _ in BH], "B": [b for _, b in BH]}}})
-model.set_coordinate_system(YAxisCylindricalCoordinateSystem(), on=model.elements.attribute(COIL))
+model.assign({
+    AIR: Material(),
+    COIL: Coil(turns=2000, cross_section=0.04, resistance=20.0, volume=2.0 * np.pi * 0.5 * 0.04, symmetry=12,
+               direction=Azimuthal(axis=Y)),
+    PASSIVE: Conductor(rho=1.09e-7),
+    IRON: MagneticMaterial(bh=BHCurve([h for h, _ in BH], [b for _, b in BH])),
+})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. Cyclic symmetry: the vertices of the face theta = 0 identified with their images, rotated by 30 degrees about y

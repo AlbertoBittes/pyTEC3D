@@ -138,9 +138,9 @@ def test_frames_of_element_selections():
     assert np.allclose(nu.points[inside], expected[inside])
     with pytest.raises(ModelError, match="fixed once the model is loaded"):
         sel.set_coordinate_system(model, CYLINDER)
-    with pytest.raises(ModelError, match="set_coordinate_system"):
+    with pytest.raises(ModelError, match="orientation"):
         Model.check_data({"materials": {}, "coordinate_systems": {"1": CYLINDER}})
-    with pytest.raises(ModelError, match="set_coordinate_system"):
+    with pytest.raises(ModelError, match="orientation"):
         Model.check_data({"materials": {"1": {"coordinate_system": 1}}})
 
 

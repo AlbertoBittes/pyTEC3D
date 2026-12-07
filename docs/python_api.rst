@@ -7,6 +7,7 @@ The public modules of the package ``pytec3d``. The modules whose names start wit
    :toctree: _autosummary
 
    pytec3d.model
+   pytec3d.materials
    pytec3d.system
    pytec3d.entities
    pytec3d.geometry

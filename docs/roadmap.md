@@ -15,8 +15,8 @@ order is chosen so that the early steps remove the most legacy code with the lea
 | 2 | Coils as circuit elements: one current per coil | done |
 | 3 | Named formulations with options instead of `ElemN` | planned |
 | 4 | Selections as values, the set_* commands with explicit targets | done |
-| 5 | No coordinate-system objects: geometry helpers, periodic transforms, orientations | selections, periodicity done; orientations with 6 |
-| 6 | Typed materials, orientation on the materials, computed coil directions | planned |
+| 5 | No coordinate-system objects: geometry helpers, periodic transforms, orientations | done (the legacy selection API keeps them) |
+| 6 | Typed materials, orientation on the materials, computed coil directions | done |
 | 7 | Time integrators, time-dependent loads, time-harmonic analysis | planned |
 | 8 | Results as fields and functionals | planned |
 | 9 | Divergence-free sources | planned |
@@ -152,7 +152,7 @@ current = system.average("Jt", on=COIL, component="magnitude") * S / N
 Open points: port the benchmark macros (suites/simple) and the drivers to the methods; fold pytec3d.selection into the
 classes; `Model.refine` returns nothing that would map old sets onto the refined mesh (make them again).
 
-## 5. No coordinate-system objects
+## 5. No coordinate-system objects (done)
 
 The coordinate-system objects (pytec3d.coordinate_system) are APDL's LOCAL / CSYS / ESYS. They do four jobs, each with
 a more natural replacement:
@@ -174,16 +174,44 @@ prescribing it through a frame, compute it with a small electrokinetic solve on 
 a potential between two electrode faces (or a cut for a closed coil), T = J / |J|, divergence free by construction -
 which also gives step 9 its divergence-free source for free.
 
-## 6. Typed materials
+## 6. Typed materials (done)
 
 `{"materials": {"23": {"domain": "STRANDED_COIL", ...}}}` checked against the JSON becomes typed objects, validated when
 built, the nonlinear law and the orientation part of the material:
 
 ```python
-air = Material(mu_r=1)
-iron = Material(nu=BHCurve.from_file(...))
-model.assign({AIR: air, PASSIVE: Conductor(rho=2e-8), COIL: coil})
+model.assign({AIR: Material(), IRON: MagneticMaterial(mu_r=1000.0, bh=BHCurve(h, b)), PASSIVE: Conductor(rho=2e-8),
+              COIL: Coil(turns=2000, cross_section=0.04, resistance=20.0, volume=0.126, symmetry=12,
+                         direction=Azimuthal(axis=Y))})
 ```
+
+### Decisions (2026-12-07, taken autonomously; to review)
+
+* `pytec3d.materials`: frozen dataclasses, one class per domain - `Material` (NON_CONDUCTING), `MagneticMaterial`,
+  `Magnet`, `Winding` (STRANDED_CONDUCTOR), `Conductor`, `TerminalConductor` (2D CIRCUIT_COUPLED_CONDUCTOR), `Coil`,
+  `CutLayer`. Python names (`mu_r`, `magnetization`) map to the library's (`mur`, `M`). Validated when built.
+* The model data stays the storage (dicts, JSON, the model files): `model.assign({id: material})` writes it,
+  `model.material(id)` reads a typed object back (`Material.from_data`). Raw dicts are still accepted
+  (`Model.check_data`): the formulations' parameter tables need no change, and a GUI can edit either.
+* Laws: `Law(type, tables)` generic; `BHCurve(h, b)` writes both `bh_curve` and `bh_curve_h` entries, each formulation
+  takes its own (the law selection skips the other) - no "which B-H law" for the user.
+* Orientations: `Rotation` and `Cylindrical(axis, origin)` on the material, stored in its data (`"orientation"`), so
+  saved with the model; they become element frames at loading (the existing machinery: one rotation per element at
+  its centre - quadrature-point frames stay an open point). No `Spherical` yet (nothing uses it).
+* Coil direction: a vector, `Azimuthal(axis)` (= Cylindrical orientation + T = e_theta), or `ComputedDirection`
+  (`entry`/`exit` electrodes, or `cut`: a boundary attribute of interior faces, the current along their normals;
+  works on a sector closed by periodicity). The solve (`_coil_direction.py`): H1 order 1, unit conductivity on the
+  coil, PCG + AMG; for a cut, the source chi grad(zeta) of the T-phi cut layers; normalised per element (a stranded
+  coil's density is uniform). A per-element unit direction is not discretely solenoidal, and with gauge-free edge A a
+  direction 1e-5 off e_theta stalled GMRES on coil_3D_avoltemf (the analytic Azimuthal passes only by the mesh's
+  symmetry): so it is made solenoidal, T = t - grad psi (psi: H1 Poisson on the coil, natural on its surface, 0 on
+  electrodes, integrated with the forms' rules: exact), and T is replaced at the quadrature points (a coefficient
+  override, as the laws'): no new field or parameter, no frame. The same projection is the obvious tool of step 9
+  (Js, Azimuthal coils).
+* `Model.set_coordinate_system` is removed; `selection.set_coordinate_system` and `pytec3d.coordinate_system` stay for
+  the legacy selection API (the benchmark macros); a material with an orientation refuses a selection frame.
+* Every rank evaluates every frame used over the ranks (a computed direction solves collectively, even on a rank
+  without coil elements).
 
 ## 7. Time
 
@@ -222,4 +250,6 @@ partial assembly for large ND problems.
   CUT_LAYER hole has no cut side); port the 3D curved-geometry (lagrange) and quadratic patches to PHI3D_nodal (their
   AVA3D_nodal variants are gone).
 * Simple suite: re-check the sphere_coil_3D* cases (informative now) after step 9.
+* Curvilinear orientations and computed coil directions are evaluated at the element centres (as the old frames):
+  at the quadrature points would be exact for the analytic ones.
 * The ITER suite still names AVA3D_nodal (not run on this branch).

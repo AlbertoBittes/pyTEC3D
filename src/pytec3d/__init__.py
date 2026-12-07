@@ -3,6 +3,8 @@
 * :mod:`pytec3d.system` - :class:`~pytec3d.system.LinearSystem` and :class:`~pytec3d.system.NonlinearSystem`
   (Newton), the analysis (formulation, order, ``load_model``, ``time_step``, solves, output);
 * :mod:`pytec3d.model` - :class:`~pytec3d.model.Model`, the mesh, its arrays and the model data;
+* :mod:`pytec3d.materials` - typed materials (Material, Conductor, Coil, ...), their orientations, coil directions and
+  nonlinear laws (``model.assign``; also exported here);
 * :mod:`pytec3d.entities` - :class:`~pytec3d.entities.Entities`, sets of elements, boundary elements or vertices as
   values (queries, operators), the targets of the commands of the model and the system (``on=``);
 * :mod:`pytec3d.geometry` - coordinate helpers for predicates and functions of position (radius, angle, ...);
@@ -12,7 +14,7 @@
   nodal analysis: sources, resistors, inductors, capacitors, coils in series and in parallel);
 * :mod:`pytec3d.locate` - :class:`~pytec3d.locate.PointLocator`, field values at physical points (probes);
 * :mod:`pytec3d.convert` - the mesh format converter (ANSYS .cdb, VTU, Gmsh -> the model files);
-* :mod:`pytec3d.coordinate_system` - Cartesian, cylindrical and spherical coordinate systems (element frames);
+* :mod:`pytec3d.coordinate_system` - coordinate systems of the legacy selection API (selection.set_coordinate_system);
 * :mod:`pytec3d.errors` - the exceptions.
 
 The log: :func:`set_log_level` (or ``PYTEC3D_LOG_LEVEL``), on MPI rank 0, as pyTEC3D 0.5; the log file and the tables
@@ -24,14 +26,21 @@ Importing this package does not import MFEM; its modules do (PyMFEM, mpi4py).
 from importlib.metadata import PackageNotFoundError, version
 
 from ._logging import Log
-from .coordinate_system import (
-    CartesianCoordinateSystem,
-    CoordinateSystem,
-    CylindricalCoordinateSystem,
-    SphericalCoordinateSystem,
-    XAxisCylindricalCoordinateSystem,
-    YAxisCylindricalCoordinateSystem,
-    ZAxisCylindricalCoordinateSystem,
+from .materials import (
+    Azimuthal,
+    BHCurve,
+    Coil,
+    ComputedDirection,
+    Conductor,
+    CutLayer,
+    Cylindrical,
+    Law,
+    Magnet,
+    MagneticMaterial,
+    Material,
+    Rotation,
+    TerminalConductor,
+    Winding,
 )
 
 #: Change the level of the package log (``"DEBUG"``, ``logging.WARNING``, ...; see pytec3d._logging).
@@ -43,13 +52,20 @@ except PackageNotFoundError:  # Not installed: the source tree.
     __version__ = "0.0.0"
 
 __all__ = [
-    "CartesianCoordinateSystem",
-    "CoordinateSystem",
-    "CylindricalCoordinateSystem",
-    "SphericalCoordinateSystem",
-    "XAxisCylindricalCoordinateSystem",
-    "YAxisCylindricalCoordinateSystem",
-    "ZAxisCylindricalCoordinateSystem",
+    "Azimuthal",
+    "BHCurve",
+    "Coil",
+    "ComputedDirection",
+    "Conductor",
+    "CutLayer",
+    "Cylindrical",
+    "Law",
+    "Magnet",
+    "MagneticMaterial",
+    "Material",
+    "Rotation",
+    "TerminalConductor",
+    "Winding",
     "__version__",
     "set_log_level",
 ]

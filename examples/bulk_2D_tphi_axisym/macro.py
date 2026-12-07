@@ -42,6 +42,7 @@ import os
 import numpy as np
 from mpi4py import MPI
 
+from pytec3d.materials import Conductor, Law, Material
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -54,7 +55,7 @@ BA, T_START, T_RAMP = 2.0, 1.0, 100.0                 # the static step at T_STA
 PROBE = np.array([[0.0, 6e-3]])                       # 1 mm above the centre of the top face
 
 
-def laws() -> dict:
+def power_law() -> Law:
     """power_law_b: E0(J) at B = 0 as a table (log-spaced, ending with a normal-state segment above 100 Ec) and
     s(|B|) = 1 / (1 + |B| / B0) as a table."""
     j = np.concatenate(([0.0], JC0 * np.geomspace(1e-4, 10.0, 2001)))
@@ -64,8 +65,7 @@ def laws() -> dict:
     j = np.concatenate((j[keep], [j_max, 10 * j_max]))
     e = np.concatenate((e[keep], [1e2 * EC, 1e2 * EC + 1e-6 * 9 * j_max]))
     b = np.concatenate(([0.0], np.geomspace(1e-4, 100.0, 1000)))
-    return {str(BULK): {"type": "power_law_b", "J": j.tolist(), "E": e.tolist(), "Bjc": b.tolist(),
-                        "jc": (1.0 / (1.0 + b / B0)).tolist()}}
+    return Law("power_law_b", {"J": j, "E": e, "Bjc": b, "jc": 1.0 / (1.0 + b / B0)})
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -73,9 +73,7 @@ def laws() -> dict:
 #    faces of the bulk on the air get boundary elements (40)
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "bulk_2D_tphi_axisym_000000.mfem_root"))
-model.data = Model.check_data({"materials": {str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-                                             str(BULK): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.0}},
-                               "nonlinear_laws": laws()})
+model.assign({AIR: Material(), BULK: Conductor(rho=1.0, law=power_law())})
 model.set_attribute(AXIS, on=model.boundary.attribute(BOX).where(lambda p: np.isclose(p[:, 0], 0.0, atol=1e-9)))
 # (the faces of the bulk on the air only: not those on the axis, where T_z is free - the axis is no surface of the
 # conductor)

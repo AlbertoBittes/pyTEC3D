@@ -5,15 +5,15 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
 
 .. code-block:: python
 
+   from pytec3d.materials import Material, Winding
    from pytec3d.model import Model
    from pytec3d.system import LinearSystem
 
-   # 1. the model: the mesh (each element's material is its attribute) and the model data (materials, laws)
+   # 1. the model: the mesh (each element's material is its attribute) and its materials
    model = Model.read("coil_000000.mfem_root")
-   model.data = Model.check_data({"materials": {"1": {"domain": "NON_CONDUCTING", "mur": 1.0},
-                                                "2": {"domain": "STRANDED_CONDUCTOR", "mur": 1.0}}})
+   model.assign({1: Material(), 2: Winding()})
 
-   # 2. the setup of the serial model: attributes, boundary elements, sets, frames, periodicity, cuts
+   # 2. the setup of the serial model: attributes, boundary elements, sets, periodicity, cuts
    box = model.generate_boundary(1, around=model.elements, other="exterior")
    model.add_set("box", on=box)
 

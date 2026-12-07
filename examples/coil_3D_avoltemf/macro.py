@@ -11,8 +11,8 @@
 # DOFs are the circulations of A along the mesh edges; V is nodal (Lagrange), ICOIL a scalar. It shows:
 #   * sets of entities as values (model.vertices.where(...), model.elements.attribute(...), combined with |, &, ~) and
 #     the geometry helpers (radius, angle about the y axis) in their predicates; every command takes its target (on=);
-#   * the frame of the coil's elements (set_coordinate_system, cylindrical about y, before loading): its winding
-#     direction T = (0, 1, 0) is the toroidal direction everywhere in the coil;
+#   * typed materials (pytec3d.materials, model.assign): the coil's current direction Azimuthal(axis=Y), the toroidal
+#     direction about y everywhere in the coil (its elements' frame: cylindrical about y, at their centres);
 #   * cyclic symmetry: the face theta = 0 identified with theta = 30 degrees (make_periodic with Periodic.rotation,
 #     before loading); the circulations are scalars, continuous through the cut with no frame, and nothing is fixed on
 #     the axis;
@@ -36,12 +36,11 @@
 #   * 24 - the passive ring: the same cross-section at r = 0.5 m, y = +0.5 m;
 #   * 21 - air.
 #
-# Model data
-#   * 21: NON_CONDUCTING, mur = 1
-#   * 23: STRANDED_COIL, mur = 1; cross_section S = 0.04 m^2, turns N = 2000, resistance R = 20 Ohm, volume =
-#     0.12566 m^3 (of the WHOLE coil, 2 pi 0.5 S), symmetry = 12 (the whole coil / the modelled part), T = (0, 1, 0) in
-#     the element frame (cylindrical: the toroidal direction)
-#   * 24: SOLID_CONDUCTOR, mur = 1, rho = 2e-8 Ohm m
+# Materials
+#   * 21: Material (non-conducting), mu_r = 1
+#   * 23: Coil, mu_r = 1; cross_section S = 0.04 m^2, turns N = 2000, resistance R = 20 Ohm, volume = 0.12566 m^3 (of
+#     the WHOLE coil, 2 pi 0.5 S), symmetry = 12 (the whole coil / the modelled part), direction Azimuthal(axis=Y)
+#   * 24: Conductor, mu_r = 1, rho = 2e-8 Ohm m
 # Formulation: Elem8 (3D A-V, edge A, V in the solid conductors, the current ICOIL of the stranded coils), order 1.
 #
 # Boundary conditions
@@ -61,8 +60,8 @@ import os
 import numpy as np
 
 from pytec3d.circuit import Circuit
-from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.geometry import Y, angle, radius
+from pytec3d.materials import Azimuthal, Coil, Conductor, Material
 from pytec3d.model import Model
 from pytec3d.periodic import Periodic
 from pytec3d.system import LinearSystem
@@ -73,16 +72,15 @@ SIZE, SECTOR, TOL = 1.0, np.deg2rad(30.0), 1e-5
 FAR = 10                                   # the boundary attribute of the far faces
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 1. The model, its materials, and the frame of the coil's elements (before loading: analysis data)
+# 1. The model and its materials (the coil's current: toroidal about y)
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "coil_3D_avoltemf_000000.mfem_root"))
-model.data = Model.check_data({"materials": {
-    str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-    str(COIL): {"domain": "STRANDED_COIL", "mur": 1.0, "cross_section": 0.04, "turns": 2000.0, "resistance": 20.0,
-                "volume": 2.0 * np.pi * 0.5 * 0.04, "symmetry": 12.0, "T": [0.0, 1.0, 0.0]},
-    str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 2e-8},
-}})
-model.set_coordinate_system(YAxisCylindricalCoordinateSystem(), on=model.elements.attribute(COIL))
+model.assign({
+    AIR: Material(),
+    COIL: Coil(turns=2000, cross_section=0.04, resistance=20.0, volume=2.0 * np.pi * 0.5 * 0.04, symmetry=12,
+               direction=Azimuthal(axis=Y)),
+    PASSIVE: Conductor(rho=2e-8),
+})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. Cyclic symmetry: the vertices of the face theta = 0 identified with their images, rotated by 30 degrees about y

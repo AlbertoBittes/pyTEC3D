@@ -1,7 +1,8 @@
 The model
 =========
 
-A :class:`~pytec3d.model.Model` is an MFEM mesh, the material of each element, named element arrays and the model data.
+A :class:`~pytec3d.model.Model` is an MFEM mesh, the material of each element, named element arrays and its materials (stored as the
+model data).
 
 Model files
 -----------
@@ -15,46 +16,68 @@ Gmsh mesh to the model files - the mesh, the material of each element (the VTU c
 physical group) and the element components as element arrays. A model can also be made in a script from an MFEM mesh:
 ``Model(mesh, data, materials=...)``.
 
-Materials and model data
-------------------------
+Materials
+---------
 
-Every element has one material, its MFEM attribute (an integer >= 1). The model data has two sections:
-
-* ``materials``: per material id, its ``domain`` (``NON_CONDUCTING`` by default) and its properties - every parameter
-  of the formulations: ``mur``, ``rho``, ``M``, and those of a stranded coil (``turns``, ``cross_section``,
-  ``resistance``, ``symmetry``, ``T``, ``volume`` or ``radius``). Scalars, vectors or 3x3 tensors, given in the
-  element frames (:doc:`frames_and_periodicity`);
-* ``nonlinear_laws``: per material id, a law of the element library and its curves, e.g. a B-H curve
-  ``{"type": "bh_curve", "H": [...], "B": [...]}`` or a power law ``{"type": "power_law", "J": [...], "E": [...]}``
-  (:doc:`element_library`); they need a ``NonlinearSystem``.
+Every element has one material, its MFEM attribute (an integer >= 1). The materials are typed objects
+(:mod:`pytec3d.materials`), given to the material ids before the model is loaded:
 
 .. code-block:: python
 
-   model.data = Model.check_data({
-       "materials": {"1": {"domain": "NON_CONDUCTING", "mur": 1.0},
-                     "2": {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 2e-8},
-                     "3": {"domain": "SOFT_MAGNETIC", "mur": 1000.0}},
-       "nonlinear_laws": {"3": {"type": "bh_curve", "H": h.tolist(), "B": b.tolist()}}})
+   from pytec3d.geometry import Y
+   from pytec3d.materials import Azimuthal, BHCurve, Coil, Conductor, MagneticMaterial, Material
 
-``Model.check_data`` checks the sections and the domains. The domains:
+   model.assign({
+       AIR: Material(),
+       IRON: MagneticMaterial(mu_r=1000.0, bh=BHCurve(h, b)),
+       PASSIVE: Conductor(rho=2e-8),
+       COIL: Coil(turns=2000, cross_section=0.04, resistance=20.0, volume=0.126, symmetry=12,
+                  direction=Azimuthal(axis=Y)),
+   })
+   model.material(PASSIVE)            # -> Conductor(mu_r=1.0, orientation=None, rho=2e-08, law=None)
+
+They are validated when built (a conductor needs ``rho``, a coil positive turns, ...). One class per domain:
 
 .. list-table::
-   :widths: 30 70
+   :widths: 25 30 45
 
-   * - ``NON_CONDUCTING``
+   * - ``Material``
+     - ``NON_CONDUCTING``
      - air, insulators: no current
-   * - ``SOFT_MAGNETIC``, ``HARD_MAGNETIC``
-     - iron (``mur``, a B-H law), permanent magnets (``M``)
-   * - ``STRANDED_CONDUCTOR``
+   * - ``MagneticMaterial``
+     - ``SOFT_MAGNETIC``
+     - iron: ``mu_r``, a B-H curve ``bh`` (``BHCurve(h, b)``: the formulation picks its law, of nu or of mu)
+   * - ``Magnet``
+     - ``HARD_MAGNETIC``
+     - a permanent magnet: ``magnetization`` (A/m)
+   * - ``Winding``
+     - ``STRANDED_CONDUCTOR``
      - a winding with an imposed current density: the element load ``Js``
-   * - ``STRANDED_COIL``
-     - a winding fed through its terminals: the scalar unknown ``ICOIL`` (its current) of its material
-   * - ``SOLID_CONDUCTOR``
-     - a massive conductor: eddy currents (``rho``)
-   * - ``CIRCUIT_COUPLED_CONDUCTOR``
+   * - ``Conductor``
+     - ``SOLID_CONDUCTOR``
+     - a massive conductor: eddy currents (``rho``; ``law``: e.g. ``Law("power_law", {"J": j, "E": e})``)
+   * - ``TerminalConductor``
+     - ``CIRCUIT_COUPLED_CONDUCTOR``
      - 2D: a massive conductor with a terminal, the scalar unknown ``V`` of its material
-   * - ``CUT_LAYER``
+   * - ``Coil``
+     - ``STRANDED_COIL``
+     - a winding fed through its terminals: the scalar unknown ``ICOIL`` (its current) of its material
+   * - ``CutLayer``
+     - ``CUT_LAYER``
      - T-phi: the cut of a multiply connected conductor (:doc:`circuits_and_cuts`)
+
+Every material has ``mu_r`` (a number, a diagonal of three, or a 3x3 tensor) and an ``orientation``: the frame of its
+vector and tensor properties and of its elements' loads (:doc:`frames_and_periodicity`). A nonlinear law needs a
+``NonlinearSystem``.
+
+The model data
+~~~~~~~~~~~~~~
+
+The materials are stored, and saved in the model files, as the model data: ``materials`` (per id, a dict of
+properties: ``domain``, ``mur``, ``rho``, ``M``, ``turns``, ``T``, ``orientation``, ...) and ``nonlinear_laws`` (per
+id, the entries of its law: ``{"type": "bh_curve", "H": [...], "B": [...]}``). ``model.assign`` writes it,
+``model.material(id)`` reads it back; it can be given directly too (``model.data = Model.check_data({...})``, as
+read from JSON).
 
 Element arrays
 --------------

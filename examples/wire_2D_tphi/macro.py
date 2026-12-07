@@ -44,6 +44,7 @@ import os
 
 import numpy as np
 
+from pytec3d.materials import Conductor, CutLayer, Law, Material
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -77,11 +78,8 @@ def current(t: float) -> float:
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "wire_2D_tphi_000000.mfem_root"))
 j_table, e_table = power_law_table()
-model.data = Model.check_data({
-    "materials": {str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-                  str(WIRE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1.0},
-                  str(CUT): {"domain": "CUT_LAYER", "mur": 1.0}},
-    "nonlinear_laws": {str(WIRE): {"type": "power_law", "J": j_table.tolist(), "E": e_table.tolist()}}})
+model.assign({AIR: Material(), WIRE: Conductor(rho=1.0, law=Law("power_law", {"J": j_table, "E": e_table})),
+              CUT: CutLayer()})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The cut: boundary elements on the faces of the strip; its side, the faces whose vertices are all off the ray

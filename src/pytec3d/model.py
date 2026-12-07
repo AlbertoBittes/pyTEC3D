@@ -6,17 +6,18 @@
   element types (``mur``, ``rho``, ``M``, ``turns``, ``cross_section``, ...: what were the real constants of the old
   model data are material properties too). ``materials`` reads them from the attributes; ``set_materials`` sets
   them.
-* Coordinate systems: the analysis gives elements their frame (selection.set_coordinate_system: a Cartesian,
-  cylindrical, spherical, ... system of pytec3d.coordinate_system on the selected elements, before the model is
-  loaded; not model data, not in the model files). The vector and tensor properties (mur, rho, M, T, ...) of an
-  element's material are given in its frame and rotated to global internally (once: a Cartesian frame is one rotation,
-  a curvilinear one a rotation per element at its centre); its element loads (Js, ...) are in its frame too.
+* Materials as objects (pytec3d.materials: ``model.assign({id: Conductor(rho=2e-8), ...})``, ``model.material(id)``):
+  typed, validated, stored as their model data entries. A material's ``orientation`` (Rotation, Cylindrical; a coil's
+  Azimuthal or computed direction) is the frame of its vector and tensor properties (mur, rho, M, T, ...) and of its
+  elements' loads (Js, ...): rotated to global internally (once: a Cartesian frame is one rotation, a curvilinear one a
+  rotation per element at its centre; a computed coil direction, an electrokinetic solve at loading). The legacy
+  selection API gives frames to element selections instead (selection.set_coordinate_system: analysis data).
 * Model data: ``materials``, ``nonlinear_laws`` (per material id) - nothing else. The
   formulation (the element type), the order and the out-of-plane length are not model data: they are given to the
   system, which loads the model.
 * Loading (``System.load_model``): the formulation, the order and the out-of-plane length of the system are fixed on
   the model; a serial model is distributed (MFEM's partitioning: the selection is cleared); the materials (ids and
-  properties) and the coordinate systems are frozen from then on; the element loads of the formulation get their
+  properties) and the element frames are frozen from then on; the element loads of the formulation get their
   arrays. Loads and boundary conditions are set after, and may change between the steps.
 * Arrays: named element arrays - one value or vector per element (an order-0 L2 grid function: the element loads Js,
   element data); ``array()`` gives a zero-copy NumPy view (rows: local elements, columns: components). Names are
@@ -110,7 +111,7 @@ class Model:
         #: The cuts (selection.set_cut, before loading): per cut layer material, its side - a boundary attribute set
         #: name or boundary attributes (where zeta = 1: the current's positive direction crosses the layer to it).
         self._cuts: dict[int, Any] = {}
-        #: The coordinate systems of the element frames (selection.set_coordinate_system), by frame index: 0 is the
+        #: The frames of the elements (the materials' orientations, selection.set_coordinate_system), by index: 0 is the
         #: global system (None). Analysis data: not in the model files.
         self._coordinate_systems: list[Any] = [None]
         self._setup(mesh, materials)
@@ -213,8 +214,7 @@ class Model:
             elif "dof_couplings" in unknown:
                 hint = " (the DOF couplings are retired: scalar DOFs per material, pytec3d.circuit)"
             elif "coordinate_systems" in unknown:
-                hint = (" (the coordinate systems are set by the analysis on element selections, before loading: "
-                        "selection.set_coordinate_system)")
+                hint = " (a material's frame is its orientation: pytec3d.materials)"
             raise ModelError(f"model data: unknown sections {unknown}; the sections are "
                              f"{', '.join(Model.DATA_SECTIONS)}{hint}")
         out = copy.deepcopy(dict(data))
@@ -228,8 +228,16 @@ class Model:
                 raise ModelError(f"materials[{mid}]: a dict of properties")
             Model._domain(out["materials"], int(mid))
             if "coordinate_system" in props:
-                raise ModelError(f"materials[{mid}]: coordinate_system is not a material property (the analysis sets "
-                                 f"the frames of element selections: selection.set_coordinate_system)")
+                raise ModelError(f"materials[{mid}]: coordinate_system is not a material property (its orientation "
+                                 f"is: pytec3d.materials)")
+            from .materials import ComputedDirection, Orientation
+            if "orientation" in props:
+                Orientation.from_data(props["orientation"])
+            if "direction" in props:
+                try:
+                    ComputedDirection(**dict(props["direction"]))
+                except (TypeError, ValueError) as err:
+                    raise ModelError(f"materials[{mid}]: direction: {err}") from None
         return out
 
     @property
@@ -253,6 +261,48 @@ class Model:
         """
         self._unloaded("the materials")
         self._build_regions(self._ids(values, self.mesh.GetNE(), "MATERIAL"))
+
+    def assign(self, materials: Mapping[int, Any]) -> None:
+        """Give materials (pytec3d.materials: Material, Conductor, Coil, ...) to MATERIAL ids, before the model is
+        loaded: their entries of the model data (``materials``, their laws in ``nonlinear_laws``) are replaced.
+
+        Args:
+            materials: The material of each id.
+
+        Raises:
+            ModelError: If the model is loaded, an id is not an integer >= 1 or a value is not a material.
+        """
+        from .materials import Material
+        self._unloaded("the materials")
+        data = self._thaw(self.data)
+        for mid, material in materials.items():
+            if not isinstance(material, Material):
+                raise ModelError(f"MATERIAL {mid}: a pytec3d.materials material, got {type(material).__name__}")
+            if int(mid) < 1 or int(mid) != mid:
+                raise ModelError(f"MATERIAL {mid}: material ids are integers >= 1 (MFEM element attributes)")
+            data.setdefault("materials", {})[str(int(mid))] = material.to_data()
+            laws = data.setdefault("nonlinear_laws", {})
+            law = material.nonlinear_law()
+            if law is not None:
+                laws[str(int(mid))] = law.entries()
+            else:
+                laws.pop(str(int(mid)), None)
+        if not data.get("nonlinear_laws"):
+            data.pop("nonlinear_laws", None)
+        self.data = self.check_data(data)
+        self._build_regions()
+
+    def material(self, material: int) -> Any:
+        """The typed material (pytec3d.materials) of a MATERIAL id, from the model data.
+
+        Raises:
+            ModelError: If the id has no entry in the model data, or its entry is invalid.
+        """
+        from .materials import Material
+        props = self.data.get("materials", {}).get(str(int(material)))
+        if props is None:
+            raise ModelError(f"MATERIAL {material} has no entry in the model data")
+        return Material.from_data(props, self.data.get("nonlinear_laws", {}).get(str(int(material))))
 
     @property
     def element_type(self) -> _library.ElementType:
@@ -494,19 +544,6 @@ class Model:
         """
         return transform.apply(self, on, tolerance)
 
-    def set_coordinate_system(self, coordinate_system: Any, on: Any) -> None:
-        """Give elements a frame for the vector and tensor properties of their materials and their element loads,
-        before the model is loaded (analysis data, not saved). To be replaced by orientations of the materials
-        (docs/roadmap.md, step 5).
-
-        Args:
-            coordinate_system: A coordinate system (pytec3d.coordinate_system), None: the global one.
-            on: An Entities of elements.
-        """
-        if on.kind != "elements":
-            raise ValueError(f"a frame is given to elements, not {on.kind}")
-        self._set_frame(on.mask, coordinate_system)
-
     # ---- internal: the state on a mesh -------------------------------------------------------------------------------
 
     def _setup(self, mesh: Any, materials: np.ndarray | None = None, frames: np.ndarray | None = None) -> None:
@@ -579,7 +616,7 @@ class Model:
               out_of_plane_length: float = 1.0, comm: Any = None) -> None:
         """Load the model into a system (System.load_model). Once. Collective.
 
-        The formulation, order and out-of-plane length are fixed; the materials and the coordinate systems are frozen;
+        The formulation, order and out-of-plane length are fixed; the materials and the element frames are frozen;
         the domains of the materials are checked; a serial model is distributed (the selection is cleared); the
         element loads get their arrays; the boundary conditions start empty.
 
@@ -603,6 +640,7 @@ class Model:
         if int(order) < 1:
             raise ModelError("the order must be >= 1")
         self._build_regions()   # the domains of the materials as they are now
+        self._orient()
         if not self.distributed:
             self._distribute(MPI.COMM_WORLD if comm is None else comm)
         for r in self._regions:
@@ -622,6 +660,23 @@ class Model:
         self._boundary_loads = BoundaryLoads(self)
         self._point_loads = PointLoads(self)
         self._dof_values = DofValues(self)
+
+    def _orient(self) -> None:
+        """Give the elements of the materials with an orientation their frame.
+
+        Raises:
+            ModelError: If some of those elements have a frame already (selection.set_coordinate_system).
+        """
+        from .materials import Orientation
+        materials = self.materials
+        for mid, props in self.data.get("materials", {}).items():
+            if "orientation" not in props:
+                continue
+            frame = Orientation.from_data(props["orientation"])
+            elements = materials == int(mid)
+            if self.comm.allreduce(int(np.any(self._frames[elements] != 0)), op=MPI.MAX):
+                raise ModelError(f"MATERIAL {mid}: its orientation, and a frame of selection.set_coordinate_system")
+            self._set_frame(elements, frame)
 
     def _require_loaded(self) -> Loaded:
         """What the system fixed on the model. Raises ModelError if the model is not loaded."""
@@ -750,7 +805,7 @@ class Model:
         """
         self._unloaded("the coordinate systems of the elements")
         cs = coordinate_system
-        if cs is not None and not hasattr(cs, "local_to_global_cart"):
+        if cs is not None and not hasattr(cs, "local_to_global_cart") and not hasattr(cs, "element_matrices"):
             from .coordinate_system import CoordinateSystem
             try:
                 cs = CoordinateSystem.from_dict(cs)

@@ -37,6 +37,7 @@ import os
 
 import numpy as np
 
+from pytec3d.materials import Conductor, CutLayer, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -50,11 +51,7 @@ H0 = 1.0 / MU0                                         # B0 = 1 T
 # 1. The model and its materials
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "ring_3D_tphi_000000.mfem_root"))
-model.data = Model.check_data({"materials": {
-    str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-    str(RING): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1e-6},
-    str(LAYER): {"domain": "CUT_LAYER", "mur": 1.0},
-}})
+model.assign({AIR: Material(), RING: Conductor(rho=1e-6), LAYER: CutLayer()})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The cut: the faces of the layer on the air get boundary elements (attribute 30); those of its top face z = 0.25

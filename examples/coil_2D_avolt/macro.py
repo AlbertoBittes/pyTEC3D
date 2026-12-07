@@ -10,7 +10,8 @@
 # field, and it is driven through one electric unknown shared by the whole cross-section (V, the voltage across its
 # out-of-plane length). The upper ring is a passive SOLID_CONDUCTOR (massive, no terminal): only eddy currents flow in
 # it. It shows:
-#   * how to read the model files and give the materials their properties (the model data);
+#   * how to read the model files and give the materials their properties (model.assign, pytec3d.materials: typed
+#     materials, stored as the model data);
 #   * the formulation, the order and the axisymmetry of the system;
 #   * a boundary condition on a boundary attribute (A_z = 0 on the external boundary);
 #   * the terminal of a conductor: one scalar unknown per material (V of material 23) - driven by its total current
@@ -59,6 +60,7 @@
 
 import os
 
+from pytec3d.materials import Conductor, Material, TerminalConductor
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -66,15 +68,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ACTIVE, PASSIVE, AIR = 23, 24, 21
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 1. The model: the mesh (the material of each element is its attribute) and the model data
+# 1. The model: the mesh (the material of each element is its attribute) and its materials
 #    The model is serial until it is loaded into a system; its materials are fixed from then on.
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "coil_2D_avolt_000000.mfem_root"))
-model.data = Model.check_data({"materials": {
-    str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-    str(ACTIVE): {"domain": "CIRCUIT_COUPLED_CONDUCTOR", "mur": 1.0, "rho": 1e-7},
-    str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1e-8},
-}})
+model.assign({AIR: Material(), ACTIVE: TerminalConductor(rho=1e-7), PASSIVE: Conductor(rho=1e-8)})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 2. The system: the formulation (the element type), the order, the out-of-plane length; loading distributes the

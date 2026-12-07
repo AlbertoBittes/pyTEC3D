@@ -104,7 +104,7 @@ Material and element data
      - ``volume`` (3D), :math:`2\pi\,\mathrm{radius}\,S\,t` (2D)
      - Volume of the whole coil.
    * - :math:`\mathsf{R}`
-     - the element frame (``set_coordinate_system``)
+     - the element frame (the material's orientation)
      - Rotation of the element coordinate system of a cell, in which its vector and tensor parameters are given.
 
 Discretization

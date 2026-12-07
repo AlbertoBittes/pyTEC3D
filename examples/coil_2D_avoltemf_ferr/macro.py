@@ -7,7 +7,7 @@
 # The stranded-coil analysis of coil_2D_avoltemf (read that macro first) with an iron frame around the two rings. The
 # coil inductance now depends on the saturation of the iron, and every step is solved with Newton's method. It shows:
 #   * a new material given to a set of elements (set_attribute: the elements' attribute is their material);
-#   * a nonlinear law of the model data (nonlinear_laws: a B-H curve on the iron's material) and a nonlinear system;
+#   * a nonlinear material (MagneticMaterial with a BHCurve: the formulation picks its B-H law) and a nonlinear system;
 #   * backward Euler (theta = 1), the most damped choice of the theta method.
 #
 # Geometry and mesh: as coil_2D_avoltemf (axisymmetric about y, 800 quadrilaterals; coil 23 at r = 0.5 m, z = -0.5 m;
@@ -25,6 +25,7 @@
 import os
 
 from pytec3d.circuit import Circuit
+from pytec3d.materials import BHCurve, Coil, Conductor, MagneticMaterial, Material
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -54,15 +55,12 @@ def rectangle(r: tuple[float, float], z: tuple[float, float]):
 model.set_attribute(IRON, on=rectangle((0.25, 0.75), (-0.75, 0.75)) - rectangle((0.4, 0.6), (-0.6, 0.6)))
 
 # the materials, and the B-H curve of the iron (the law replaces its mur; Newton's method on it)
-model.data = Model.check_data({"nonlinear_laws": {str(IRON): {"type": "bh_curve", "H": [h for h, _ in BH],
-                                                              "B": [b for _, b in BH]}},
-                               "materials": {
-    str(IRON): {"domain": "SOFT_MAGNETIC", "mur": 1.0},
-    str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-    str(COIL): {"domain": "STRANDED_COIL", "mur": 1.0, "cross_section": 0.04, "turns": 1000.0, "radius": 0.5,
-                "resistance": 50.0, "symmetry": 1.0, "T": [0.0, 0.0, 1.0]},
-    str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1e-8},
-}})
+model.assign({
+    IRON: MagneticMaterial(bh=BHCurve([h for h, _ in BH], [b for _, b in BH])),
+    AIR: Material(),
+    COIL: Coil(turns=1000, cross_section=0.04, resistance=50.0, radius=0.5, direction=(0.0, 0.0, 1.0)),
+    PASSIVE: Conductor(rho=1e-8),
+})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The coil in a circuit: a supply on its terminals, driving its current or its voltage (the mode switches between the

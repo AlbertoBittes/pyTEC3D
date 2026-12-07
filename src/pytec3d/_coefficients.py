@@ -18,7 +18,7 @@ The level is decided over all the ranks (``value`` is collective). The values ar
 model is loaded: its materials are fixed); a point value is *dynamic* when it reads an element load or a point override
 (a law): only those are re-evaluated by ``update`` - the coefficients of linear materials are computed once.
 
-Material properties are given in the elements' frame (selection.set_coordinate_system) and rotated to global before
+Material properties are given in the elements' frame (the material's orientation) and rotated to global before
 the expressions are evaluated (vector R v, tensor R T R^T): ``sigma[:, 2]`` is the global z column. A region in one
 Cartesian frame has one rotation (region values stay region values); a curvilinear frame, or several frames in a region,
 a rotation per element at its centre (evaluated once). The element loads (Js, ...) are in the elements' frame too:
@@ -133,6 +133,7 @@ class Coefficients:
         self._parameters = {r.attribute: model._region_parameters(r) for r in model._regions}
         #: The frame of each region's elements, by attribute (see :meth:`_frame`).
         self._frames: dict[int, tuple[str, Any]] = self._region_frames()
+        self._coil_directions()
         #: The values built, by (element type, text, attributes).
         self._values: dict[tuple, Value] = {}
         #: The matrices of the geometry built, by (element type, text).
@@ -508,22 +509,51 @@ class Coefficients:
         for a, ids in used.items():
             if ids in ([], [0]):
                 out[a] = ("constant", None)
-            elif len(ids) == 1 and isinstance(systems[ids[0]], CartesianCoordinateSystem):
-                out[a] = ("constant", np.asarray(systems[ids[0]].local_to_global_cart, dtype=float))
+            elif len(ids) == 1 and self._constant_rotation(systems[ids[0]]) is not None:
+                out[a] = ("constant", self._constant_rotation(systems[ids[0]]))
             else:
                 rotations = np.tile(np.eye(3), (model.mesh.GetNE(), 1, 1))
                 centres = model._spaces.element_centres()
-                for k in local[a]:
+                for k in ids:   # (every frame used over the ranks: a computed one solves collectively)
                     if k == 0:
                         continue
                     cs, rows = systems[k], np.nonzero((attributes == a) & (frames == k))[0]
-                    if isinstance(cs, CartesianCoordinateSystem):
-                        rotations[rows] = np.asarray(cs.local_to_global_cart, dtype=float)
+                    constant = self._constant_rotation(cs)
+                    if hasattr(cs, "element_matrices") and constant is None:   # (an orientation, a coil direction)
+                        rotations[rows] = cs.element_matrices(model, rows)
+                    elif len(rows) == 0:
+                        continue
+                    elif constant is not None:
+                        rotations[rows] = constant
                     else:
                         c = np.hstack([centres[rows], np.zeros((len(rows), 3 - centres.shape[1]))])
                         rotations[rows] = cs.local_to_global_matrices(c)
                 out[a] = ("elements", rotations)
         return out
+
+    def _coil_directions(self) -> None:
+        """The computed directions of the coils (materials with a ``direction``: _coil_direction.py): T replaced by
+        its point values on their regions (global coordinates, solenoidal). Collective."""
+        from ._coil_direction import CoilDirection
+        from .materials import ComputedDirection
+        model = self.model
+        coils = sorted(int(m) for m, p in model.data.get("materials", {}).items() if "direction" in p)
+        if not coils:
+            return
+        values = np.zeros((self.quadrature.size, 3))
+        for mid in coils:
+            spec = ComputedDirection(**dict(model.data["materials"][str(mid)]["direction"]))
+            values += CoilDirection(mid, spec).point_values(model, self.quadrature)
+        self.set_override("T", values, [r for r in model._regions if r.material in coils])
+
+    @staticmethod
+    def _constant_rotation(frame: Any) -> np.ndarray | None:
+        """The rotation of a frame that is the same everywhere (a Cartesian coordinate system, a Rotation), else
+        None."""
+        if isinstance(frame, CartesianCoordinateSystem):
+            return np.asarray(frame.local_to_global_cart, dtype=float)
+        constant = getattr(frame, "constant", None)
+        return None if constant is None else np.asarray(constant, dtype=float)
 
     def _point_input(self, etype: _library.ElementType, region: Region, leaf: str, idx: np.ndarray | None,
                      elems: np.ndarray) -> Callable[[], np.ndarray]:

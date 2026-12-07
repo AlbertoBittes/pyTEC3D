@@ -34,6 +34,7 @@ import os
 import numpy as np
 from mpi4py import MPI
 
+from pytec3d.materials import Conductor, CutLayer, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -48,13 +49,8 @@ RINGS = ((LOWER, LOWER_CUT, -0.25, 30, 31, 40), (UPPER, UPPER_CUT, 0.75, 32, 33,
 def analysis(connection: str) -> list[float]:
     """One analysis: "series" (one cut material) or "parallel" (one per layer); the DC currents of its cuts."""
     model = Model.read(os.path.join(HERE, "rings_3D_tphi_000000.mfem_root"))
-    model.data = Model.check_data({"materials": {
-        str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-        str(LOWER): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": RHO},
-        str(UPPER): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": RHO},
-        str(LOWER_CUT): {"domain": "CUT_LAYER", "mur": 1.0},
-        str(UPPER_CUT): {"domain": "CUT_LAYER", "mur": 1.0},
-    }})
+    model.assign({AIR: Material(), LOWER: Conductor(rho=RHO), UPPER: Conductor(rho=RHO), LOWER_CUT: CutLayer(),
+                  UPPER_CUT: CutLayer()})
     # the cut of each ring: its layer's faces on the air, its side (the top face) named; the ring's surface
     for ring, layer, top, faces, side, surface in RINGS:
         generated = model.generate_boundary(faces, around=model.elements.attribute(layer), other=AIR)

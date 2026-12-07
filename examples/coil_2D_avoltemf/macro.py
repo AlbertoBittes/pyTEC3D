@@ -42,6 +42,7 @@
 import os
 
 from pytec3d.circuit import Circuit
+from pytec3d.materials import Coil, Conductor, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -52,12 +53,11 @@ COIL, PASSIVE, AIR = 23, 24, 21
 # 1. The model and its materials
 # ---------------------------------------------------------------------------------------------------------------------
 model = Model.read(os.path.join(HERE, "coil_2D_avoltemf_000000.mfem_root"))
-model.data = Model.check_data({"materials": {
-    str(AIR): {"domain": "NON_CONDUCTING", "mur": 1.0},
-    str(COIL): {"domain": "STRANDED_COIL", "mur": 1.0, "cross_section": 0.04, "turns": 1000.0, "radius": 0.5,
-                "resistance": 50.0, "symmetry": 1.0, "T": [0.0, 0.0, 1.0]},
-    str(PASSIVE): {"domain": "SOLID_CONDUCTOR", "mur": 1.0, "rho": 1e-8},
-}})
+model.assign({
+    AIR: Material(),
+    COIL: Coil(turns=1000, cross_section=0.04, resistance=50.0, radius=0.5, direction=(0.0, 0.0, 1.0)),
+    PASSIVE: Conductor(rho=1e-8),
+})
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The coil in a circuit: a supply on its terminals, driving its current or its voltage (the mode switches between the

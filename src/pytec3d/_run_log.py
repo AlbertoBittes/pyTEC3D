@@ -27,7 +27,7 @@ import os
 import sys
 import time
 import weakref
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -296,9 +296,9 @@ class RunLog:
                 rows[r.material][2] += count
                 continue
             props = model._material(r.material)
-            law = laws.get(str(r.material))
             rows[r.material] = [r.material, r.domain, count, self._properties(props),
-                                law.get("type", "-") if law else "-", self._frames(model, frames.get(r.material, {0}))]
+                                self._law_names(model, laws.get(str(r.material))),
+                                self._frames(model, frames.get(r.material, {0}))]
         for row in rows.values():
             materials.row([row[0], row[1], f"{row[2]:,}", *row[3:]])
 
@@ -345,6 +345,21 @@ class RunLog:
         return np.stack([glo, ghi], axis=1)
 
     @staticmethod
+    def _law_names(model: Any, entries: Any) -> str:
+        """The laws of a material the formulation uses (an entry or a list of them; "-" for none)."""
+        from . import _library
+        if not entries:
+            return "-"
+        bindings = _library.Library.law_bindings()
+        names = []
+        for entry in entries if isinstance(entries, (list, tuple)) else [entries]:
+            name = str(entry.get("type", "-"))
+            b = bindings.get(name)
+            if b is None or b.element_types is None or model.element_type.name in b.element_types:
+                names.append(name)
+        return ", ".join(names) or "-"
+
+    @staticmethod
     def _frames(model: Any, indices: set[int]) -> str:
         """The frames of a material's elements: "global", or the type of each coordinate system (Model._frames)."""
         names = [("global" if k == 0 else type(model._coordinate_systems[k]).__name__.replace("CoordinateSystem", ""))
@@ -364,6 +379,9 @@ class RunLog:
         out = []
         for key, value in props.items():
             if key == "domain":
+                continue
+            if isinstance(value, Mapping):   # (an orientation, a computed direction: its kind / its attributes)
+                out.append(f"{key} = " + " ".join(f"{k} {v}" for k, v in value.items() if k != "matrix"))
                 continue
             a = np.asarray(value, dtype=float) if not isinstance(value, str) else None
             if a is None:

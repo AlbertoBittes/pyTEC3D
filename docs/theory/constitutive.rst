@@ -95,8 +95,8 @@ Element coordinate systems
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The vector and tensor parameters of a cell (``mur``, ``rho``, ``M``, the coil direction ``T``, the load ``Js``) are
-given in its element frame, the coordinate system given to its element by ``set_coordinate_system`` before the
-model is loaded (default: the global axes). With :math:`\mathsf{R}` the rotation from the local to the global axes at the centre of
+given in its element frame, the orientation of its material (:doc:`../user_manual/frames_and_periodicity`; default:
+the global axes). With :math:`\mathsf{R}` the rotation from the local to the global axes at the centre of
 the element, the element type uses
 
 .. math::
