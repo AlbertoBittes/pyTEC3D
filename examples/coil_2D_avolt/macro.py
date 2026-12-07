@@ -98,11 +98,6 @@ steps = [(1e-5, {"AMPS": 100.0}), (2e-5, {"V": 1e4})]
 comm = system.model.comm
 
 
-def mean(name: str, material: int, component: int | None = None) -> float:
-    """The mean of the element means of a material (system.values: those of this rank; summed over the ranks)."""
-    values = system.values(name, on=material, component=component)
-    return comm.allreduce(values.sum()) / comm.allreduce(values.size)
-
 
 for n, (time, drive) in enumerate(steps, start=1):
     system.point_load("AMPS", drive.get("AMPS"), instance=ACTIVE)   # (None: removed)
@@ -110,13 +105,12 @@ for n, (time, drive) in enumerate(steps, start=1):
     system.step(time, scheme)
     system.write_output(os.path.join("output", "coil_2D_avolt"))
 
-    # the currents of the two rings: the mean of the hoop current density Jt_z over the cross-section (its elements
-    # are equal) times its area, 0.2 m x 0.2 m. (system.integrate integrates over the volume: in axisymmetry it includes
-    # the 2 pi r of each point.) pyTEC3D's z is -phi: a current along +phi is negative.
-    currents = {material: mean("Jt", material, component=2) * 0.2 * 0.2 for material in (ACTIVE, PASSIVE)}
+    # the currents of the two rings: system.current, the net hoop current through a cross-section (the integral of
+    # Jt_z over the area, without the 2 pi r of the volume). pyTEC3D's z is -phi: a current along +phi is negative.
+    currents = {material: system.current(on=material) for material in (ACTIVE, PASSIVE)}
     # the terminal voltage: the scalar unknown V of the conductor, an output field like the others (one value per
     # element: the conductor's value on its elements - also in the output files)
-    voltage = mean("V", ACTIVE)
+    voltage = system.average("V", on=ACTIVE)
     if comm.rank == 0:
         print(f"step {n}, t = {time:g} s: active ring {currents[ACTIVE]:.6g} A, V = {voltage:.6g} V; "
               f"passive ring {currents[PASSIVE]:.6g} A")

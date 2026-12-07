@@ -271,12 +271,29 @@ Newmark built in. Loads are functions of time (`Js=lambda x, t: ...`, ramps, tab
   refuse (harmonic balance is another method).
 - New example coil_2D_harmonic (impedance sweep of the coil of coil_2D_avoltemf with its passive ring).
 
-## 8. Results
+## 8. Results (done)
 
 Derived fields in their natural spaces (B = curl A in RT exactly, H and J by L2 projection) instead of quadrature-point
 means; first-class functionals (flux linkage, Joule loss, magnetic energy, force and torque by Maxwell stress or
 virtual work, the circuit quantities); point probes on FindPoints. The examples stop computing a coil current as
 `mean(Jt) * S / N`.
+
+### Decisions (2026-12-07, taken autonomously; to review)
+
+- Functionals are System methods next to `values` / `probe` / `integrate` (one place for a script and a GUI to find
+  them): `joule_loss`, `magnetic_energy` (1/2 B . H: exact for linear materials, documented as the secant energy
+  otherwise), `lorentz_force` (int J x B) and `torque` (its moment about an axis), `current` (2D net current through
+  a cross-section). They check that the formulation has the output fields they read.
+- Forces on currents only, by J x B: exact for conductors and coils in air. Maxwell stress / virtual work for
+  magnetized iron need a surface integral or a mesh derivative - left open (the roadmap's item stays open there).
+- `integrate` gains `measure="area"` (2D without dl: a net current is not a volume integral in axisymmetry, where
+  `average(Jt) * S` is r-weighted) and the point coordinates `"x"` for functions (torques, moments).
+- `field(name)`: an MFEM ParGridFunction - B of a 3D edge A exactly curl A in RT (DiscreteLinearOperator with the
+  curl interpolator; the probed B agrees to round-off), DOF fields in their spaces, other output fields L2-projected
+  as in the output files. Kept as MFEM objects: the natural currency for further PyMFEM work and a future GUI.
+- Point probes were on GSLIB FindPoints already (`probe`, `PointLocator`).
+- Examples: no more `mean(Jt) * area`; `current`, `joule_loss` and `average` instead. coil_2D_harmonic's ring current
+  moved by 0.1 % (it was the r-weighted average); the other examples print the same digits.
 
 ## 9. Divergence-free sources
 

@@ -60,12 +60,12 @@ comm = system.model.comm
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The frequency sweep: one time-harmonic solve per frequency; the coil current phasor gives Z = U / I; the ring
-#    current: the integral of its hoop current density over the cross-section (z = -phi: along +phi is negative)
+#    current: System.current, the net current through its cross-section (z = -phi: along +phi is negative)
 # ---------------------------------------------------------------------------------------------------------------------
 for f in (0.01, 0.1, 1.0, 10.0, 100.0):
     system.solve_harmonic(f)
     current = system.phasor(lambda: system.coil(COIL).current)
-    ring = system.phasor(lambda: system.average("Jt", on=PASSIVE, component=2) * 0.04)
+    ring = system.phasor(lambda: system.current(on=PASSIVE))
     Z = U / current
     if comm.rank == 0:
         print(f"f = {f:6g} Hz: |I| = {abs(current):9.4g} A, Z = {Z.real:9.5g} + j {Z.imag:9.5g} Ohm "

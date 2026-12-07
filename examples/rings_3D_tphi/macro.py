@@ -92,7 +92,7 @@ def analysis(connection: str) -> list[float]:
             text = ", ".join(f"{c:.6g} A" for c in currents)
             print(f"{connection} step {n:2d}, t = {time:g} s: cut current(s) {text}")
     # DC: the Joule power of both rings and V I
-    power = system.integrate(lambda v: RHO * np.einsum("ij,ij->i", v["Jt"], v["Jt"]), on=[LOWER, UPPER], fields=("Jt",))
+    power = system.joule_loss(on=[LOWER, UPPER])
     supplied = VOLTAGE * sum(currents)
     if comm.rank == 0:
         print(f"{connection} DC: Joule power {power:.6g} W, V I = {supplied:.6g} W (ratio {power / supplied:.6f})")

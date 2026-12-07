@@ -1200,13 +1200,14 @@ class Readings:
             out[:, "xyz".index(b.component)] += PointLocator.probe(system.gridfunction(b.name), points)
         return out
 
-    def integral(self, values: np.ndarray, elements: np.ndarray) -> np.ndarray:
+    def integral(self, values: np.ndarray, elements: np.ndarray, with_dl: bool = True) -> np.ndarray:
         """The integral of point values over some local elements, summed over the ranks (the physical measure: 2D
         formulations with their out-of-plane measure dl - lz, or lz 2 pi r axisymmetric). Collective.
 
         Args:
             values: Shape (points, components): one row per quadrature point.
             elements: Mask of the local elements.
+            with_dl: 2D: times the out-of-plane measure (False: over the cross-section alone).
 
         Returns:
             Shape (components,).
@@ -1217,7 +1218,7 @@ class Readings:
         q = coefficients.quadrature
         weights = self.projection.weights.copy()
         etype = model.element_type
-        if etype.geometry == "planar":
+        if etype.geometry == "planar" and with_dl:
             dl = coefficients.value(etype, "dl", tuple(model._regions))
             if dl.level == "point":
                 weights *= np.asarray(dl.points).reshape(q.size)
@@ -1289,30 +1290,35 @@ def get_values_at(obj: Any, name: str, points: Any, component: int | str | None 
 
 
 def integrate(obj: Any, quantity: str | Callable[[dict[str, np.ndarray]], np.ndarray], fields: tuple[str, ...] = (),
-              component: int | None = None) -> Any:
+              component: int | None = None, measure: str = "volume") -> Any:
     """The integral over the selected elements of a system's solution field or block or output field, or of a
     function of fields (e.g. the loss density ``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``). Collective.
 
     Args:
         obj: The system.
-        quantity: A field, block or output field name, or a function of the point values of ``fields`` (by name)
-            giving one value or vector per point.
-        fields: The fields a function reads.
+        quantity: A field, block or output field name, or a function of the point values of ``fields`` (by name;
+            ``"x"``: the coordinates of the points) giving one value or vector per point.
+        fields: The fields a function reads (``"x"``: the coordinates).
         component: One component of a vector; None: all.
+        measure: ``"volume"`` (2D: with the out-of-plane measure dl), or ``"area"`` (2D: the cross-section alone - a
+            net current; 3D: the volume).
 
     Returns:
         A number, or a vector of the components.
     """
     readings = Readings.of(obj)
     q = readings.system.forms.coefficients.quadrature
+    if measure not in ("volume", "area"):
+        raise ValueError(f"integrate: measure {measure!r}: volume or area")
     if callable(quantity):
-        values = np.asarray(quantity({f: readings.point_values(f) for f in fields}), dtype=float)
+        values = np.asarray(quantity({f: q.coordinates if f == "x" else readings.point_values(f) for f in fields}),
+                            dtype=float)
     else:
         values = readings.point_values(quantity)
     values = values.reshape(q.size, -1)
     if component is not None:
         values = values[:, [int(component)]]
-    total = readings.integral(values, Selection.of(obj).masks["elem"])
+    total = readings.integral(values, Selection.of(obj).masks["elem"], with_dl=measure == "volume")
     return float(total[0]) if total.size == 1 else total
 
 

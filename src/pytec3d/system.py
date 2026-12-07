@@ -646,15 +646,17 @@ class System:
         return selection.get_values_at(self, name, points, component)
 
     def integrate(self, quantity: Any, on: Any = None, fields: tuple[str, ...] = (),
-                  component: int | None = None) -> Any:
+                  component: int | None = None, measure: str = "volume") -> Any:
         """The integral over elements of a DOF field or an output field, or of a function of the point values of
-        ``fields`` (``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``). Collective.
+        ``fields`` (``lambda v: (v["E"] * v["Jt"]).sum(axis=1)``; ``"x"``: the point coordinates). Collective.
 
         Args:
             quantity: A field name or a function.
             on: Elements (an Entities, a set name, attribute(s)); None: the whole model.
-            fields: The fields a function reads.
+            fields: The fields a function reads (``"x"``: the coordinates of the points, (n, 3)).
             component: One component of a vector; None: all.
+            measure: ``"volume"`` (2D: with the out-of-plane measure, lz or lz 2 pi r), or ``"area"`` (2D: over the
+                cross-section alone).
 
         Returns:
             A number, or a vector of the components.
@@ -663,7 +665,7 @@ class System:
         from .entities import Scope
         model = self._require_model()
         with Scope(model, _elements(model, model.elements if on is None else on)):
-            return selection.integrate(self, quantity, fields, component)
+            return selection.integrate(self, quantity, fields, component, measure)
 
     def average(self, quantity: Any, on: Any = None, fields: tuple[str, ...] = (),
                 component: int | str | None = None) -> Any:
@@ -678,6 +680,114 @@ class System:
         reference = fields[0] if fields else quantity
         volume = self.integrate(unit, on, (reference,))
         return self.integrate(quantity, on, fields, component) / volume
+
+    # ---- functionals ---------------------------------------------------------------------------------------------
+
+    def joule_loss(self, on: Any = None) -> float:
+        """The power dissipated by the currents, int E . J dV (W; 2D: per its out-of-plane measure, the whole ring
+        axisymmetric). Collective.
+
+        Args:
+            on: Elements (an Entities, a set name, attribute(s)); None: the whole model.
+        """
+        self._require_fields("joule_loss", ("E", "Jt"))
+        return self.integrate(lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), on, ("E", "Jt"))
+
+    def magnetic_energy(self, on: Any = None) -> float:
+        """The magnetic energy 1/2 int B . H dV (J): exact for linear materials; with a nonlinear law the integral of
+        H dB is not this (it is the energy of the secant permeability). Collective."""
+        self._require_fields("magnetic_energy", ("B", "H"))
+        return 0.5 * self.integrate(lambda v: np.einsum("ij,ij->i", v["B"], v["H"]), on, ("B", "H"))
+
+    def lorentz_force(self, on: Any) -> np.ndarray:
+        """The Lorentz force on the currents of elements, int J x B dV (N, a 3-vector): the force on a conductor or
+        a coil in the field (not on magnetized iron: Maxwell's stress tensor does that, not yet). Axisymmetric: the
+        axial component (y) is the net force; the radial one (x) the integral of the radial density (the hoop
+        stress's resultant over the revolution). Collective.
+
+        Args:
+            on: The elements (the conductor).
+        """
+        self._require_fields("lorentz_force", ("Jt", "B"))
+        return np.asarray(self.integrate(lambda v: np.cross(v["Jt"], v["B"]), on, ("Jt", "B")), dtype=float)
+
+    def torque(self, on: Any, axis: Any = (0.0, 0.0, 1.0), origin: Any = (0.0, 0.0, 0.0)) -> float:
+        """The torque of the Lorentz force about an axis, axis . int (x - origin) x (J x B) dV (N m). Collective.
+
+        Args:
+            on: The elements.
+            axis: The axis direction (normalized here).
+            origin: A point of the axis.
+        """
+        self._require_fields("torque", ("Jt", "B"))
+        a = np.asarray(axis, dtype=float)
+        a = a / np.linalg.norm(a)
+        o = np.asarray(origin, dtype=float)
+
+        def density(v: dict[str, np.ndarray]) -> np.ndarray:
+            return np.cross(v["x"] - o, np.cross(v["Jt"], v["B"])) @ a
+        return float(self.integrate(density, on, ("x", "Jt", "B")))
+
+    def current(self, on: Any) -> float:
+        """The net out-of-plane current of 2D elements, int J_z dA over their cross-section (A; axisymmetric: the hoop
+        current, along -phi - pyTEC3D's z). Collective.
+
+        Args:
+            on: The elements (a conductor's cross-section).
+
+        Raises:
+            ModelError: A 3D model (a current needs a cross-section surface there; a coil: :meth:`coil`).
+        """
+        if self._require_model().mesh.Dimension() != 2:
+            raise ModelError("current: 2D only (3D: through a surface - not yet; a stranded coil: System.coil)")
+        self._require_fields("current", ("Jt",))
+        return float(self.integrate("Jt", on, component=2, measure="area"))
+
+    def field(self, name: str) -> Any:
+        """A field of the state as an MFEM grid function in its natural space (a new one): a DOF field or block in its
+        own space; ``B`` of an edge A (3D) exactly as curl A in the Raviart-Thomas space of the same order; another
+        output field L2-projected element by element on the discontinuous space of the model order (as the output
+        files; a vector: three components ordered by nodes). Collective.
+
+        Raises:
+            ModelError: If the name is neither a DOF field or block nor an output field.
+        """
+        from .selection import Readings
+        model = self._require_model()
+        layout = self.layout
+        if name in [b.name for b in layout.blocks]:
+            return self.gridfunction(name)
+        if name in layout.fields and len(layout.field_blocks(name)) == 1:
+            return self.gridfunction(layout.field_blocks(name)[0].name)
+        a = layout.fields.get("A")
+        if name == "B" and a is not None and a.fec == "ND" and model.mesh.Dimension() == 3:
+            rt = model._spaces.space("rt", self.order - 1)
+            curl = mfem.ParDiscreteLinearOperator(a.fes, rt)
+            curl.AddDomainInterpolator(mfem.CurlInterpolator())
+            curl.Assemble()
+            curl.Finalize()
+            out = mfem.ParGridFunction(rt)
+            curl.Mult(self.gridfunction(layout.field_blocks("A")[0].name), out)
+            out._kept = curl   # (PyMFEM does not keep it alive; the space is the model's)
+            return out
+        if name not in model.element_type.output_fields:
+            raise ModelError(f"{name}: neither a DOF field or block nor an output field of {model.element_type.name}")
+        readings = Readings.of(self)
+        values = readings.point_values(name)
+        l2 = readings.projection.l2
+        n = 3 ** model.element_type.output_fields[name].rank
+        fes = l2 if n == 1 else mfem.ParFiniteElementSpace(model.mesh, l2.FEColl(), n, mfem.Ordering.byNODES)
+        out = mfem.ParGridFunction(fes)
+        out.GetDataArray()[:] = readings.projection.project(values).reshape(-1)
+        out._kept = fes
+        return out
+
+    def _require_fields(self, what: str, names: tuple[str, ...]) -> None:
+        """Check the formulation has the output fields a functional reads."""
+        fields = self._require_model().element_type.output_fields
+        missing = [n for n in names if n not in fields]
+        if missing:
+            raise ModelError(f"{what}: {self.element_type.name} has no output field {', '.join(missing)}")
 
     def coil(self, material: int) -> CoilState:
         """The state of a stranded coil (a material of the STRANDED_COIL domain): its current, the flux it links, its

@@ -133,8 +133,8 @@ for n, t in enumerate(system.march(dt * np.arange(1, steps + 1), BackwardEuler()
     i_t = current(t)
     if n % 10 == 0:
         system.write_output(os.path.join("output", "wire_2D_tphi"))
-    loss.append(system.integrate(lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), fields=("E", "Jt")) * dt)
-    net = system.integrate("Jt", on=WIRE, component=2)            # (planar, lz = 1: the integral over the section)
+    loss.append(system.joule_loss() * dt)
+    net = system.current(on=WIRE)                                 # (the net current through the section)
     iterations = system.newton_info.iterations
     if comm.rank == 0 and n % 10 == 0:
         print(f"step {n:3d}, t = {t:5.1f} s: I = {net:10.2f} A (imposed {i_t:10.2f}), {iterations} Newton iterations")

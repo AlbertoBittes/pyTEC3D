@@ -85,11 +85,6 @@ scheme = BackwardEuler()   # (the theta method, theta = 1)
 comm = system.model.comm
 
 
-def mean(name: str, material: int) -> float:
-    """The mean over the elements of a material of an output field (one value per element; summed over the ranks)."""
-    values = system.values(name, on=material, component=2 if name == "Jt" else None)
-    return comm.allreduce(values.sum()) / comm.allreduce(values.size)
-
 
 for n, (time, mode, value) in enumerate([(1e-5, "current", 100.0), (2e-5, "voltage", 1e4)], start=1):
     if mode == "current":
@@ -98,10 +93,10 @@ for n, (time, mode, value) in enumerate([(1e-5, "current", 100.0), (2e-5, "volta
         circuit.set_voltage("supply", value)
     system.step(time, scheme)
     system.write_output(os.path.join("output", "coil_2D_avoltemf_ferr"))
-    # the coil's current, terminal voltage U = R I + EMF and EMF (System.coil); the passive ring's current (the mean of
-    # Jt times the area; z = -phi: a current along +phi is negative)
+    # the coil's current, terminal voltage U = R I + EMF and EMF (System.coil); the passive ring's current
+    # (System.current: the net current through its cross-section; z = -phi: a current along +phi is negative)
     coil = system.coil(COIL)   # (collective: on every rank)
-    passive_current = mean("Jt", PASSIVE) * 0.04
+    passive_current = system.current(on=PASSIVE)
     if comm.rank == 0:
         print(f"step {n}, t = {time:g} s: coil I = {coil.current:.6g} A, U = {coil.voltage:.6g} V, "
               f"EMF = {coil.emf:.6g} V; passive ring {passive_current:.6g} A")
