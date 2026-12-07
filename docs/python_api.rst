@@ -11,6 +11,7 @@ The public modules of the package ``pytec3d``. The modules whose names start wit
    pytec3d.formulations
    pytec3d.system
    pytec3d.transient
+   pytec3d.weakform
    pytec3d.entities
    pytec3d.geometry
    pytec3d.selection

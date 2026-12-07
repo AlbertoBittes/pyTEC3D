@@ -16,3 +16,4 @@ together.
    system
    outputs
    element_library
+   weak_forms

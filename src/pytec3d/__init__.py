@@ -6,6 +6,8 @@
   :class:`~pytec3d.formulations.TPhi`, :class:`~pytec3d.formulations.ReducedPhi`; also exported here);
 * :mod:`pytec3d.transient` - the time schemes (Static, Theta, BackwardEuler, Newmark) and the time histories of the
   analysis data (Ramp, Table, Sine, ...: ``system.step``, ``system.march``);
+* :mod:`pytec3d.weakform` - formulations written in Python (WeakForm: the definition of an element type, parsed
+  like the library's JSON ones);
 * :mod:`pytec3d.model` - :class:`~pytec3d.model.Model`, the mesh, its arrays and the model data;
 * :mod:`pytec3d.materials` - typed materials (Material, Conductor, Coil, ...), their orientations, coil directions and
   nonlinear laws (``model.assign``; also exported here);

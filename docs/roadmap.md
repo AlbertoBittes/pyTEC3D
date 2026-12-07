@@ -321,11 +321,27 @@ sub-solve (Elem13's Hs points that way).
   its vertices (its geometry is in its nodes), so vertex-based normals were wrong next to the seam - fixed also in the
   cut faces of `ComputedDirection` (a cut on the seam would have been mis-oriented).
 
-## 10. Python weak-form front end
+## 10. Python weak-form front end (first part done)
 
 Formulations written as Python term objects instead of JSON strings with domain filters and hand-written tangents
 (`K_t`, `C_t`, `M_t`): the tangent comes from the law (dH/dB of the B-H curve). The lowering table (quantity pair ->
 stock integrator) stays; only the front end changes. Last, once the formulations have settled.
+
+### Decisions (2026-12-07, taken autonomously; to review)
+
+- `pytec3d.weakform.WeakForm`: a Python builder of the SAME definition the JSON library holds (constants,
+  parameters, loads, expressions, fields, kernels by form, outputs, fluxes, point loads), parsed by the library's own
+  Parser (same checks, same lowering) into an ElementType the systems take. Operands are objects (`grad(V)`,
+  `curl(A)`, `div(B)`); coefficients stay NumPy strings - the parser's expression machinery (ranks, numba kernels)
+  works on them, and a symbolic layer would duplicate it.
+- `WeakForm.from_library("Elem8", name=...)` copies a resolved library type to change it; `definition()` gives the
+  JSON entry back. Names of their own (not `Elem<index>`), index -1.
+- Not done (open): tangents derived from the laws (dH/dB of a B-H curve; today `K_t` kernels are written, or fall
+  back to the secant), which needs a symbolic derivative of the coefficient expressions; replacing the JSON library
+  by Python modules (the JSON stays the source of the shipped formulations: the docs page is generated from it);
+  laws bound by type name do not attach to a new formulation (nonlinear_laws.json lists types by name).
+- Tested: Elem13 rebuilt term by term equals its JSON definition; a new electrostatics formulation (H1 V, eps grad V
+  . grad v) gives the exact uniform field; a library type extended without touching the library's copy.
 
 ## 11. More of MFEM
 
