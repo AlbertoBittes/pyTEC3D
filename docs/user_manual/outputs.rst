@@ -7,7 +7,7 @@ Output files
 ``system.write_output(name, directory="output", format="paraview", fields=None, precision="single", compression=1)``
 writes the current state as the next cycle of a data collection: ``paraview`` (``output/<name>/<name>.pvd``, high-order
 VTU cells, binary, zlib) or ``visit`` (MFEM meshes and grid functions; VisIt, GLVis). Written are the DOF fields in
-their own spaces (``A``, ``T``, ``PHI``, ...), the scalar unknowns per material (``V``, ``VOLT``, ``EMF``, ``ICUT``: one
+their own spaces (``A``, ``T``, ``PHI``, ...), the scalar unknowns per material (``V``, ``ICOIL``, ``ICUT``: one
 value per element) and the output fields of the formulation (``B``, ``H``, ``E``, ``Jt``, ...: L2-projected element by
 element, discontinuous, no averaging).
 
@@ -37,7 +37,8 @@ times the out-of-plane length, in 2D axisymmetric times 2 pi r.
 
 .. code-block:: python
 
-   volt = system.average("VOLT", on=23)                       # the coil's terminal voltage
+   coil = system.coil(23)                                     # its current, EMF, terminal voltage
+   print(coil.current, coil.emf, coil.voltage, coil.linkage)
    b = system.probe("B", np.array([[0.0, 6e-3]]))
    loss = system.integrate(lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), fields=("E", "Jt"))
 

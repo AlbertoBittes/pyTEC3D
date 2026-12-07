@@ -49,7 +49,7 @@ element of these regions touches are inactive.
   (V of the 3D A-V formulations: a few percent of its space). An ND or RT field keeps its whole space - hypre's AMS and
   ADS build their auxiliary spaces from it - with its inactive DOFs fixed to zero.
 
-* **Scalar unknowns** (VOLT, EMF, a 2D conductor's V, a cut's ICUT): one unknown per instance, a material. Their
+* **Scalar unknowns** (a coil's ICOIL, a 2D conductor's V, a cut's ICUT): one unknown per instance, a material. Their
   kernels are assembled on the L2 space of order 0 (one value per element) and reduced by the prolongation
   :math:`\mathsf{P}` (element -> its material's unknown): the blocks :math:`\mathsf{P}^T A\,\mathsf{P}`, the
   right-hand side :math:`\mathsf{P}^T b`. The unknowns live on the first rank.

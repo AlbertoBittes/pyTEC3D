@@ -15,10 +15,10 @@
   are restricted to the unknowns (``Block.restrict``, ``Block.restrict_dofs``). An ND / RT field keeps its whole space
   (hypre's AMS / ADS build their auxiliary spaces from it): its inactive DOFs are fixed to zero like homogeneous
   Dirichlet DOFs (``Block.inactive_tdofs``).
-* Scalar DOFs (the library flag ``"scalar": true``: VOLT, EMF of stranded coils, V of circuit-coupled conductors): one
-  unknown per instance, an instance being a material of the field's domain (each coil its own material). The forms
-  are assembled on the L2 space of order 0 (one value per element) and reduced by the prolongation P
-  (``FieldLayout.prolongation``: element -> its material's unknown, 0 / 1): the block matrices P_t^T A P_u, the
+* Scalar DOFs (the library flag ``"scalar": true``: the current ICOIL of stranded coils, V of circuit-coupled
+  conductors): one unknown per instance, an instance being a material of the field's domain (each coil its own
+  material). The forms are assembled on the L2 space of order 0 (one value per element) and reduced by the prolongation
+  P (``FieldLayout.prolongation``: element -> its material's unknown, 0 / 1): the block matrices P_t^T A P_u, the
   right-hand side P^T b, the field x = P y. The unknowns are owned by the first rank, in increasing material order
   (``FieldLayout.instances``).
 * Carried scalar DOFs (``"carrier"``: ICUT, the current of a cut layer, carried by T): in the layer T = I grad(zeta)
@@ -229,7 +229,10 @@ class BlockLayout:
         if getattr(model, "_circuit", None) is not None:   # the circuit's unknowns, on the first rank
             from .circuit import CircuitBlock
             #: The circuit's unknowns (None without a circuit).
-            self.circuit = CircuitBlock(model._circuit)
+            current_coils = frozenset(m for spec in model.element_type.point_loads.values()
+                                      if spec.quantity == "voltage" and spec.field in self.fields
+                                      for m in self.fields[spec.field].instances)
+            self.circuit = CircuitBlock(model._circuit, current_coils)
             size = self.circuit.size if model.comm.Get_rank() == 0 else 0
             field = FieldLayout(CircuitBlock.NAME, "circuit", (), (), None, np.zeros(0, dtype=bool),
                                 np.zeros(0, dtype=np.int32))

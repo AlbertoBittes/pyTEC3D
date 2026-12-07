@@ -157,6 +157,8 @@ class Outputs:
                     term = x
                 elif x is None:
                     term = c
+                elif t.product == "@" and c.shape[1] == 3:   # a vector dotted with a vector
+                    term = np.einsum("ni,ni->n", c, x)[:, None]
                 elif t.product == "@":
                     term = np.einsum("nij,nj->ni", c.reshape(len(idx), 3, 3), x)
                 else:   # a scalar times a field, or a vector times a scalar: (n, 1) * (n, k), (n, 3) * (n, 1)

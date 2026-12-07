@@ -37,7 +37,8 @@ after ``inherits`` is resolved section by section) - declares:
 * ``point_loads``: the loads concentrated on a DOF that the analysis may impose (``set_point_load``), by name:
   ``{"AMPS": {"field": "V", "sign": 1, "description": ...}}`` - ``sign * value`` added to the right-hand side: on an
   H1 field at the selected vertices (the vertex DOF: the H1 bases are nodal; a vector field takes a vector, its
-  component per block), on scalar DOFs at an instance (a material: ``CURR`` the current of a coil);
+  component per block), on scalar DOFs at an instance (a material: ``U`` the terminal voltage of a coil;
+  ``"quantity": "voltage"``, default ``"current"``);
 * ``law_inputs``: an output field as the nonlinear laws read it, redefined on some domains (the same syntax, by domain
   only; the output field elsewhere): the reversible flux density B - mu0 M of a magnet (B = B_rev(H) + mu0 M, M the
   remanent magnetization), the argument of its reluctivity law, not B itself.
@@ -473,7 +474,7 @@ class BoundaryFlux:
 class PointLoad:
     """A load concentrated on a DOF (``point_loads``): ``sign * value`` in the right-hand side of a field."""
 
-    #: Its name (``AMPS``, ``CURR``).
+    #: Its name (``AMPS``, ``U``).
     name: str
     #: The DOF field it loads: H1 (at vertices) or scalar DOFs (at instances).
     field: str
@@ -483,6 +484,10 @@ class PointLoad:
     description: str
     #: The rank of the value: 0, or 1 for a vector H1 field (a component per block).
     rank: int = 0
+    #: What the value is: "current" (into the DOF's row: AMPS, a 2D conductor's net current) or "voltage" (the
+    #: right-hand side of an instance's voltage equation: U, a coil's terminal voltage). A circuit connects an instance
+    #: through it: a current instance's unknown is its voltage, a voltage instance's unknown its current.
+    quantity: str = "current"
 
 
 @dataclass
@@ -948,12 +953,17 @@ class Parser:
         for name, spec in self.d.get("point_loads", {}).items():
             spec = spec or {}
             where = f"{self.where}: point load '{name}'"
-            unknown = set(spec) - {"field", "sign", "description"}
+            unknown = set(spec) - {"field", "sign", "description", "quantity"}
             if unknown:
                 raise LibraryError(f"{where}: unknown keys {sorted(unknown)}")
+            quantity = spec.get("quantity", "current")
+            if quantity not in ("current", "voltage"):
+                raise LibraryError(f"{where}: quantity 'current' or 'voltage', not {quantity!r}")
             f = self.t.dof_fields.get(spec.get("field"))
             if f is None:
                 raise LibraryError(f"{where}: field {spec.get('field')!r} is not a DOF field of the type")
+            if quantity == "voltage" and not f.scalar:
+                raise LibraryError(f"{where}: a voltage loads scalar DOFs (an instance's equation)")
             if not (f.scalar or (f.fec == "H1" and f.rank <= 1)):
                 raise LibraryError(f"{where}: on H1 (scalar or vector) fields or scalar DOFs (an {f.fec} field has no "
                                    f"vertex DOFs)")
@@ -961,7 +971,7 @@ class Parser:
             if sign not in (1, -1):
                 raise LibraryError(f"{where}: sign 1 or -1")
             self.t.point_loads[name] = PointLoad(name, f.name, int(sign), str(spec.get("description", "")),
-                                                 1 if f.fec == "H1" and f.rank == 1 else 0)
+                                                 1 if f.fec == "H1" and f.rank == 1 else 0, quantity)
 
     def _components(self, rank: int, given: list[str] | None, where: str) -> tuple[str, ...]:
         """The active components of an H1 / L2 field: those given (checked), or all of them by default."""
@@ -1198,8 +1208,8 @@ class Parser:
         for t in out:
             rc = self.t.symbol_rank(t.coeff) if t.coeff is not None else None
             ro = self._operand_rank(t.operand, where) if t.operand is not None else None
-            if t.product == "@":
-                r = 1 if (rc == 2 and ro == 1) else None
+            if t.product == "@":   # a matrix times a vector, or a vector dotted with a vector
+                r = 1 if (rc == 2 and ro == 1) else (0 if (rc == 1 and ro == 1) else None)
             elif t.product == "*":
                 r = ro if rc == 0 else (rc if ro == 0 else None)
             else:

@@ -1,5 +1,5 @@
 """Loads and values concentrated on DOFs (pytec3d._dof_loads, selection.set_point_load / set_dof_value): the old AMPS
-and CURR - at vertices of an H1 field, at instances of scalar DOFs - and fixed scalar DOFs; exact solves, serial and
+and U - at vertices of an H1 field, at instances of scalar DOFs - and fixed scalar DOFs; exact solves, serial and
 parallel."""
 
 import numpy as np
@@ -72,31 +72,32 @@ def _coil_system(**kw):
     return system
 
 
-def test_curr_drives_a_coil():
-    """CURR at the coil (material 2), static: VOLT = CURR R / symmetry, EMF = 0; the field of its current."""
+def test_current_drives_a_coil():
+    """The coil's current ICOIL fixed (material 2), static: Jt = turns / S ICOIL in the coil; the field of its
+    current."""
     current = 5.0
     system = _coil_system()
-    sel.set_point_load(system, "CURR", current, material=2)
+    system.fix("ICOIL", current, instance=2)
     _static(system)
-    assert np.allclose(_scalar(system, "VOLT"), [current * COIL["resistance"] / COIL["symmetry"]])
-    assert np.allclose(_scalar(system, "EMF"), [0.0], atol=1e-12)
-    B = sel.get_values_at(system, "B", np.array([[0.5, 0.5]]))
-    assert np.abs(B).max() > 0.0
+    assert np.allclose(_scalar(system, "ICOIL"), [current])
+    jt = system.probe("Jt", np.array([[0.25, 0.5]]), component=2)
+    assert np.isclose(jt[0], COIL["turns"] / COIL["cross_section"] * current)
+    assert np.abs(system.probe("B", np.array([[0.5, 0.5]]))).max() > 0.0
     system.close()
 
 
-def test_dof_value_drives_a_coil():
-    """VOLT fixed at the coil (a voltage drive), static: Jt = turns / (S R) (VOLT - EMF), EMF = 0."""
+def test_voltage_drives_a_coil():
+    """The terminal voltage U at the coil (a point load on its voltage equation R ICOIL + EMF = U), static: EMF = 0,
+    ICOIL = U / R; removed: no drive, no current."""
     U = 4.0
     system = _coil_system()
-    sel.set_dof_value(system, "VOLT", U, material=2)
+    system.point_load("U", U, instance=2)
     _static(system)
-    assert np.allclose(_scalar(system, "VOLT"), [U])
-    jt = sel.get_values_at(system, "Jt", np.array([[0.25, 0.5]]))
-    assert np.isclose(float(np.ravel(jt)[-1]), COIL["turns"] / (COIL["cross_section"] * COIL["resistance"]) * U)
-    sel.set_dof_value(system, "VOLT", None, material=2)   # freed: no drive, no current
+    assert np.allclose(_scalar(system, "ICOIL"), [U / COIL["resistance"]])
+    assert np.isclose(system.integrate("emf_density"), 0.0, atol=1e-12)
+    system.point_load("U", None, instance=2)
     _static(system)
-    assert np.allclose(_scalar(system, "VOLT"), [0.0], atol=1e-12)
+    assert np.allclose(_scalar(system, "ICOIL"), [0.0], atol=1e-12)
     system.close()
 
 
@@ -120,11 +121,11 @@ def test_errors():
     with pytest.raises(ModelError, match="no point load 'X'"):
         sel.set_point_load(system, "X", 1.0, material=2)
     with pytest.raises(ModelError, match="material=None is not one of its instances"):
-        sel.set_point_load(system, "CURR", 1.0)
+        sel.set_point_load(system, "U", 1.0)
     with pytest.raises(ModelError, match="material=1 is not one of its instances"):
-        sel.set_point_load(system, "CURR", 1.0, material=1)
+        sel.set_point_load(system, "U", 1.0, material=1)
     with pytest.raises(ModelError, match="a number at an instance"):
-        sel.set_point_load(system, "CURR", [1.0, 2.0], material=2)
+        sel.set_point_load(system, "U", [1.0, 2.0], material=2)
     with pytest.raises(ModelError, match="not a scalar DOF field"):
         sel.set_dof_value(system, "A", 1.0, material=2)
     system.close()
@@ -199,7 +200,7 @@ def test_dof_value_errors():
         sel.set_dof_value(model, "V", 0.0, material=2, location="elem")
     system = _coil_system()
     with pytest.raises(ModelError, match="fixed at an instance"):
-        sel.set_dof_value(system, "VOLT", 1.0, location="elem")
+        sel.set_dof_value(system, "ICOIL", 1.0, location="elem")
     system.close()
     sel.select_attribute(model, 2)
     sel.set_dof_value(model, "A", 0.0, location="elem")

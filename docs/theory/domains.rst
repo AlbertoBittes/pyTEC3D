@@ -91,8 +91,8 @@ and fixed values of ``V`` at vertices, or the boundary flux ``J_in``).
 
 **Stranded coil.** A winding of many thin insulated turns: the current density is uniform over its cross-section,
 :math:`\mathbf{J}=(N/S)\,i\,\mathbf{T}`, and the current :math:`i` follows from the circuit equation
-:math:`\mathrm{VOLT}=R\,i+\mathrm{EMF}`. The circuit unknowns ``VOLT`` (terminal voltage) and ``EMF`` (induced voltage)
-are reserved to this domain (:ref:`theory-stranded-coil`).
+:math:`U=R\,i+\mathrm{EMF}` with the terminal voltage :math:`U`. The coil's current ``ICOIL`` is the unknown of
+this domain (:ref:`theory-stranded-coil`).
 
 Unknowns of each domain
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -117,8 +117,8 @@ Unknowns of each domain
      - :math:`A_z`
      - :math:`\mathbf{A}`, :math:`V`, load ``AMPS``
    * - ``STRANDED_COIL``
-     - :math:`A_z`, ``VOLT``, ``EMF``, load ``CURR``
-     - :math:`\mathbf{A}`, ``VOLT``, ``EMF``, load ``CURR``
+     - :math:`A_z`, ``ICOIL``, load ``U``
+     - :math:`\mathbf{A}`, ``ICOIL``, load ``U``
 
 The scalar-potential element types (:ref:`theory-potentials`) take a subset of the domains:
 
@@ -144,7 +144,7 @@ The scalar-potential element types (:ref:`theory-potentials`) take a subset of t
 
 ``CIRCUIT_COUPLED_CONDUCTOR`` and ``STRANDED_COIL`` are not domains of these types.
 
-In the time-integrated element types (Elem2, Elem3, Elem11) the electric unknowns :math:`V`, ``VOLT`` and ``EMF`` are replaced
+In the time-integrated element types (Elem2, Elem3, Elem11) the electric unknowns :math:`V` and ``ICOIL`` are replaced
 by their time integrals (:ref:`theory-timint`). Each element type lists the domains it accepts (``"domains"`` in
 ``element_types.json``); a model with a material whose domain the element type does not have is rejected when it
 is loaded.

@@ -13,7 +13,7 @@ Unknowns and currents
 
 * :math:`\mathbf{A}` on the whole model;
 * :math:`V` in the solid conductors (``SOLID_CONDUCTOR``), point load ``AMPS`` at vertices, boundary flux ``J_in``;
-* ``VOLT`` and ``EMF`` in the stranded coils, the point load ``CURR`` of a coil (:ref:`theory-stranded-coil`).
+* the current ``ICOIL`` of each stranded coil, the point load ``U`` (its terminal voltage) (:ref:`theory-stranded-coil`).
 
 .. list-table::
    :header-rows: 1
@@ -28,7 +28,7 @@ Unknowns and currents
    * - ``SOLID_CONDUCTOR``
      - :math:`-\sigma\,(\partial_t\mathbf{A}+\nabla V)`
    * - ``STRANDED_COIL``
-     - :math:`n\,\mathbf{T}\,(\mathrm{VOLT}-\mathrm{EMF})=(N/S)\,i\,\mathbf{T}`
+     - :math:`(N/S)\,i\,\mathbf{T}`
 
 In 3D a massive conductor always has the potential :math:`V`: charge conservation is part of the problem, and a
 conductor with terminals is a solid conductor where currents are injected (``AMPS``, ``J_in``) or potentials fixed.
@@ -66,7 +66,7 @@ Only the tangential component is continuous across faces, which is what the phys
 component to be continuous too, and converge to a wrong field at the re-entrant corners and edges of iron; pyTEC3D
 has no such type.) There is no gauge term and no tree: the solver handles the gradient part of :math:`\mathbf{A}`
 (:ref:`theory-gauge`). Any mesh MFEM reads will do (tetrahedra, hexahedra, wedges, pyramids, of any geometric order),
-:math:`V`, VOLT and EMF at the model order.
+:math:`V` at the model order, ICOIL one scalar per coil.
 
 The shape functions on a cell are those of the reference cell mapped by the geometric Jacobian :math:`J_e` (the
 covariant map :math:`\mathbf{W}=J_e^{-T}\hat{\mathbf{W}}` for edge functions, with

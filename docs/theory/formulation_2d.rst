@@ -59,7 +59,7 @@ so that the 3D expression :math:`\mathbf{E}=-\partial_t\mathbf{A}-\nabla V` hold
 scalar unknown per conductor, its material (:doc:`../user_manual/circuits_and_cuts`): its test function is 1 on the
 conductor's cross-section.
 
-**Coil unknowns** (``STRANDED_COIL``): ``VOLT`` and ``EMF``, one scalar unknown each per coil
+**Coil unknown** (``STRANDED_COIL``): its current ``ICOIL``, one scalar unknown per coil
 (:ref:`theory-stranded-coil`).
 
 Current density
@@ -80,7 +80,7 @@ Current density
    * - ``CIRCUIT_COUPLED_CONDUCTOR``
      - :math:`\sigma\,(V/L-\partial_tA_z)`
    * - ``STRANDED_COIL``
-     - :math:`n\,T_z\,(\mathrm{VOLT}-\mathrm{EMF})=(N/S)\,i\,T_z`
+     - :math:`(N/S)\,i\,T_z`
 
 with :math:`\sigma` the out-of-plane conductivity :math:`\sigma_{zz}`. A 2D solid conductor needs no unknown: its
 net current is whatever the induction drives (in a planar model, the current of an infinitely long bar whose ends are
@@ -171,4 +171,4 @@ Notes
 * Element fields: ``B``, ``H`` (nodal and element) and ``Jt`` (element, the table above). The constant part of
   ``Jt`` (``Js`` of a stranded conductor) is evaluated at every output from the current loads.
 * The time-integrated variant ``Elem2 / Elem3`` uses :math:`v=\int V dt` for the circuit-coupled conductors and
-  the time integrals of VOLT and EMF for the coils (:ref:`theory-timint`).
+  the time integral of ICOIL (the charge) for the coils (:ref:`theory-timint`).

@@ -37,16 +37,15 @@ Jacobian
    (K_\nu)_{ij} = \int_{\Omega_\text{nl}}\nabla\times\boldsymbol\phi_i\cdot\nu_t(\mathbf{B}_h)\,\nabla\times\boldsymbol\phi_j,
 
 with the differential reluctivity :math:`\nu_t` of :doc:`constitutive`. In the blocks of the fields
-:math:`(\mathbf{A},V,\mathrm{VOLT},\mathrm{EMF})` of a model with conductors and coils:
+:math:`(\mathbf{A},V,i)` (``ICOIL``) of a model with conductors and coils:
 
 .. math::
 
    \mathbf{J} =
    \begin{bmatrix}
-   K_\nu(\mathbf{B}) + K_{AA}^\text{lin} + c_v\, C_{AA} & K_{AV} & K_{AU} & -K_{AU} \\
-   c_v\, C_{VA} & K_{VV} & 0 & 0 \\
-   c_v\,s\,K_{AU}^T & 0 & s\,K_{UU} & 0 \\
-   -c_v\, K_{AU}^T & 0 & 0 & -K_{UU}
+   K_\nu(\mathbf{B}) + K_{AA}^\text{lin} + c_v\, C_{AA} & K_{AV} & K_{AI} \\
+   c_v\, C_{VA} & K_{VV} & 0 \\
+   c_v\,s\,K_{AI}^T & 0 & -R
    \end{bmatrix},
 
 where only the first block depends on the state. With the time-integrated unknowns (Elem2, Elem3, Elem11) the coupling blocks

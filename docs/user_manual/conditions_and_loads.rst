@@ -19,7 +19,7 @@ value ``None``) frees them. What is fixed depends on the target:
   0`` in the conductors of a static step, freed for the transient ones; a coil as T fixed on its edges;
 * **vertices**: the vertex DOFs of an H1 field - a gauge (``V = 0`` at one vertex, ``PHI = 0`` inside a conductor),
   one value or one per vertex;
-* ``instance=``: the scalar unknown of a material - a coil's ``VOLT``, a cut's ``ICUT``, the 2D ``V`` of a conductor.
+* ``instance=``: the scalar unknown of a material - a coil's current ``ICOIL``, a cut's ``ICUT``, the 2D ``V`` of a conductor.
 
 The value is a number, a vector, or a vectorized function of the coordinates ``(n, dim) -> values``. DOFs fixed on
 elements, vertices or instances win over the boundary conditions.
@@ -59,14 +59,16 @@ Point loads
 
 ``system.point_load(name, value, on=None, instance=None)`` puts a load on DOFs (the element library's *point loads*):
 
-* at the scalar unknown of a material (``instance=``): ``CURR``, the current of a stranded coil; ``AMPS``, the current
+* at the scalar unknown of a material (``instance=``): ``U``, the terminal voltage of a stranded coil; ``AMPS``, the current
   of a 2D circuit-coupled conductor; ``VLTG``, the voltage around a cut;
 * at vertices of an H1 field (``on=``): ``AMPS`` into ``V`` of a 3D conductor.
 
 .. code-block:: python
 
-   system.point_load("CURR", 100.0, instance=23)    # current driven
-   system.fix("VOLT", None, instance=23)
+   system.fix("ICOIL", 100.0, instance=23)          # current driven
+   system.point_load("U", None, instance=23)
    ...
-   system.point_load("CURR", None, instance=23)     # voltage driven
-   system.fix("VOLT", 1e4, instance=23)
+   system.fix("ICOIL", None, instance=23)           # voltage driven
+   system.point_load("U", 1e4, instance=23)
+
+A circuit's switchable source does the same (:doc:`circuits_and_cuts`).

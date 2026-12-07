@@ -47,7 +47,7 @@ attribute set by name, or attribute numbers - by MFEM's essential DOFs and bound
 selection: a condition holds on whole attributes); ``set_boundary_flux`` imposes a natural flux of the formulation
 there (``J_in``: a current density entering a conductor, or a total current; ``B_in``; ``K_s``); ``set_point_load``
 puts a load on DOFs - at the selected vertices of an H1 field (``AMPS`` into V), at an instance of scalar DOFs
-(``CURR`` of a coil, ``material=``) - and ``set_dof_value`` fixes a scalar DOF at an instance (a coil's ``VOLT``);
+(``U`` of a coil, ``material=``) - and ``set_dof_value`` fixes a scalar DOF at an instance (a coil's ``ICOIL``);
 ``set_load`` sets an element load (Js) on the selected elements. Boundary elements can be generated on selected
 vertices too (``generate_boundary(..., location="vertex", outward_from=...)``: the faces of a surface whose vertices
 were picked)::
@@ -56,8 +56,8 @@ were picked)::
     sel.set_boundary_condition(model, "A", 0.0, boundary="box")
     sel.set_boundary_condition(model, "PHI", lambda x: -h0 * x[:, 2], boundary=[1, 2])
     sel.set_boundary_flux(model, "J_in", 1e3, boundary="electrode", total=True)    # 1 kA entering
-    sel.set_point_load(model, "CURR", 2e3, material=5)                              # coil 5: 2 kA
-    sel.set_dof_value(model, "VOLT", 10.0, material=6)                              # coil 6: 10 V
+    sel.set_point_load(model, "U", 10.0, material=5)                                # coil 5: 10 V
+    sel.set_dof_value(model, "ICOIL", 2e3, material=6)                              # coil 6: 2 kA
     sel.select_attribute_set(model, "coil")
     sel.set_load(model, "Js", [0.0, 0.0, 1e6])
 """
@@ -936,10 +936,10 @@ def set_point_load(model: Any, name: str, value: Any, material: Any = None) -> N
     """Set a load concentrated on DOFs: on an H1 field at the selected vertices, on scalar DOFs at an instance.
 
     The formulation declares its point loads (the element library's ``point_loads``: ``AMPS`` the current entering
-    at vertices - 3D V - or the net current of a circuit-coupled conductor - 2D V -, ``CURR`` the current of a
-    stranded coil): ``sign * value`` added to the right-hand side of the DOF (a vertex's: MFEM's H1 bases are nodal;
-    an instance's unknown). Set again there: the later value; None removes it. Analysis data: may change between the
-    steps; not saved.
+    at vertices - 3D V - or the net current of a circuit-coupled conductor - 2D V -, ``U`` the terminal
+    voltage of a stranded coil, into its voltage equation): ``sign * value`` added to the right-hand side of the DOF
+    (a vertex's: MFEM's H1 bases are nodal; an instance's unknown). Set again there: the later value;
+    None removes it. Analysis data: may change between the steps; not saved.
 
     Args:
         model: The loaded model (or its system).
@@ -966,7 +966,7 @@ def set_dof_value(model: Any, field: str, value: Any, material: Any = None, loca
     """Fix DOFs by value (essential DOFs, after the boundary conditions: they win). None frees them. Analysis data:
     may change between the steps (``T = 0`` in the conductors of a static step, freed for the transient); not saved.
 
-    * ``location=None``: a scalar DOF at an instance (``material=``): ``VOLT`` of a voltage-driven coil, ``V`` of a
+    * ``location=None``: a scalar DOF at an instance (``material=``): ``ICOIL`` of a current-driven coil, ``V`` of a
       grounded conductor;
     * ``location="vertex"``: the vertex DOFs of the selected vertices of an H1 field (a gauge: V = 0 at one vertex);
     * ``location="elem"``: every DOF of the selected elements of any field (their closure - the edges and faces of

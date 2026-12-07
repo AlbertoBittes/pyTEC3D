@@ -22,87 +22,79 @@ with :math:`i` the current of one turn. The current follows from the **circuit e
 
 .. math::
 
-   \mathrm{VOLT} = R\, i + \mathrm{EMF},
+   U = R\, i + \mathrm{EMF},
    \qquad
    \mathrm{EMF} = \frac{d\Psi}{dt},
    \qquad
-   \Psi = \frac{N}{S}\int_{\Omega_\text{coil}} \mathbf{T}\cdot\mathbf{A}\; d\Omega,
+   \Psi = s\,\frac{N}{S}\int_{\Omega_\text{coil}} \mathbf{T}\cdot\mathbf{A}\; d\Omega,
 
-where VOLT is the terminal voltage, :math:`R` the resistance and :math:`\Psi` the flux linked with the winding (the
-circulation of :math:`\mathbf{A}` along each turn, averaged over the cross-section, times the number of turns).
+where :math:`U` is the terminal voltage, :math:`R` the resistance and :math:`\Psi` the flux linked with the winding
+(the circulation of :math:`\mathbf{A}` along each turn, averaged over the cross-section, times the number of turns; the
+integral over the modelled part, times the symmetry :math:`s`).
 
-Unknowns and weak form
-~~~~~~~~~~~~~~~~~~~~~~
+Unknown and weak form
+~~~~~~~~~~~~~~~~~~~~~
 
-The circuit unknowns ``VOLT`` and ``EMF`` are scalar unknowns of the coil's material, one value each per coil
-(:doc:`../user_manual/circuits_and_cuts`): their test function is 1 on the coil. With the coefficients of the element
-types
+The coil has **one** unknown, its current ``ICOIL`` (:math:`i`), a scalar unknown of the coil's material
+(:doc:`../user_manual/circuits_and_cuts`): its test function :math:`q` is 1 on the coil. With the coefficients of the
+element types
 
 .. math::
 
-   n = \frac{N}{S\,R},
+   n = \frac{N}{S},
    \qquad
-   k = \frac{1}{R\, V_c},
+   r = \frac{s\,R}{V_c},
    \qquad
    s = \text{symmetry},
 
 where :math:`V_c` is the volume of the **whole** coil (``volume`` in 3D, :math:`2\pi\,\text{radius}\,S\,t` in 2D
 axisymmetry, :math:`S\,t` planar) and :math:`s` the ratio between the whole coil and the modelled part (e.g. 12 for a
-30 degree sector), the weak form of the coil is (the A-VOLT-EMF formulation of [MAPDLTheory2024]_)
+30 degree sector), the weak form of the coil is (the A-VOLT-EMF formulation of [MAPDLTheory2024]_ with VOLT and EMF
+eliminated: one unknown, the current)
 
 .. math::
 
    \int_\Omega \nabla\times\mathbf{w}\cdot\nu\nabla\times\mathbf{A}
-   - \int_{\Omega_\text{coil}} n\,\mathbf{w}\cdot\mathbf{T}\,(\mathrm{VOLT}-\mathrm{EMF}) = \dots
+   - \int_{\Omega_\text{coil}} n\,\mathbf{w}\cdot\mathbf{T}\;i = \dots
    \qquad\text{(A)}
 
 .. math::
 
-   \int_{\Omega_\text{coil}} q\, s\,\big(k\,\mathrm{VOLT} - n\,\mathbf{T}\cdot\partial_t\mathbf{A}\big)
-   = q_m\,\mathrm{CURR}
-   \qquad\text{(VOLT)}
+   -\int_{\Omega_\text{coil}} q\,\big(s\,n\,\mathbf{T}\cdot\partial_t\mathbf{A} + r\,i\big) = -U
+   \qquad\text{(ICOIL)}
 
-.. math::
+with the point load ``U`` of the coil (sign -1) on the right-hand side of its row. With :math:`q=1` on the coil and
+the modelled volume :math:`V_c/s`, the ICOIL row is :math:`\mathrm{EMF} + R\,i = U`, the circuit equation of the whole
+coil, and the coupling term of the A row is the source current density :math:`(N/S)\,i\,\mathbf{T}`.
 
-   \int_{\Omega_\text{coil}} q\,\big(n\,\mathbf{T}\cdot\partial_t\mathbf{A} - k\,\mathrm{EMF}\big) = 0
-   \qquad\text{(EMF)}
-
-with the point load ``CURR`` of the coil on the right-hand side of its VOLT row. With :math:`q=1` on the coil and the
-modelled volume :math:`V_c/s`:
-
-* the EMF row gives :math:`\mathrm{EMF} = s\,\frac{N}{S}\int\mathbf{T}\cdot\partial_t\mathbf{A} = d\Psi/dt` of the
-  whole coil;
-* the VOLT row gives :math:`(\mathrm{VOLT}-\mathrm{EMF})/R = \mathrm{CURR}`: the point load is the coil current
-  :math:`i`, and the circuit equation holds;
-* in the A row the coupling term is the source current density :math:`n(\mathrm{VOLT}-\mathrm{EMF})\,\mathbf{T} =
-  (N/S)\,i\,\mathbf{T}`.
-
-The coil is driven by its **current** (``CURR``, VOLT free) or by its **terminal voltage** (VOLT fixed by
-``set_dof_value``, ``CURR`` removed), or it is a branch of a circuit (:ref:`theory-circuits-mna`); the excitation can
-change from one step to the next.
+The coil is driven by its **current** (``ICOIL`` fixed: ``system.fix("ICOIL", i, instance=material)``, the row
+eliminated), by its **terminal voltage** (the point load ``U``), or it is a branch of a circuit
+(:ref:`theory-circuits-mna`) - a switchable source on its terminals drives either; the excitation can change from one
+step to the next. The flux linkage and the EMF are outputs: the element fields ``psi_density`` :math:`=s\,n\,
+\mathbf{T}\cdot\mathbf{A}` and ``emf_density`` :math:`=s\,n\,\mathbf{T}\cdot\partial_t\mathbf{A}`, whose integrals
+over the coil are :math:`\Psi` and EMF (``System.coil``).
 
 Block form
 ~~~~~~~~~~
 
-With the coil unknowns :math:`(\mathbf{a}, \mathrm{VOLT}, \mathrm{EMF})`:
+With the coil unknowns :math:`(\mathbf{a}, i)`:
 
 .. math::
 
-   \begin{bmatrix} K_{AA} & K_{AU} & -K_{AU} \\ 0 & s\,K_{UU} & 0 \\ 0 & 0 & -K_{UU} \end{bmatrix}
-   \begin{bmatrix} \mathbf{a} \\ \mathrm{VOLT} \\ \mathrm{EMF} \end{bmatrix}
+   \begin{bmatrix} K_{AA} & K_{AI} \\ 0 & -R \end{bmatrix}
+   \begin{bmatrix} \mathbf{a} \\ i \end{bmatrix}
    +
-   \begin{bmatrix} 0 & 0 & 0 \\ s\,K_{AU}^T & 0 & 0 \\ -K_{AU}^T & 0 & 0 \end{bmatrix}
-   \begin{bmatrix} \dot{\mathbf{a}} \\ \dot{\mathrm{VOLT}} \\ \dot{\mathrm{EMF}} \end{bmatrix}
+   \begin{bmatrix} C_{AA} & 0 \\ s\,K_{AI}^T & 0 \end{bmatrix}
+   \begin{bmatrix} \dot{\mathbf{a}} \\ \dot{i} \end{bmatrix}
    =
-   \begin{bmatrix} \mathbf{F}_A \\ \mathrm{CURR} \\ 0 \end{bmatrix},
+   \begin{bmatrix} \mathbf{F}_A \\ -U \end{bmatrix},
    \qquad
-   (K_{AU})_{i} = -\int n\,\boldsymbol\phi_i\cdot\mathbf{T}\,q,
-   \quad
-   K_{UU} = \int k\, q\, q.
+   (K_{AI})_{j} = -\int n\,\boldsymbol\phi_j\cdot\mathbf{T}.
 
-The coupling is in K in the A rows and in C in the circuit rows: the system is not symmetric. With the time-integrated
-unknowns of the time-integrated element types every coupling term multiplies a time derivative, the whole coil block moves
-to C and becomes symmetric for :math:`s = 1` (:ref:`theory-timint`).
+The coupling is in K in the A rows and in C in the coil row: the system is not symmetric. In the time-integrated
+element types the unknown is the time integral of the current (the charge through the coil), every coupling term
+multiplies a time derivative, the whole coil block moves to C and becomes symmetric for :math:`s = 1`
+(:ref:`theory-timint`).
 
 .. _theory-solid-2d:
 
@@ -135,16 +127,21 @@ Circuits
 
 A :class:`~pytec3d.circuit.Circuit` connects the instances (coils, 2D conductors) with resistors, inductors,
 capacitors and sources by modified nodal analysis: its unknowns, the node potentials :math:`\phi_a` (node 0 the
-ground) and the currents :math:`i_k` of the branches that need one (coils, voltage sources, inductors), join the
+ground) and the currents :math:`i_k` of the branches that need one (2D conductors, sources, inductors), join the
 system as one block. Its equations, with the rows of the instances:
 
-* an instance's row (its current equals its point load) gets :math:`-s_k\,i_k`: the instance's current is its branch
-  current;
+* a coil (its unknown, ``ICOIL``, a current) is a branch whose current is its own unknown: it enters Kirchhoff's
+  current law (in the form of its own diagonal kernel, C for the time-integrated types), and its row (its voltage
+  equation) gets :math:`-(\phi_a-\phi_b)` for the terminal voltage;
+* a 2D conductor (its unknown, ``V``, a voltage) gets a branch current :math:`i_k`: its row (its current equals its
+  point load) gets :math:`-s_k\,i_k`;
 * Kirchhoff's current law at every node but the ground: the currents leaving it (branch currents, resistors
   :math:`G(\phi_a-\phi_b)`, capacitors :math:`C\,d(\phi_a-\phi_b)/dt`) equal the current sources entering;
-* Kirchhoff's voltage law of every branch with a current unknown: :math:`\phi_a-\phi_b-\mathrm{VOLT}_k=0` (coil;
-  in the form of its own diagonal kernel, C for the time-integrated types), :math:`=U` (voltage source),
-  :math:`-L\,di/dt=0` (inductor).
+* Kirchhoff's voltage law of every branch with a current unknown: :math:`\phi_a-\phi_b-V_k=0` (2D conductor; in
+  the form of its own diagonal kernel), :math:`=U` (source in voltage mode), :math:`-L\,di/dt=0` (inductor);
+* a **source** switches between the steps: in voltage mode its row is the KVL above, in current mode its current is
+  fixed (an essential unknown, the row eliminated). Its current is the one it delivers: out of node a into the
+  circuit.
 
 The circuit's stamps go into K and C, its sources into the right-hand side; the scalar unknowns and the circuit are
 one dense block of the field split of the linear system.
@@ -174,7 +171,7 @@ Time-integrated electric unknowns
 ---------------------------------
 
 The time-integrated element types replace every electric unknown :math:`U` (the potential :math:`V` of the conductors, the
-VOLT and EMF of the coils) by its time integral :math:`u=\int_0^tU\,dt`, so that :math:`U=\partial_tu`. Every term
+current ICOIL of the coils) by its time integral :math:`u=\int_0^tU\,dt`, so that :math:`U=\partial_tu`. Every term
 that couples :math:`\mathbf{A}` with an electric unknown, and every term of the electric rows, then multiplies a time
 derivative and moves to C:
 
@@ -188,8 +185,8 @@ derivative and moves to C:
 The pair (K, C) is symmetric (for the coils when :math:`s=1`), and so is the matrix :math:`K + C/(\theta\Delta t)` of
 every step. For the user:
 
-* Dirichlet values of the electric unknowns are time integrals ([V s], or [Wb] for the EMF of a coil); the point loads
-  ``AMPS`` and ``CURR`` are still currents;
+* Dirichlet values of the electric unknowns are time integrals ([V s], or [A s] for the ICOIL of a coil); the point
+  loads ``AMPS`` (a current) and ``U`` (a voltage) and the circuit's sources keep their units;
 * on a **static** step (no C) the electric unknowns have no equation and are fixed to zero: no conduction or coil
   current flows on a static step;
 * the solution is the same as with the base type for :math:`\theta=1` (backward Euler); for :math:`\theta<1` the two

@@ -7,15 +7,16 @@
 # The analysis of coil_3D_avoltemf (read that macro first: the script is the same) with the formulation Elem11. In it
 # every electric unknown is a time integral, so that all the electric terms are in the damping matrix C and the coupled
 # system is symmetric:
-#   * coil terminals: VOLT -> int_0^t VOLT dt [V s] and EMF -> int_0^t EMF dt = Psi, the linked flux [Wb];
+#   * the coil: its unknown ICOIL is the time integral of its current [A s] (the charge through it), its voltage
+#     equation written for the current's rate;
 #   * passive ring: V is the time-integrated scalar potential.
-# Consequences for the input: CURR is still the coil current [A]; VOLT = 10000 in step 2 fixes the time integral of the
-# terminal voltage (10000 V s at t = 2e-3 s), not the voltage. On a static step the time-integrated unknowns, which
-# have no stiffness row, are fixed to zero.
+# The input is unchanged: the circuit's supply drives the current [A] or the terminal voltage [V], and System.coil gives
+# the current, the EMF and the terminal voltage - the results are those of coil_3D_avoltemf. On a static step the
+# time-integrated unknowns, which have no stiffness row, are fixed to zero.
 #
 # Geometry, mesh, materials, boundary conditions: as coil_3D_avoltemf (30 degree sector about y; coil 23, passive ring
-# 24, air 21). Formulation: Elem11 (Elem8, edge A, with the time-integrated V, VOLT, EMF), order 1.
-# Loads and time history (theta = 1, dt = 1e-3 s): step 1 CURR = 100 A; step 2 VOLT = 10000 (V s).
+# 24, air 21). Formulation: Elem11 (Elem8, edge A, with the time-integrated V and ICOIL), order 1.
+# Loads and time history (theta = 1, dt = 1e-3 s): step 1 the coil current 100 A; step 2 the terminal voltage 10 kV.
 # Results: output/coil_3D_avoltemf_timint (ParaView), coil_3D_avoltemf_timint.log.
 #
 # How to run:  cd examples/coil_3D_avoltemf_timint && python macro.py        (in parallel: mpiexec -n 4 python macro.py)
@@ -25,6 +26,7 @@ import os
 
 import numpy as np
 
+from pytec3d.circuit import Circuit
 from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.geometry import Y, angle, radius
 from pytec3d.model import Model
@@ -62,6 +64,13 @@ far = model.vertices.where(lambda p: np.isclose(radius(p, axis=Y), SIZE, atol=TO
 model.set_attribute(FAR, on=far.boundary())
 
 # ---------------------------------------------------------------------------------------------------------------------
+# The coil in a circuit: a supply on its terminals, driving its current or its voltage (the mode switches between the
+# steps); the coil's unknown is its current ICOIL, the circuit's branch current
+# ---------------------------------------------------------------------------------------------------------------------
+circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0))
+circuit.attach(model)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # 4. The system: Elem11, edge A, the electric unknowns time-integrated
 # ---------------------------------------------------------------------------------------------------------------------
 system = LinearSystem("Elem11", order=1, rel_tol=1e-10)   # (1e-12, the default, is below the rounding floor here)
@@ -77,16 +86,16 @@ system.fix("V", 0.0, on=system.elements.attribute(PASSIVE).vertices().lowest())
 # 6. The time history (backward Euler, dt = 1e-3 s): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
-for n, (time, drive) in enumerate([(1e-3, {"CURR": 100.0}), (2e-3, {"VOLT": 1e4})], start=1):
+for n, (time, mode, value) in enumerate([(1e-3, "current", 100.0), (2e-3, "voltage", 1e4)], start=1):
     system.time_step["time"] = time
-    system.point_load("CURR", drive.get("CURR"), instance=COIL)   # (None: removed)
-    system.fix("VOLT", drive.get("VOLT"), instance=COIL)          # (None: free)
+    if mode == "current":
+        circuit.set_current("supply", value)
+    else:
+        circuit.set_voltage("supply", value)
     system.solve()
     system.write_output(os.path.join("output", "coil_3D_avoltemf_timint"))
-    # |J| = N I / S in the coil (its volume average: a little off 100 A on the faceted elements of the ring)
-    coil_current = system.average("Jt", on=COIL, component="magnitude") * 0.04 / 2000.0
-    volt, emf = system.average("VOLT", on=COIL), system.average("EMF", on=COIL)   # (collective: on every rank)
+    coil = system.coil(COIL)   # its current, terminal voltage U = R I + EMF, EMF (collective: on every rank)
     if system.model.comm.rank == 0:
-        print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, int VOLT = {volt:.6g} V s, "
-              f"Psi = {emf:.6g} Wb")
+        print(f"step {n}, t = {time:g} s: coil I = {coil.current:.6g} A, U = {coil.voltage:.6g} V, "
+              f"EMF = {coil.emf:.6g} V")
 system.close()

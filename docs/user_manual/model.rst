@@ -48,7 +48,7 @@ Every element has one material, its MFEM attribute (an integer >= 1). The model 
    * - ``STRANDED_CONDUCTOR``
      - a winding with an imposed current density: the element load ``Js``
    * - ``STRANDED_COIL``
-     - a winding fed through its terminals: the scalar unknowns ``VOLT`` and ``EMF`` of its material
+     - a winding fed through its terminals: the scalar unknown ``ICOIL`` (its current) of its material
    * - ``SOLID_CONDUCTOR``
      - a massive conductor: eddy currents (``rho``)
    * - ``CIRCUIT_COUPLED_CONDUCTOR``

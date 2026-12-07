@@ -40,7 +40,7 @@ def _static(system):
 
 
 def test_current_source_through_a_coil():
-    """A current source I through coil 2 (static): the coil's current I, VOLT = I R / symmetry = phi_1."""
+    """A current source I through coil 2 (static): the coil current ICOIL = I, its terminal voltage phi_1 = I R."""
     current = 5.0
     circuit = Circuit().current_source((0, 1), current).coil(2, (1, 0))
     system = _system(circuit)
@@ -85,6 +85,44 @@ def test_two_coils(connection):
     else:
         assert np.isclose(i["coil_2"], U / R2) and np.isclose(i["coil_3"], U / R3)
     system.close()
+
+
+def test_source_switches_mode():
+    """A switchable source on coil 2 (static): current driven (I fixed: phi_1 = I R2), then voltage driven (I = U / R2),
+    then current driven again - its current the one it delivers; the time-integrated type (Elem2) agrees on the
+    transient step after the switch."""
+    circuit = Circuit().source((1, 0), current=5.0, name="supply").coil(2, (1, 0))
+    system = _system(circuit)
+    _static(system)
+    v = circuit.values(system)
+    assert np.isclose(v["currents"]["coil_2"], 5.0) and np.isclose(v["potentials"][1], 5.0 * R2)
+    assert np.isclose(v["currents"]["supply"], 5.0)
+    circuit.set_voltage("supply", 8.0)
+    _static(system)
+    v = circuit.values(system)
+    assert np.isclose(v["currents"]["coil_2"], 8.0 / R2) and np.isclose(v["currents"]["supply"], 8.0 / R2)
+    coil = system.coil(2)
+    assert np.isclose(coil.current, 4.0) and np.isclose(coil.voltage, 8.0) and abs(coil.emf) < 1e-12
+    assert np.isclose(coil.resistance, R2) and coil.linkage != 0.0
+    circuit.set_current("supply", 1.5)
+    _static(system)
+    assert np.isclose(circuit.values(system)["currents"]["coil_2"], 1.5)
+    system.close()
+    currents = []
+    for formulation in ("Elem0", "Elem2"):
+        circuit = Circuit().source((1, 0), voltage=8.0, name="supply").coil(2, (1, 0))
+        system = _system(circuit, formulation)
+        system.time_step.update(time=0.01, theta=1.0, transient_effects=True)
+        system.solve()
+        currents.append(circuit.values(system)["currents"]["coil_2"])
+        coil = system.coil(2)                  # the terminal voltage: R I + EMF = the source's, EMF > 0
+        assert np.isclose(coil.voltage, 8.0, rtol=1e-8) and coil.emf > 0.0 and np.isclose(coil.current, currents[-1])
+        system.close()
+    assert np.isclose(currents[0], currents[1], rtol=1e-8)
+    with pytest.raises(ModelError, match="one of them"):
+        Circuit().source((1, 0))
+    with pytest.raises(ModelError, match="not a switchable source"):
+        Circuit().voltage_source((1, 0), 1.0, name="U").set_current("U", 1.0)
 
 
 def test_inductor_transient():

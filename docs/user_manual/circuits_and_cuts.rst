@@ -5,10 +5,20 @@ Scalar unknowns per material
 ----------------------------
 
 Some unknowns are one value per material (an *instance*), not a field over the mesh: the terminal voltage ``V`` of a 2D
-circuit-coupled conductor, the ``VOLT`` and ``EMF`` of a stranded coil, the current ``ICUT`` of a cut. They are created
-when the model is loaded, one per material of the domain that has them; they are driven by a point load at the instance
-(``AMPS``, ``CURR``, ``VLTG``) or fixed (``system.fix(name, value, instance=material)``), and written and read as output fields: one value per element,
-the instance's value on its elements (``system.average("VOLT", on=material)``).
+circuit-coupled conductor, the current ``ICOIL`` of a stranded coil, the current ``ICUT`` of a cut. They are created
+when the model is loaded, one per material of the domain that has them; they are driven by a point load at the
+instance (``AMPS``, ``U``, ``VLTG``) or fixed (``system.fix(name, value, instance=material)``), and written and read as
+output fields: one value per element, the instance's value on its elements (``system.average("ICOIL", on=material)``).
+
+Stranded coils
+--------------
+
+A stranded coil has one unknown, its current ``ICOIL`` (in the time-integrated types its time integral, the charge).
+Its row is its voltage equation ``R ICOIL + EMF = U``: it is driven by its current (``system.fix("ICOIL", I,
+instance=material)``), by its terminal voltage (``system.point_load("U", U, instance=material)``), or by a circuit.
+The values are those of the whole coil (its ``symmetry`` included). ``system.coil(material)`` (collective) gives its
+state: ``current``, ``linkage`` (the flux linkage, the integral of the output field ``psi_density``), ``emf`` (its
+rate, the integral of ``emf_density``), ``resistance`` and ``voltage`` (``R I + EMF``).
 
 Circuits
 --------
@@ -31,8 +41,23 @@ from a to b:
    values = circuit.values(system)              # {"potentials": {node: phi}, "currents": {name: I}}
    circuit.set_source("U", 20.0)                # a later step
 
-Branches: ``coil``, ``resistor``, ``inductor``, ``capacitor``, ``voltage_source``, ``current_source``. Coils in series
-or in parallel are branches of the same circuit.
+Branches: ``coil``, ``resistor``, ``inductor``, ``capacitor``, ``voltage_source``, ``current_source`` and ``source``.
+Coils in series or in parallel are branches of the same circuit.
+
+A ``source`` switches between the steps: a voltage source (``set_voltage``) or a current source (``set_current``, its
+current fixed: the coil's current when it is in series with one coil). Its current is the one it delivers, out of
+node a into the circuit:
+
+.. code-block:: python
+
+   circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(23, (1, 0))
+   circuit.attach(model)
+   ...
+   circuit.set_current("supply", 100.0)         # step 1: current driven
+   system.solve()
+   circuit.set_voltage("supply", 1e4)           # step 2: voltage driven
+   system.solve()
+   coil = system.coil(23)                       # coil.current, coil.voltage, coil.emf
 
 Cuts (T-phi)
 ------------

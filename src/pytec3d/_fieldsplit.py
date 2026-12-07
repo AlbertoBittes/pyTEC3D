@@ -1,4 +1,4 @@
-"""Block preconditioning of mixed systems: several fields (A and V, T and PHI, A and the circuit scalars VOLT, EMF).
+"""Block preconditioning of mixed systems: several fields (A and V, T and PHI, A and the coil currents ICOIL).
 
 A system of several fields is solved by FGMRES (the couplings of the fields are not symmetric in general; right
 preconditioned: the tolerance on the true residual) with a block diagonal preconditioner by field (``FieldSplit``):

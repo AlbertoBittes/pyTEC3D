@@ -368,27 +368,36 @@ class Forms:
             return {}
         if self._circuit_cache is None:
             self._circuit_cache = self._circuit_stamps(circuit)
-        return self._circuit_cache.get(form, {})
+        base = form[:-2] if form.endswith("_t") else form   # (linear: the tangent forms take the same stamps)
+        return self._circuit_cache.get(base, {})
+
+    def circuit_instance(self, material: int) -> tuple[str, int, int, str, str]:
+        """How a circuit connects a coil (a material): its scalar DOF field (the one with a point load that has the
+        material as an instance), the instance's index, the point load's sign, the form of the field's own diagonal
+        kernel ("C" for a time-integrated unknown, else "K") and the point load's quantity ("current", "voltage").
+
+        Raises:
+            ModelError: If the material is an instance of no such field, or of several.
+        """
+        layout, etype = self.layout, self.model.element_type
+        loads = {spec.field: spec for spec in etype.point_loads.values()
+                 if spec.field in layout.fields and layout.fields[spec.field].scalar}
+        found = [f for f in loads if material in layout.fields[f].instances]
+        if len(found) != 1:
+            raise ModelError(f"circuit: material {material} is an instance of {len(found)} scalar DOF fields with a "
+                             f"point load ({sorted(loads)}): one is needed")
+        name = found[0]
+        diagonal = {k.form for k in etype.kernels
+                    if k.trial is not None and k.test.field == name and k.trial.field == name}
+        form = "C" if "C" in diagonal and "K" not in diagonal else "K"   # (time-integrated: the integral)
+        spec = loads[name]
+        return name, layout.fields[name].instances.index(material), spec.sign, form, spec.quantity
 
     def _circuit_stamps(self, circuit: Any) -> dict[str, dict[tuple[int, int], Any]]:
         """The circuit's stamps as block matrices, by form. Collective."""
-        layout, etype, comm = self.layout, self.model.element_type, self.model.comm
-        currents = {spec.field: spec.sign for spec in etype.point_loads.values()
-                    if spec.field in layout.fields and layout.fields[spec.field].scalar}
-
-        def instance(material: int) -> tuple[str, int, int, str]:
-            found = [f for f in currents if material in layout.fields[f].instances]
-            if len(found) != 1:
-                raise ModelError(f"circuit: material {material} is an instance of {len(found)} scalar DOF fields "
-                                 f"with a current (the point loads {sorted(currents)}): one is needed")
-            name = found[0]
-            diagonal = {k.form for k in etype.kernels
-                        if k.trial is not None and k.test.field == name and k.trial.field == name}
-            form = "C" if "C" in diagonal and "K" not in diagonal else "K"   # (time-integrated: the integral)
-            return name, layout.fields[name].instances.index(material), currents[name], form
-
+        layout, comm = self.layout, self.model.comm
         out: dict[str, dict[tuple[int, int], Any]] = {}
-        for (form, test, trial), entries in circuit.stamps(instance).items():
+        for (form, test, trial), entries in circuit.stamps(self.circuit_instance).items():
             bt, bu = layout.block(test), layout.block(trial)
             rows = np.array([e[0] for e in entries], dtype=np.int64)
             cols = np.array([e[1] for e in entries], dtype=np.int64)

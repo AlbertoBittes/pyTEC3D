@@ -5,10 +5,10 @@
 # What this example shows
 # -----------------------
 # The 3D counterpart of coil_2D_avoltemf: the same two rings, revolved about the y axis, modelled on a 30 degree sector
-# with cyclic symmetry. The lower ring is a multi-turn stranded coil fed through its terminals (its scalar unknowns
-# VOLT and EMF); the upper ring is a passive massive conductor whose eddy currents are computed with the electric
-# scalar potential V. The vector potential is discretized with first-order Nedelec (edge) elements, whose DOFs are the
-# circulations of A along the mesh edges; V, VOLT and EMF are nodal (Lagrange) or scalar. It shows:
+# with cyclic symmetry. The lower ring is a multi-turn stranded coil fed through its terminals by a supply in a circuit
+# (its unknown: its current ICOIL); the upper ring is a passive massive conductor whose eddy currents are computed with
+# the electric scalar potential V. The vector potential is discretized with first-order Nedelec (edge) elements, whose
+# DOFs are the circulations of A along the mesh edges; V is nodal (Lagrange), ICOIL a scalar. It shows:
 #   * sets of entities as values (model.vertices.where(...), model.elements.attribute(...), combined with |, &, ~) and
 #     the geometry helpers (radius, angle about the y axis) in their predicates; every command takes its target (on=);
 #   * the frame of the coil's elements (set_coordinate_system, cylindrical about y, before loading): its winding
@@ -22,8 +22,10 @@
 #   * no gauge: the edge space contains the gradients, whose part of A is undetermined - the system's preconditioner
 #     (AMS) handles them, and the outputs (B, E, J) do not depend on them;
 #   * the grounding of the floating potential V of the passive ring (V = 0 at one vertex);
-#   * the symmetry of a coil: the sector is 1/12 of the coil (symmetry = 12), the loads (CURR, VOLT) refer to the whole
-#     coil.
+#   * the drive of a coil: a circuit (pytec3d.circuit) with a supply whose mode switches between the steps (current,
+#     then voltage); System.coil gives the coil's current, EMF and terminal voltage U = R I + EMF;
+#   * the symmetry of a coil: the sector is 1/12 of the coil (symmetry = 12), the supply's current and voltage refer to
+#     the whole coil.
 #
 # Geometry and mesh
 # -----------------
@@ -40,15 +42,16 @@
 #     0.12566 m^3 (of the WHOLE coil, 2 pi 0.5 S), symmetry = 12 (the whole coil / the modelled part), T = (0, 1, 0) in
 #     the element frame (cylindrical: the toroidal direction)
 #   * 24: SOLID_CONDUCTOR, mur = 1, rho = 2e-8 Ohm m
-# Formulation: Elem8 (3D A-V, edge A, V in the solid conductors, VOLT and EMF of the stranded coils), order 1.
+# Formulation: Elem8 (3D A-V, edge A, V in the solid conductors, the current ICOIL of the stranded coils), order 1.
 #
 # Boundary conditions
 #   * Far field: tangential A = 0 on the faces y = +-1 m and r = 1 m (boundary attribute 10, given by this macro).
 #   * Cyclic symmetry: theta = 0 identified with theta = 30 degrees (A, V).
 #   * V = 0 at one vertex of the passive ring (its potential is otherwise defined up to a constant).
-# Loads and time history (theta = 1, dt = 1e-3 s): step 1 CURR = 100 A (the whole coil); step 2 VOLT = 10 kV.
-# Results: output/coil_3D_avoltemf (ParaView: A, V, VOLT, EMF, B, H, Jt), coil_3D_avoltemf.log; the coil current
-# (from Jt), VOLT and EMF are printed.
+# Loads and time history (theta = 1, dt = 1e-3 s): step 1 the supply drives the coil current 100 A; step 2 the
+# terminal voltage 10 kV.
+# Results: output/coil_3D_avoltemf (ParaView: A, V, ICOIL, B, H, Jt), coil_3D_avoltemf.log; the coil current, terminal
+# voltage and EMF are printed.
 #
 # How to run:  cd examples/coil_3D_avoltemf && python macro.py        (in parallel: mpiexec -n 4 python macro.py)
 # =====================================================================================================================
@@ -57,6 +60,7 @@ import os
 
 import numpy as np
 
+from pytec3d.circuit import Circuit
 from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.geometry import Y, angle, radius
 from pytec3d.model import Model
@@ -94,6 +98,13 @@ far = model.vertices.where(lambda p: np.isclose(radius(p, axis=Y), SIZE, atol=TO
 model.set_attribute(FAR, on=far.boundary())
 
 # ---------------------------------------------------------------------------------------------------------------------
+# The coil in a circuit: a supply on its terminals, driving its current or its voltage (the mode switches between the
+# steps); the coil's unknown is its current ICOIL, the circuit's branch current
+# ---------------------------------------------------------------------------------------------------------------------
+circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0))
+circuit.attach(model)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # 4. The system: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
 # ---------------------------------------------------------------------------------------------------------------------
 system = LinearSystem("Elem8", order=1, rel_tol=1e-10)   # (1e-12, the default, is below the rounding floor here)
@@ -110,16 +121,16 @@ system.fix("V", 0.0, on=system.elements.attribute(PASSIVE).vertices().lowest())
 # 6. The time history (backward Euler, dt = 1e-3 s): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
-for n, (time, drive) in enumerate([(1e-3, {"CURR": 100.0}), (2e-3, {"VOLT": 1e4})], start=1):
+for n, (time, mode, value) in enumerate([(1e-3, "current", 100.0), (2e-3, "voltage", 1e4)], start=1):
     system.time_step["time"] = time
-    system.point_load("CURR", drive.get("CURR"), instance=COIL)   # (None: removed)
-    system.fix("VOLT", drive.get("VOLT"), instance=COIL)          # (None: free)
+    if mode == "current":
+        circuit.set_current("supply", value)
+    else:
+        circuit.set_voltage("supply", value)
     system.solve()
     system.write_output(os.path.join("output", "coil_3D_avoltemf"))
-    # |J| = N I / S in the coil (its volume average: a little off 100 A on the faceted elements of the ring)
-    coil_current = system.average("Jt", on=COIL, component="magnitude") * 0.04 / 2000.0
-    volt, emf = system.average("VOLT", on=COIL), system.average("EMF", on=COIL)   # (collective: on every rank)
+    coil = system.coil(COIL)   # its current, terminal voltage U = R I + EMF, EMF (collective: on every rank)
     if system.model.comm.rank == 0:
-        print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, VOLT = {volt:.6g} V, "
-              f"EMF = {emf:.6g} V")
+        print(f"step {n}, t = {time:g} s: coil I = {coil.current:.6g} A, U = {coil.voltage:.6g} V, "
+              f"EMF = {coil.emf:.6g} V")
 system.close()

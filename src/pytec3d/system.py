@@ -48,7 +48,7 @@ Initial conditions: set ``x``, ``v``, ``a`` before the first step.
   K_t + c_v C_t + c_a M_t; ``update(x)`` evaluates the laws (_laws.py) at the iterate before each assembly; the
   residual operator and the rates of law outputs are in _newton.py.
 
-Scalar DOFs (library flag ``"scalar": true``: VOLT, EMF of stranded coils, the 2D V of circuit-coupled conductors):
+Scalar DOFs (library flag ``"scalar": true``: ICOIL of stranded coils, the 2D V of circuit-coupled conductors):
 one unknown per material of their domain (_blocks.py). The log (rank 0, as pyTEC3D 0.5; _run_log.py): the provenance
 and the loaded model at ``load_model``, a table per step, the run summary at ``close`` (or at exit), on the terminal
 and in the log file ``<name>.log`` (``log_file``; ``PYTEC3D_LOG_FILE``) with the steps as ``<name>_steps.csv``.
@@ -406,7 +406,7 @@ class System:
           trace of an ND field, the normal one of an RT field);
         * ``on`` elements: every DOF of the elements (their closure), the value projected on the field's space;
         * ``on`` vertices: the vertex DOFs of an H1 field (grounding a potential: ``on=conductor.vertices().lowest()``);
-        * ``instance``: the scalar DOF of a material (``VOLT`` of a coil, the 2D ``V`` of a conductor).
+        * ``instance``: the scalar DOF of a material (``ICOIL`` of a coil, the 2D ``V`` of a conductor).
 
         DOFs fixed on elements, vertices or instances win over boundary conditions; among boundary conditions the later
         wins on shared DOFs.
@@ -476,7 +476,7 @@ class System:
 
     def point_load(self, name: str, value: Any, on: Any = None, *, instance: int | None = None) -> None:
         """Set a load concentrated on DOFs: on the vertices of an H1 field (``AMPS`` entering a 3D conductor), or on
-        the scalar DOF of a material (``instance``: ``CURR`` of a coil). None removes it. Analysis data.
+        the scalar DOF of a material (``instance``: ``U`` of a coil). None removes it. Analysis data.
 
         Args:
             name: The load.
@@ -552,6 +552,31 @@ class System:
         reference = fields[0] if fields else quantity
         volume = self.integrate(unit, on, (reference,))
         return self.integrate(quantity, on, fields, component) / volume
+
+    def coil(self, material: int) -> CoilState:
+        """The state of a stranded coil (a material of the STRANDED_COIL domain): its current, the flux it links, its
+        EMF and its terminal voltage - of the whole coil (its symmetry included). Collective.
+
+        Raises:
+            ModelError: If no model is loaded or the material is no coil of the formulation.
+        """
+        model = self._require_model()
+        field = "ICOIL"
+        f = self.layout.fields.get(field)
+        if f is None or int(material) not in f.instances:
+            raise ModelError(f"material {material} is no stranded coil of the model (the coils: "
+                             f"{list(f.instances) if f is not None else 'none'})")
+        _, index, _, form, _ = self.forms.circuit_instance(int(material))
+        block = self.layout.field_blocks(field)[0]
+        state = self.v if form == "C" else self.x                        # (time-integrated: its rate)
+        local = np.asarray(state.GetDataArray())[block.offset:block.offset + block.size]
+        current = float(model.comm.bcast(local[index] if block.size else None, root=0))
+        regions = [r for r in model._regions if r.material == int(material)]
+        value = self.forms.coefficients.value(model.element_type, "coil_r", regions)
+        volume = self.integrate(lambda v: np.ones(len(v["psi_density"])), on=int(material), fields=("psi_density",))
+        resistance = float(value.region_values[regions[0].attribute]) * volume   # (int coil_r dV: as solved)
+        return CoilState(int(material), current, self.integrate("psi_density", on=int(material)),
+                         self.integrate("emf_density", on=int(material)), resistance)
 
     def _require_model(self) -> Model:
         if self.model is None:
@@ -671,6 +696,12 @@ class System:
         fixed, fixed_values = self.model._dof_values.essential()      # the scalar DOFs fixed at instances
         idx.append(fixed)
         val.append(fixed_values)
+        if layout.circuit is not None:                                # the currents of current-driven sources
+            block = layout.block(layout.circuit.NAME)
+            k, v = layout.circuit.essential()
+            if block.size:   # (the circuit's unknowns: on the first rank)
+                idx.append(block.offset + k)
+                val.append(v)
         idx_all = np.concatenate(idx) if idx else np.zeros(0, dtype=np.int64)
         val_all = np.concatenate(val) if val else np.zeros(0)
         # the last occurrence of each DOF (np.unique keeps the first: on the reversed arrays)
@@ -812,6 +843,27 @@ class System:
             The ParGridFunction (a new one).
         """
         return self.layout.block(block).gridfunction(self.x if x is None else x)
+
+
+@dataclass(frozen=True)
+class CoilState:
+    """The state of a stranded coil after a step (System.coil): of the whole coil."""
+
+    #: Its material.
+    material: int
+    #: Its current (A), along its direction T.
+    current: float
+    #: The flux it links (Wb): N / S int T . A dV.
+    linkage: float
+    #: Its EMF (V): the rate of the linked flux.
+    emf: float
+    #: Its resistance as the formulation solves it (ohm): R scaled by the modelled volume over the nominal one.
+    resistance: float
+
+    @property
+    def voltage(self) -> float:
+        """Its terminal voltage (V): R I + EMF."""
+        return self.resistance * self.current + self.emf
 
 
 class LinearSystem(System):

@@ -1,5 +1,5 @@
 """Mixed systems (several fields) solved by GMRES with the block preconditioner by field (pytec3d._fieldsplit):
-A-V, T-PHI, and A with the circuit scalars VOLT, EMF (one unknown per coil)."""
+A-V, T-PHI, and A with the coil currents ICOIL (one unknown per coil)."""
 
 import numpy as np
 import pytest
@@ -46,10 +46,10 @@ def _global(system, name):
 
 
 def test_coils_get_one_unknown_per_global_field():
-    """Two planar stranded coils, each its own material (x < 0.5: material 2; x > 0.5: material 3): one VOLT and one
-    EMF per coil (the forms reduced by the prolongation, element -> its coil); the reduced blocks are the coil
-    integrals: K_VOLT,VOLT = symmetry area / (R S) = 0.5, the VOLT column against A sums to -N / (S R) area = -5 (the
-    H1 functions sum to one); a transient step converges."""
+    """Two planar stranded coils, each its own material (x < 0.5: material 2; x > 0.5: material 3): one current ICOIL
+    per coil (the forms reduced by the prolongation, element -> its coil); the reduced blocks are the coil integrals:
+    K_ICOIL,ICOIL = -symmetry R area / (S lz) = -2, the ICOIL column against A sums to -N / S area = -10 (the H1
+    functions sum to one); a transient step converges."""
     coil = {"mur": 1.0, "cross_section": 0.5, "turns": 10.0, "resistance": 2.0, "symmetry": 1.0, "T": [0.0, 0.0, 1.0]}
     data = {"materials": {"1": {"mur": 1.0}, "2": coil, "3": coil}}
     model = cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data, n=4)
@@ -58,26 +58,26 @@ def test_coils_get_one_unknown_per_global_field():
     model._load(0, 1, 1.0)
     system = LinearSystem.of(model)
     layout = system.layout
-    assert [r[0] for r in FieldSplit.field_ranges(system)] == ["A", "VOLT", "EMF"]
-    assert layout.fields["VOLT"].instances == (2, 3) and layout.fields["EMF"].instances == (2, 3)
+    assert [r[0] for r in FieldSplit.field_ranges(system)] == ["A", "ICOIL"]
+    assert layout.fields["ICOIL"].instances == (2, 3)
     sizes = {name: MPI.COMM_WORLD.allreduce(hi - lo) for name, lo, hi in FieldSplit.field_ranges(system)}
-    assert sizes["VOLT"] == 2 and sizes["EMF"] == 2
+    assert sizes["ICOIL"] == 2
     K = system.forms.matrices("K")
-    a, volt = layout.block("A_z"), layout.block("VOLT")
+    a, volt = layout.block("A_z"), layout.block("ICOIL")
     vv = K[(volt.index, volt.index)]
     ones = mfem.Vector(np.ones(volt.size))
     y = mfem.Vector(volt.size)
     vv.Mult(ones, y)
-    assert np.allclose(MPI.COMM_WORLD.bcast(np.asarray(y.GetDataArray()).copy(), root=0), [0.5, 0.5])
+    assert np.allclose(MPI.COMM_WORLD.bcast(np.asarray(y.GetDataArray()).copy(), root=0), [-2.0, -2.0])
     av = K[(a.index, volt.index)]
     z = mfem.Vector(a.size)
-    av.Mult(ones, z)   # the sum of both coils' columns: 2 x -5
-    assert np.isclose(MPI.COMM_WORLD.allreduce(float(np.asarray(z.GetDataArray()).sum())), -10.0)
+    av.Mult(ones, z)   # the sum of both coils' columns: 2 x -10
+    assert np.isclose(MPI.COMM_WORLD.allreduce(float(np.asarray(z.GetDataArray()).sum())), -20.0)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0])
     step(system, 1e-3)
     assert system.info.converged and _residual(system) <= 1e-7
-    emf = _global(system, "EMF")
-    assert emf.shape == (2,) and np.all(np.isfinite(emf))
+    current = _global(system, "ICOIL")
+    assert current.shape == (2,) and np.all(np.isfinite(current))
 
 
 def test_edge_a_v_with_air():

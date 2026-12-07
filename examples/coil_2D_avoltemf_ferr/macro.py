@@ -15,8 +15,8 @@
 #   centroid is inside 0.25 < r < 0.75, -0.75 < z < 0.75 and outside 0.4 < r < 0.6, -0.6 < z < 0.6.
 # Model data: as coil_2D_avoltemf, and 26: SOFT_MAGNETIC, mur = 1 (replaced by the curve), with the bh_curve law below.
 # Formulation: Elem1, order 2, nonlinear (Newton).
-# Boundary conditions: A_z = 0 on the external boundary. Steps (theta = 1, dt = 1e-5 s): step 1 CURR = 100 A;
-# step 2 VOLT = 10 kV.
+# Boundary conditions: A_z = 0 on the external boundary. Steps (theta = 1, dt = 1e-5 s): step 1 the coil
+# current 100 A; step 2 the terminal voltage 10 kV (the supply of the circuit).
 # Results: output/coil_2D_avoltemf_ferr (ParaView), coil_2D_avoltemf_ferr.log (with the Newton iterations).
 #
 # How to run:  cd examples/coil_2D_avoltemf_ferr && python macro.py        (in parallel: mpiexec -n 2 python macro.py)
@@ -24,6 +24,7 @@
 
 import os
 
+from pytec3d.circuit import Circuit
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
 
@@ -64,6 +65,13 @@ model.data = Model.check_data({"nonlinear_laws": {str(IRON): {"type": "bh_curve"
 }})
 
 # ---------------------------------------------------------------------------------------------------------------------
+# The coil in a circuit: a supply on its terminals, driving its current or its voltage (the mode switches between the
+# steps); the coil's unknown is its current ICOIL, the circuit's branch current
+# ---------------------------------------------------------------------------------------------------------------------
+circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0))
+circuit.attach(model)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # 2. The system (nonlinear: Newton's method at each step, to 1e-8 of the largest residual) and the boundary condition
 # ---------------------------------------------------------------------------------------------------------------------
 system = NonlinearSystem("Elem1", order=2, out_of_plane_length=1.0, newton_rel_tol=1e-8)
@@ -71,7 +79,7 @@ system.load_model(model)
 system.fix("A", 0.0, on=1)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 3. The time history: current driven (CURR, VOLT free), then voltage driven (VOLT fixed, CURR removed)
+# 3. The time history: current driven, then voltage driven (the supply's mode)
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
 comm = system.model.comm
@@ -83,18 +91,19 @@ def mean(name: str, material: int) -> float:
     return comm.allreduce(values.sum()) / comm.allreduce(values.size)
 
 
-for n, (time, drive) in enumerate([(1e-5, {"CURR": 100.0}), (2e-5, {"VOLT": 1e4})], start=1):
+for n, (time, mode, value) in enumerate([(1e-5, "current", 100.0), (2e-5, "voltage", 1e4)], start=1):
     system.time_step["time"] = time
-    system.point_load("CURR", drive.get("CURR"), instance=COIL)   # (None: removed)
-    system.fix("VOLT", drive.get("VOLT"), instance=COIL)          # (None: free)
+    if mode == "current":
+        circuit.set_current("supply", value)
+    else:
+        circuit.set_voltage("supply", value)
     system.solve()
     system.write_output(os.path.join("output", "coil_2D_avoltemf_ferr"))
-    # the coil current from its current density, J = N I / S (uniform: its mean), and the passive ring's current
-    # (the mean of Jt times the area; z = -phi: a current along +phi is negative)
-    coil_current = mean("Jt", COIL) * 0.04 / 1000.0
+    # the coil's current, terminal voltage U = R I + EMF and EMF (System.coil); the passive ring's current (the mean of
+    # Jt times the area; z = -phi: a current along +phi is negative)
+    coil = system.coil(COIL)   # (collective: on every rank)
     passive_current = mean("Jt", PASSIVE) * 0.04
-    volt, emf = mean("VOLT", COIL), mean("EMF", COIL)   # (collective: on every rank)
     if comm.rank == 0:
-        print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, VOLT = {volt:.6g} V, "
-              f"EMF = {emf:.6g} V; passive ring {passive_current:.6g} A")
+        print(f"step {n}, t = {time:g} s: coil I = {coil.current:.6g} A, U = {coil.voltage:.6g} V, "
+              f"EMF = {coil.emf:.6g} V; passive ring {passive_current:.6g} A")
 system.close()

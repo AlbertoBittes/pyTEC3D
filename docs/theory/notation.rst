@@ -39,10 +39,11 @@ Fields
      - ``V`` (time-integrated types)
      - V s
      - Time-integrated potential of the time-integrated element types (Elem2, Elem3, Elem11).
-   * - :math:`\mathrm{VOLT}`, :math:`\mathrm{EMF}`
-     - ``VOLT``, ``EMF``
-     - V
-     - Terminal voltage and induced voltage of a stranded coil.
+   * - :math:`i`
+     - ``ICOIL``
+     - A (A s in the time-integrated types)
+     - Current of a stranded coil, the unknown of its material; its EMF and flux linkage are outputs
+       (``emf_density``, ``psi_density``, ``System.coil``).
    * - :math:`\mathbf{B}`, :math:`\mathbf{H}`
      - ``B``, ``H``
      - T, A/m
@@ -60,10 +61,11 @@ Fields
      - A
      - Current injected at vertex :math:`k` into the equation of :math:`V` (point load); in 2D the current of a
        circuit-coupled conductor (a point load of its instance).
-   * - :math:`i`
-     - ``CURR``
-     - A
-     - Current of a stranded coil, load of its VOLT equation (a point load of its instance).
+   * - :math:`U`
+     - ``U``
+     - V
+     - Terminal voltage of a stranded coil, load of its voltage equation :math:`R\,i+\mathrm{EMF}=U` (a point load
+       of its instance).
 
 Dirichlet values are set on boundary attributes (``set_boundary_condition``) or on DOFs (``set_dof_value``: vertices,
 elements, or the instance of a scalar unknown); ``None`` frees them.

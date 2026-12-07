@@ -3,24 +3,28 @@
 A ``Circuit`` is a network of nodes (integers; node 0 is the ground) and branches between two nodes (``(a, b)``: the
 branch current flows from a to b through the branch, its voltage is ``phi_a - phi_b``):
 
-* ``coil(material, nodes)``: a model instance - a stranded coil (its VOLT, the current CURR) or a 2D circuit-coupled
-  conductor (its V, the current AMPS): the scalar DOF field that has the material as an instance and a point load
-  (``point_loads`` of the element library: the instance's current) - its terminal voltage in the circuit;
+* ``coil(material, nodes)``: a model instance, the scalar DOF field that has the material as an instance and a point
+  load (``point_loads`` of the element library) - either a stranded coil, whose unknown ``ICOIL`` is its current (the
+  point load ``U``, ``"quantity": "voltage"``: its terminal voltage), or a 2D circuit-coupled conductor, whose unknown
+  ``V`` is its terminal voltage (the point load ``AMPS``: its current);
 * ``resistor(nodes, R)``, ``inductor(nodes, L)``, ``capacitor(nodes, C)``;
-* ``voltage_source(nodes, U)``, ``current_source(nodes, I)``: their values may change between the steps
-  (``set_source``).
+* ``source(nodes, voltage=U)`` or ``source(nodes, current=I)``: a supply whose mode may switch between the steps
+  (``set_voltage``, ``set_current``); ``voltage_source(nodes, U)``, ``current_source(nodes, I)``: fixed kinds (their
+  values change with ``set_source``).
 
 The circuit is analysis data, given to the model before it is loaded (``attach``: its unknowns join the system - one
 block ``CIRCUIT`` on the first rank: the node potentials, then the currents of the coils, voltage sources and
 inductors). Its equations, with the instance rows of the formulation:
 
-* an instance's row (the formulation's: its current equals the point load) gets ``- sign * I_k``: its current is the
-  branch current (a point load set too adds to it);
+* a coil whose unknown is its current (a stranded coil's ``ICOIL``): that unknown is the branch current - KCL at its
+  nodes (in the form of the field's own diagonal kernel: C for the time-integrated types, whose unknown is the time
+  integral of the current) - and its row (its voltage equation, ``R ICOIL + EMF = U``) gets ``U = phi_a - phi_b``;
+* a coil whose unknown is its voltage (a 2D conductor's ``V``): a branch current unknown ``I_k``; the instance's row
+  (its current equals the point load) gets ``- sign * I_k``, and KVL ``phi_a - phi_b - V = 0``;
 * KCL at every node but the ground: the currents leaving it (branches, resistors ``G (phi_a - phi_b)``, capacitors
   ``C d(phi_a - phi_b)/dt``) equal the current sources' entering;
-* KVL of every branch with a current unknown: ``phi_a - phi_b - VOLT_k = 0`` (coil; in the form of the field's own
-  diagonal kernel: C for the time-integrated types, whose unknown is the time integral), ``= U`` (voltage source),
-  ``- L dI/dt = 0`` (inductor).
+* KVL of the sources and inductors (their current unknowns): ``phi_a - phi_b = U`` (a source in voltage mode; in
+  current mode its current is fixed - an essential DOF of the system - and its voltage follows), ``- L dI/dt = 0``.
 
 The system solves the circuit with the fields (FGMRES; the scalar DOFs and the circuit: one exact dense block of the
 field split). ``values(system)`` reads the potentials and the currents.
@@ -50,6 +54,8 @@ class Branch:
     value: float | None = None
     #: A coil: its material (the instance).
     material: int | None = None
+    #: A source: "voltage" or "current" (its value is that quantity).
+    mode: str | None = None
 
 
 @dataclass
@@ -85,16 +91,46 @@ class Circuit:
         """A current source: I (ampere) from a to b through the source (leaving a, entering b)."""
         return self._add(Branch("current", name or f"I{len(self.branches)}", self._nodes(nodes), float(I)))
 
+    def source(self, nodes: tuple[int, int], voltage: float | None = None, current: float | None = None,
+               name: str | None = None) -> Circuit:
+        """A supply between two nodes, driving a voltage ``phi_a - phi_b = U`` or a current ``I`` (delivered out of a
+        into the circuit and back into b: positive with a positive voltage into a resistive load); its mode and value
+        may change between the steps (``set_voltage``, ``set_current``). Its current in ``values``: the one
+        delivered.
+
+        Raises:
+            ModelError: If neither or both of voltage and current are given.
+        """
+        if (voltage is None) == (current is None):
+            raise ModelError("circuit: a source drives a voltage or a current (one of them)")
+        mode, value = ("voltage", voltage) if voltage is not None else ("current", current)
+        return self._add(Branch("source", name or f"S{len(self.branches)}", self._nodes(nodes), float(value),
+                                mode=mode))
+
+    def set_voltage(self, name: str, voltage: float) -> None:
+        """Drive a source by its voltage from the next step on (its current follows)."""
+        self._source(name).mode, self._source(name).value = "voltage", float(voltage)
+
+    def set_current(self, name: str, current: float) -> None:
+        """Drive a source by its current from the next step on (its voltage follows)."""
+        self._source(name).mode, self._source(name).value = "current", float(current)
+
     def set_source(self, name: str, value: float) -> None:
-        """Change a source's value (the next steps take it).
+        """Change a source's value in its present mode (the next steps take it).
 
         Raises:
             ModelError: If there is no source of that name.
         """
         branch = self._branch(name)
-        if branch.kind not in ("voltage", "current"):
+        if branch.kind not in ("voltage", "current", "source"):
             raise ModelError(f"circuit: {name!r} is a {branch.kind}, not a source")
         branch.value = float(value)
+
+    def _source(self, name: str) -> Branch:
+        branch = self._branch(name)
+        if branch.kind != "source":
+            raise ModelError(f"circuit: {name!r} is a {branch.kind}, not a switchable source (Circuit.source)")
+        return branch
 
     def attach(self, model: Any) -> None:
         """Give the circuit to a model, before it is loaded (its unknowns join the system's layout).
@@ -114,23 +150,29 @@ class Circuit:
             system: The system.
 
         Returns:
-            ``{"potentials": {node: phi}, "currents": {name: I}}``: the currents of the coils, voltage sources and
-            inductors (unknowns), of the resistors, capacitors (from the potentials; a capacitor's from their
-            rates) and current sources (their values).
+            ``{"potentials": {node: phi}, "currents": {name: I}}``: the currents of the coils, sources and inductors
+            (unknowns), of the resistors, capacitors (from the potentials; a capacitor's from their rates) and current
+            sources (their values).
         """
         model = system.model
+        layout = system.layout.circuit
         block = system.layout.block(CircuitBlock.NAME)
-        x = model.comm.bcast(np.asarray(system.x.GetDataArray())[block.offset:block.offset + block.size].copy(),
-                             root=0)
-        v = model.comm.bcast(np.asarray(system.v.GetDataArray())[block.offset:block.offset + block.size].copy(),
-                             root=0)
-        layout = CircuitBlock(self)
+
+        def read(vector: Any, offset: int, size: int) -> np.ndarray:
+            return model.comm.bcast(np.asarray(vector.GetDataArray())[offset:offset + size].copy(), root=0)
+
+        x, v = read(system.x, block.offset, block.size), read(system.v, block.offset, block.size)
         phi = {0: 0.0, **{n: float(x[k]) for n, k in layout.node_index.items()}}
         rate = {0: 0.0, **{n: float(v[k]) for n, k in layout.node_index.items()}}
         currents: dict[Any, float] = {}
         for b in self.branches:
             a, c = b.nodes
-            if b.name in layout.current_index:
+            if b.kind == "coil" and b.material in layout.current_coils:   # its unknown is its current
+                name, index, _, form, _ = system.forms.circuit_instance(b.material)
+                fb = system.layout.field_blocks(name)[0]
+                state = system.v if form == "C" else system.x            # (time-integrated: its rate)
+                currents[b.name] = float(read(state, fb.offset, fb.size)[index])
+            elif b.name in layout.current_index:
                 currents[b.name] = float(x[layout.current_index[b.name]])
             elif b.kind == "resistor":
                 currents[b.name] = (phi[a] - phi[c]) / float(b.value)
@@ -176,11 +218,12 @@ class CircuitBlock:
     #: The name of the circuit's block (and field) in the layout.
     NAME = "CIRCUIT"
 
-    def __init__(self, circuit: Circuit) -> None:
+    def __init__(self, circuit: Circuit, current_coils: frozenset[int] = frozenset()) -> None:
         """Number the unknowns of a circuit.
 
         Args:
             circuit: The circuit.
+            current_coils: The coils' materials whose instance unknown is their current (no branch current unknown).
 
         Raises:
             ModelError: If the circuit has no branch or no ground (node 0).
@@ -192,10 +235,13 @@ class CircuitBlock:
             raise ModelError("circuit: no ground (node 0)")
         #: The circuit.
         self.circuit = circuit
+        #: The coils whose instance unknown is their current.
+        self.current_coils = frozenset(current_coils)
         #: The unknown of each node but the ground.
         self.node_index = {n: k for k, n in enumerate(n for n in nodes if n != 0)}
-        with_current = [b.name for b in circuit.branches if b.kind in ("coil", "voltage", "inductor")]
-        #: The unknown of each branch current (coils, voltage sources, inductors).
+        with_current = [b.name for b in circuit.branches if b.kind in ("voltage", "source", "inductor")
+                        or (b.kind == "coil" and b.material not in self.current_coils)]
+        #: The unknown of each branch current (coils with a voltage unknown, sources, inductors).
         self.current_index = {name: len(self.node_index) + k for k, name in enumerate(with_current)}
         #: The number of unknowns.
         self.size = len(self.node_index) + len(with_current)
@@ -205,7 +251,8 @@ class CircuitBlock:
         numberings - the circuit's, and an instance's index in its field's block.
 
         Args:
-            instance: (material) -> (field, instance index, point load sign, form of the terminal voltage).
+            instance: (material) -> (field, instance index, point load sign, form of the field's own diagonal,
+                quantity of the point load: "current" or "voltage").
 
         Returns:
             The entries; the blocks are "CIRCUIT" or a scalar DOF field's name.
@@ -238,14 +285,25 @@ class CircuitBlock:
                 continue
             if br.kind == "current":
                 continue
+            if br.kind == "coil" and br.material in self.current_coils:
+                field_name, index, sign, form, _ = instance(br.material)
+                for node, s in ((a, 1.0), (b, -1.0)):     # KCL: its current leaves a, enters b
+                    if node in self.node_index:
+                        add(form, C, field_name, self.node_index[node], index, s)
+                        add("K", field_name, C, index, self.node_index[node], -float(sign) * s)   # U = phi_a - phi_b
+                continue
             k = self.current_index[br.name]
-            incidence("K", a, b, k)          # KCL: the branch current leaves a, enters b
+            if br.kind == "source":          # KCL: its current, delivered out of a into the circuit, back into b
+                incidence("K", b, a, k)
+                add("K", C, C, k, k, 0.0)    # (a structural diagonal: in current mode the row is eliminated)
+            else:
+                incidence("K", a, b, k)      # KCL: the branch current leaves a, enters b
             potentials("K", k, a, b)         # KVL: phi_a - phi_b ...
             if br.kind == "inductor":
                 add("C", C, C, k, k, -br.value)   # ... - L dI/dt = 0
             elif br.kind == "coil":
-                field_name, index, sign, form = instance(br.material)
-                add(form, C, field_name, k, index, -1.0)       # ... - VOLT_k = 0
+                field_name, index, sign, form, _ = instance(br.material)
+                add(form, C, field_name, k, index, -1.0)       # ... - V_k = 0 (the instance's voltage)
                 add("K", field_name, C, index, k, -float(sign))  # the instance's row: - sign I_k
         return out
 
@@ -254,7 +312,7 @@ class CircuitBlock:
         out = np.zeros(self.size)
         for br in self.circuit.branches:
             a, b = br.nodes
-            if br.kind == "voltage":
+            if br.kind == "voltage" or (br.kind == "source" and br.mode == "voltage"):
                 out[self.current_index[br.name]] += br.value
             elif br.kind == "current":   # (leaving a, entering b: KCL - the currents leaving = those entering)
                 if a in self.node_index:
@@ -262,3 +320,9 @@ class CircuitBlock:
                 if b in self.node_index:
                     out[self.node_index[b]] += br.value
         return out
+
+    def essential(self) -> tuple[np.ndarray, np.ndarray]:
+        """The circuit's unknowns fixed now: the currents of the sources in current mode (indices in the block)."""
+        fixed = [(self.current_index[b.name], float(b.value)) for b in self.circuit.branches
+                 if b.kind == "source" and b.mode == "current"]
+        return (np.array([k for k, _ in fixed], dtype=np.int64), np.array([v for _, v in fixed], dtype=float))

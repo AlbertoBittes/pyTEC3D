@@ -14,7 +14,8 @@
 # Model data: as coil_3D_avoltemf, the passive ring rho = 1.09e-7 Ohm m, and 26: SOFT_MAGNETIC with the B-H curve
 #   of coil_2D_avoltemf_ferr.
 # Formulation: Elem8, order 1, nonlinear (Newton, to 1e-8 of the largest residual).
-# Loads and time history (theta = 1, dt = 1e-3 s): step 1 CURR = 15 A; step 2 VOLT = 10 kV.
+# Loads and time history (theta = 1, dt = 1e-3 s): step 1 the coil current 15 A; step 2 the terminal
+# voltage 10 kV (the supply of the circuit).
 # Results: output/coil_3D_avoltemf_ferr (ParaView), coil_3D_avoltemf_ferr.log.
 #
 # How to run:  cd examples/coil_3D_avoltemf_ferr && python macro.py   (in parallel: mpiexec -n 4 python macro.py)
@@ -24,6 +25,7 @@ import os
 
 import numpy as np
 
+from pytec3d.circuit import Circuit
 from pytec3d.coordinate_system import YAxisCylindricalCoordinateSystem
 from pytec3d.geometry import Y, angle, radius
 from pytec3d.model import Model
@@ -80,6 +82,13 @@ far = model.vertices.where(lambda p: np.isclose(radius(p, axis=Y), SIZE, atol=TO
 model.set_attribute(FAR, on=far.boundary())
 
 # ---------------------------------------------------------------------------------------------------------------------
+# The coil in a circuit: a supply on its terminals, driving its current or its voltage (the mode switches between the
+# steps); the coil's unknown is its current ICOIL, the circuit's branch current
+# ---------------------------------------------------------------------------------------------------------------------
+circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0))
+circuit.attach(model)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # 4. The system: Elem8, edge A (its DOFs: the circulations along the edges, continuous through the cyclic cut)
 # ---------------------------------------------------------------------------------------------------------------------
 system = NonlinearSystem("Elem8", order=1, newton_rel_tol=1e-8, rel_tol=1e-6)   # (inexact Newton steps)
@@ -96,16 +105,16 @@ system.fix("V", 0.0, on=system.elements.attribute(PASSIVE).vertices().lowest())
 # 6. The time history (backward Euler, dt = 1e-3 s): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
 system.time_step.update(theta=1.0, transient_effects=True)
-for n, (time, drive) in enumerate([(1e-3, {"CURR": 15.0}), (2e-3, {"VOLT": 1e4})], start=1):
+for n, (time, mode, value) in enumerate([(1e-3, "current", 15.0), (2e-3, "voltage", 1e4)], start=1):
     system.time_step["time"] = time
-    system.point_load("CURR", drive.get("CURR"), instance=COIL)   # (None: removed)
-    system.fix("VOLT", drive.get("VOLT"), instance=COIL)          # (None: free)
+    if mode == "current":
+        circuit.set_current("supply", value)
+    else:
+        circuit.set_voltage("supply", value)
     system.solve()
     system.write_output(os.path.join("output", "coil_3D_avoltemf_ferr"))
-    # |J| = N I / S in the coil (its volume average: a little off the coil current on the faceted elements)
-    coil_current = system.average("Jt", on=COIL, component="magnitude") * 0.04 / 2000.0
-    volt, emf = system.average("VOLT", on=COIL), system.average("EMF", on=COIL)   # (collective: on every rank)
+    coil = system.coil(COIL)   # its current, terminal voltage U = R I + EMF, EMF (collective: on every rank)
     if system.model.comm.rank == 0:
-        print(f"step {n}, t = {time:g} s: coil I = {coil_current:.6g} A, VOLT = {volt:.6g} V, "
-              f"EMF = {emf:.6g} V")
+        print(f"step {n}, t = {time:g} s: coil I = {coil.current:.6g} A, U = {coil.voltage:.6g} V, "
+              f"EMF = {coil.emf:.6g} V")
 system.close()

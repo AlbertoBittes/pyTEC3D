@@ -48,8 +48,8 @@ def test_model_errors_and_scalar_dofs():
         _model(3, 13, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"))
     # scalar DOFs: one unknown per instance (the coil: material 2), its prolongation from the 4 coil elements
     layout = _model(3, 8, domains=("NON_CONDUCTING", "STRANDED_COIL"))._layout
-    volt = layout.block("VOLT")
-    assert volt.field.scalar and _global(layout)[-2:] == [("VOLT", 1, 0), ("EMF", 1, 0)]
-    assert volt.field.instances == (2,) and volt.prolongation.NNZ() == 4   # (global count)
+    coil = layout.block("ICOIL")
+    assert coil.field.scalar and _global(layout)[-1:] == [("ICOIL", 1, 0)]
+    assert coil.field.instances == (2,) and coil.prolongation.NNZ() == 4   # (global count)
     with pytest.raises(LayoutError, match="no block"):
         layout.block("NOPE")

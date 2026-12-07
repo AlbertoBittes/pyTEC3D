@@ -12,7 +12,7 @@ order is chosen so that the early steps remove the most legacy code with the lea
 | # | Step | Status |
 |---|------|--------|
 | 1 | Drop nodal 3D A | done |
-| 2 | Coils as circuit elements: one current per coil | planned (design chosen) |
+| 2 | Coils as circuit elements: one current per coil | done |
 | 3 | Named formulations with options instead of `ElemN` | planned |
 | 4 | Selections as values, the set_* commands with explicit targets | done |
 | 5 | No coordinate-system objects: geometry helpers, periodic transforms, orientations | selections, periodicity done; orientations with 6 |
@@ -43,7 +43,7 @@ the B-H law. Examples: `coil_3D_avoltemf` is the edge model (was `_edge`), `coil
 `_edge_ferr`), `coil_3D_avoltemf_timint` on Elem11. 2D axisymmetric formulations are unchanged. The lowering of 3D H1
 vector fields stays (a general capability: displacements), tested on a test-only type.
 
-## 2. Coils as circuit elements
+## 2. Coils as circuit elements (done)
 
 Chosen design: each stranded coil has one unknown, its current I, which is its circuit branch current. The A rows get
 -n T I; the coil row is R I + symmetry d/dt int n T . A = the terminal voltage (phi_a - phi_b of the circuit). Every
@@ -57,6 +57,33 @@ Today each A-V formulation carries scalar DOFs per stranded coil material (`VOLT
 linkage and resistance to the circuit, sources drive it (current or voltage, switched on the source, not by setting
 and unsetting labels). The formulations lose the `coil_*` expressions and half of their kernels; the drive of the
 examples becomes `source.current = 100.0`.
+
+### Decisions (2026-12-07, taken autonomously; to review)
+
+* The coil unknown is named `ICOIL`, not `I`: `I` is the identity matrix in the library's expressions.
+* The coil row is written with sign -1 (`-s n T . dA/dt - (s R / V_c) ICOIL = -U`): its diagonal is `-R`, as the
+  KVL rows of the circuit block. The voltage drive without a circuit is the point load `U` (sign -1, the new key
+  `"quantity": "voltage"` of a point load); the current drive without a circuit is `fix("ICOIL", I, instance=)`.
+  CURR, VOLT and EMF are gone from the library.
+* In the time-integrated types (Elem2, Elem3, Elem11) ICOIL is the time integral of the current (the charge, A s),
+  all three coil terms in C: the pair (K, C) stays symmetric for symmetry 1. `System.coil` reads the current from
+  its rate.
+* Not every coil must sit in a circuit (the design said so): a coil alone is driven by `fix` / `U`, which keeps the
+  benchmark driver simple. A coil in a circuit is a branch whose current is its own ICOIL (no branch current added);
+  its row gets `-(phi_a - phi_b)`. The 2D circuit-coupled conductor keeps its voltage unknown V and its branch
+  current.
+* The switchable source is `Circuit.source(nodes, voltage=None, current=None, name=)`, switched by
+  `set_voltage` / `set_current` (methods, not properties: the circuit is a builder; a `Source` object with
+  properties can come with step 8). In current mode its current is an essential DOF of the circuit block (its row
+  carries an explicit structural zero diagonal, so that elimination works); its current is the one it delivers, out
+  of node a into the circuit (as a battery: positive when it feeds the coil at node a).
+* The EMF and the flux linkage are output fields (`emf_density = coil_sn @ dt(A)`, `psi_density = coil_sn @ A`,
+  integrated over the coil by `System.coil`): output terms may now be vector @ vector (a scalar).
+* `System.coil(material) -> CoilState(material, current, linkage, emf, resistance)`, `voltage = R I + EMF`. The
+  resistance is the region value of `coil_r` times the integrated coil volume (the discrete one, so that
+  `voltage` matches the solved equation exactly).
+* The Newton tangent forms (`K_t`, `C_t`) get the circuit stamps of their base forms (they were missing: a
+  nonlinear model with a circuit was singular).
 
 ## 3. Named formulations with options
 

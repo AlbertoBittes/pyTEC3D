@@ -1,8 +1,7 @@
 {
     "A": "vector",
     "V": "scalar",
-    "VOLT": "scalar",
-    "EMF": "scalar",
+    "ICOIL": "scalar",
     "ICUT": "scalar",
     "B": "vector",
     "H": "vector",
@@ -11,5 +10,7 @@
     "PHI": "scalar",
     "T": "vector",
     "E": "vector",
-    "Hs": "vector"
+    "Hs": "vector",
+    "psi_density": "scalar",
+    "emf_density": "scalar"
 }

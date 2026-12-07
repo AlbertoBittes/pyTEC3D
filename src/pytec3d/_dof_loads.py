@@ -2,17 +2,18 @@
 boundary conditions and fluxes do on attributes, here on a vertex or an instance. Analysis data: not in the model files.
 
 * ``PointLoads`` (``selection.set_point_load``): one of the formulation's ``point_loads`` (the element library: its
-  name, field and sign - ``AMPS``, ``CURR``), ``sign * value`` added to the right-hand side of its field:
+  name, field and sign - ``AMPS``, ``U``), ``sign * value`` added to the right-hand side of its field:
 
   - on an H1 field, at the selected vertices: the vertex DOF of each (MFEM's H1 bases are nodal: the weak form of a
     point source, ``int delta(x - x0) g w = g w(x0)``, is the one entry); a vector field takes a 3D vector, its
     component per block. A point source is singular for a continuous field: the field near the point depends on the
     mesh (as APDL's nodal loads), its integrals converge. The vertices keep their numbers through MFEM's refinements;
-  - on scalar DOFs, at an instance (``material=``): the instance's unknown (``CURR``: the current of a coil).
+  - on scalar DOFs, at an instance (``material=``): the row of the instance's unknown (``U``: the terminal voltage
+    of a coil, into its voltage equation).
 
   Set again on the same vertices or instance, the later value; None removes it.
 * ``DofValues`` (``selection.set_dof_value``): DOFs fixed by value, essential DOFs of the system like the boundary
-  conditions' (after them: they win): a scalar DOF at an instance (``VOLT`` of a voltage-driven coil, ``V`` of a
+  conditions' (after them: they win): a scalar DOF at an instance (``ICOIL`` of a current-driven coil, ``V`` of a
   grounded conductor); the vertex DOFs of the selected vertices of an H1 field (``location="vertex"``: a gauge, a
   floating potential's reference); every DOF of the selected elements of any field (``location="elem"``: their
   closure, synchronized over the ranks - ``T = 0`` in the conductors of a static step; the value projected on the
