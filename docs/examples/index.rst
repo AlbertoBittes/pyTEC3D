@@ -22,15 +22,17 @@ The model files were converted from the VTU models of pyTEC3D 0.5 (``tools/conve
    * - :doc:`coil_2D_avolt`
      - 2D axisymmetric A-V: a massive conductor with a terminal driven by its current then by its voltage, a passive ring; boundary conditions on a boundary attribute, the scalar unknown of a material, the theta method.
    * - :doc:`coil_2D_avolt_timint`
-     - The same with the time-integrated terminal voltage (Elem3).
+     - The same with the time-integrated terminal voltage (``AV(..., time_integrated=True)``).
    * - :doc:`coil_2D_avoltemf`
-     - A stranded coil fed through its terminals (VOLT, EMF): current then voltage driven.
+     - A stranded coil in a circuit: a supply driving its current then its voltage, System.coil (I, U = R I + EMF).
+   * - :doc:`coil_2D_harmonic`
+     - The same coil at a sinusoidal steady state: time-harmonic solves over a frequency sweep, phasors, its impedance.
    * - :doc:`coil_2D_avoltemf_ferr`
      - With a saturating iron frame: a material given to a selection, a B-H curve, Newton's method.
    * - :doc:`coil_3D_avoltemf`
-     - 3D on a 30 degree cyclic sector, edge (Nedelec) A (Elem8): a rotationally periodic mesh, element frames, tangential conditions without gauge, grounding.
+     - 3D on a 30 degree cyclic sector, edge (Nedelec) A (``AV(dim=3)``): a rotationally periodic mesh, element frames, tangential conditions without gauge, grounding.
    * - :doc:`coil_3D_avoltemf_timint`
-     - The same with time-integrated electric unknowns (Elem11).
+     - The same with time-integrated electric unknowns.
    * - :doc:`coil_3D_avoltemf_ferr`
      - With a toroidal iron frame and Newton's method.
    * - :doc:`ring_3D_tphi`
@@ -38,7 +40,7 @@ The model files were converted from the VTU models of pyTEC3D 0.5 (``tools/conve
    * - :doc:`rings_3D_tphi`
      - Two rings with cuts in series and in parallel, driven by a voltage (VLTG); the DC energy balance.
    * - :doc:`wire_2D_tphi`
-     - 2D T-phi: the AC loss of a superconducting wire with a transport current (fixed ICUT, power law, Newton line search) against Norris.
+     - 2D T-phi: the AC loss of a superconducting wire with a transport current (ICUT and the box potential as time histories, march, power law) against Norris.
    * - :doc:`bulk_2D_tphi_axisym`
      - 2D axisymmetric T-phi: field cooling of a superconducting bulk (power_law_b), a static step, a probe, flux creep.
    * - :doc:`coil_core_3D_tphi`
@@ -52,6 +54,7 @@ The model files were converted from the VTU models of pyTEC3D 0.5 (``tools/conve
    coil_2D_avolt
    coil_2D_avolt_timint
    coil_2D_avoltemf
+   coil_2D_harmonic
    coil_2D_avoltemf_ferr
    coil_3D_avoltemf
    coil_3D_avoltemf_timint

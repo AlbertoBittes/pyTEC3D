@@ -100,3 +100,45 @@ def test_point_load_and_fix_histories():
     system.step(4.0)
     assert np.isclose(system.coil(2).current, 1.0)
     system.close()
+
+
+def test_harmonic_rl_circuit():
+    """An R-L loop driven by U at f: the phasor I = U / (R + j omega L); set_phase shows Re(I e^(j phi))."""
+    U, f = 5.0, 3.0
+    circuit = Circuit().voltage_source((1, 0), U, name="U").resistor((1, 2), R).inductor((2, 0), L, name="L")
+    system = _rl_system(circuit)
+    solution = system.solve_harmonic(f)
+    expected = U / (R + 2j * np.pi * f * L)
+    current = system.phasor(lambda: circuit.values(system)["currents"]["L"])
+    assert np.isclose(current, expected, rtol=1e-8)
+    system.set_phase(0.7)
+    assert np.isclose(circuit.values(system)["currents"]["L"], (expected * np.exp(0.7j)).real, rtol=1e-8)
+    assert solution.frequency == f and system.harmonic is solution
+    system.step(1.0, Static())                              # a step: back to the time domain
+    assert system.harmonic is None
+    with pytest.raises(ValueError, match="positive"):
+        system.solve_harmonic(0.0)
+    system.close()
+
+
+def test_harmonic_coil_emf_is_j_omega_linkage():
+    """A stranded coil (its own inductance through the field) driven by a voltage phasor: U = R I + EMF with
+    EMF = j omega linkage, and the complex system's residual vanishes."""
+    U, f = 10.0, 50.0
+    circuit = Circuit().voltage_source((1, 0), U).coil(2, (1, 0))
+    system = _rl_system(circuit)
+    system.solve_harmonic(f)
+    current, emf, linkage = (system.phasor(lambda name=name: getattr(system.coil(2), name))
+                             for name in ("current", "emf", "linkage"))
+    assert np.isclose(emf, 2j * np.pi * f * linkage, rtol=1e-6)
+    assert np.isclose(1.0 * current + emf, U, rtol=1e-6)     # (R = 1)
+    assert abs(emf) > 1e-3 * U and abs(current.imag) > 1e-6 * abs(current)   # (an inductive coil: lagging)
+    system.close()
+
+
+def test_nonlinear_system_has_no_harmonic_solve():
+    pytest.importorskip("numba")
+    from pytec3d.errors import SolveError
+    from pytec3d.system import NonlinearSystem
+    with pytest.raises(SolveError, match="linear systems only"):
+        NonlinearSystem("Elem0", log_file=False).solve_harmonic(50.0)

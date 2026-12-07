@@ -158,6 +158,8 @@ class System:
         self.model: Model | None = None
         #: The time of the analysis (the sum of the transient steps).
         self.time = 0.0
+        #: The time-harmonic solution (solve_harmonic; None: none, or a step solved since).
+        self.harmonic: Any = None
         #: The analysis data given as time histories (pytec3d.transient): re-applied at the end time of every step,
         #: by what they set (the command and its target).
         self._histories: dict[tuple, Any] = {}
@@ -335,6 +337,7 @@ class System:
                 raise ModelError(f"time_step: a transient step to t = {end:g} from t = {self.time:g} (it must be "
                                  "later)")
         self._apply_histories(end)
+        self.harmonic = None
         LOGGER.info("Solving t = %g (%s).", end, "static" if dt is None else f"transient, dt = {dt:g}")
         self.report = None
         start = time.perf_counter()
@@ -376,6 +379,47 @@ class System:
         for t in _times(times):
             self.step(float(t), scheme)
             yield float(t)
+
+    def solve_harmonic(self, frequency: float) -> Any:
+        """The sinusoidal steady state at a frequency: the phasors U of (K + j omega C) U = F. Linear systems only.
+
+        See :meth:`LinearSystem.solve_harmonic`.
+
+        Raises:
+            SolveError: A nonlinear system (no time-harmonic solution).
+        """
+        raise SolveError(f"{type(self).__name__}: no time-harmonic solve (linear systems only)")
+
+    def set_phase(self, angle: float) -> None:
+        """Show the time-harmonic solution at a phase: the state u = Re(U e^(j angle)) and its rates (what the
+        results - values, probes, integrals, the coils, the circuit, the output files - read). Collective.
+
+        Args:
+            angle: omega t, in radians (0: the real part; -pi/2: the imaginary part).
+
+        Raises:
+            SolveError: If there is no time-harmonic solution.
+        """
+        h = self.harmonic
+        if h is None:
+            raise SolveError("set_phase: no time-harmonic solution (solve_harmonic first)")
+        c, s, w = np.cos(angle), np.sin(angle), h.omega
+        self.x.GetDataArray()[:] = h.real * c - h.imag * s
+        self.v.GetDataArray()[:] = -w * (h.real * s + h.imag * c)
+        self.a.GetDataArray()[:] = -w * w * (h.real * c - h.imag * s)
+
+    def phasor(self, quantity: Any) -> complex:
+        """The phasor of a result linear in the state, from the time-harmonic solution: ``quantity()`` (a function of
+        no argument reading the system, e.g. ``lambda: system.coil(2).current``) at the phases 0 and -pi/2, as
+        ``real + j imag``. The state is left at phase 0. Collective (as the quantity).
+
+        Raises:
+            SolveError: If there is no time-harmonic solution.
+        """
+        self.set_phase(-np.pi / 2)
+        imag = quantity()
+        self.set_phase(0.0)
+        return complex(quantity() + 1j * np.asarray(imag))
 
     def _history(self, key: tuple, value: Any, apply: Any) -> None:
         """Apply a value of the analysis data now; a time history (pytec3d.transient.History) also at every step's end
@@ -949,7 +993,38 @@ class CoilState:
 
 
 class LinearSystem(System):
-    """(K + c_v C + c_a M) u = F - C h_v - M h_a (static: K u = F)."""
+    """(K + c_v C + c_a M) u = F - C h_v - M h_a (static: K u = F); time-harmonic: (K + j omega C) U = F."""
+
+    def solve_harmonic(self, frequency: float) -> Any:
+        """The sinusoidal steady state at a frequency: the phasors U of (K + j omega C - omega^2 M) U = F, u(t) =
+        Re(U e^(j omega t)). Collective.
+
+        The analysis data now are the amplitudes at phase 0 (a cosine): the loads, the fixed values (the imaginary
+        part fixed to zero on the same DOFs), the circuit's sources; time histories are not evaluated. The state is
+        then the real part (phase 0; :meth:`set_phase` shows another instant, :meth:`phasor` gives a result's
+        phasor). Solved in real form by FGMRES with the system's own preconditioner on each part (pytec3d._harmonic).
+
+        Args:
+            frequency: The frequency (Hz), > 0.
+
+        Returns:
+            The phasors (also :attr:`harmonic`): a pytec3d._harmonic.HarmonicSolution.
+
+        Raises:
+            ModelError: If no model is loaded.
+            ValueError: If the frequency is not positive.
+            SolveError: If the solve does not converge.
+        """
+        from . import _harmonic
+        self._require_model()
+        if not float(frequency) > 0.0:
+            raise ValueError(f"solve_harmonic: the frequency must be positive, got {frequency}")
+        start = time.perf_counter()
+        self.harmonic = _harmonic.solve(self, float(frequency))
+        self._step_cache = None   # (the matrices of a later step set up again)
+        self.set_phase(0.0)
+        LOGGER.info("Time-harmonic solution at %g Hz in %.2f s.", frequency, time.perf_counter() - start)
+        return self.harmonic
 
     def _solve(self, dt: float | None) -> Any:
         """Solve a step by the linear solver (see :meth:`System.solve`).

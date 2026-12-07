@@ -230,7 +230,7 @@ model.assign({AIR: Material(), IRON: MagneticMaterial(mu_r=1000.0, bh=BHCurve(h,
 * Every rank evaluates every frame used over the ranks (a computed direction solves collectively, even on a rank
   without coil elements).
 
-## 7. Time (schemes and histories done; time-harmonic below)
+## 7. Time (done)
 
 The system gives its semi-discrete operator (M, C, K, R(u)) as an `mfem.TimeDependentOperator`; the time integration is
 pluggable (MFEM's ODE solvers, generalized-alpha, adaptive steps) instead of `system.time_step[...]` with theta /
@@ -257,6 +257,19 @@ Newmark built in. Loads are functions of time (`Js=lambda x, t: ...`, ramps, tab
   target kind works. A plain value at the same command and target replaces the history.
 - Examples: all use `step` / `march`; wire_2D_tphi drives ICUT and the box PHI by `TimeFunction` histories (results
   unchanged to the printed digits).
+- Time-harmonic: `LinearSystem.solve_harmonic(f)` solves (K + j omega C - omega^2 M) U = F in real form
+  `[[K', -wC], [wC, K']]` with FGMRES and diag(P, P), P the system's own preconditioner of K' + wC (AMS / AMG / the
+  field split) - the existing assembled K and C and no complex MFEM forms (ParSesquilinearForm would need every
+  kernel lowered twice). The eigenvalues of (K + jwC)(K + wC)^-1 lie on the segment 1 -> j: measured 37-88
+  iterations from 0.01 Hz to 1 kHz (2D axisymmetric, 3D edge A with a solid conductor and a circuit). The right-hand
+  sides are cleaned with the gradient kernel of K' + wC (exact for the air gradients; the coupled A-V kernel vectors
+  of the complex matrix differ - (G psi, -j w psi) - an open point if a source ever reaches a conductor's gradients).
+- The analysis data are the amplitudes at phase 0 (real phasors); a phase per load is not offered yet (open point:
+  complex values in `load` / `fix` / sources). The result is kept as `system.harmonic`; `set_phase(angle)` puts
+  Re(U e^(j angle)) and its rates into the state, so every result (values, probes, integrals, coils, circuit, output
+  files) works unchanged; `phasor(quantity)` reads a linear result at phases 0 and -90 degrees. Nonlinear systems
+  refuse (harmonic balance is another method).
+- New example coil_2D_harmonic (impedance sweep of the coil of coil_2D_avoltemf with its passive ring).
 
 ## 8. Results
 

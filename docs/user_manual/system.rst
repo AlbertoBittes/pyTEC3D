@@ -114,6 +114,35 @@ A history times a value scales it - a vector, or a function of the coordinates; 
 A transient step starts from the previous solution, extrapolated by its rates when ``extrapolate=True``. The
 time-integrated unknowns (``AV(..., time_integrated=True)``) have no stiffness row: a static step fixes them to zero.
 
+Time-harmonic analysis
+----------------------
+
+``LinearSystem.solve_harmonic(frequency)`` solves the sinusoidal steady state at one frequency directly, without time
+steps: the phasors U of (K + j omega C) U = F, u(t) = Re(U e^(j omega t)). The analysis data set now are the
+amplitudes at phase 0 (a cosine): loads, fixed values (their imaginary part zero), the circuit's sources; time
+histories are not evaluated. Afterwards the state is the real part, and every result works on it:
+
+.. list-table::
+   :widths: 30 70
+
+   * - ``system.harmonic``
+     - the phasors of the unknowns (``frequency``, ``real``, ``imag``, ``iterations``); cleared by a step
+   * - ``system.set_phase(angle)``
+     - the state at ``omega t = angle`` (and its rates: a coil's EMF): values, probes, integrals, output files
+   * - ``system.phasor(quantity)``
+     - the complex phasor of a result linear in the state: ``quantity()`` read at the phases 0 and -90 degrees
+
+.. code-block:: python
+
+   for f in (1.0, 10.0, 100.0):
+       system.solve_harmonic(f)
+       current = system.phasor(lambda: system.coil(COIL).current)
+       print(f, U / current)               # the coil's impedance
+
+It is solved in real form, ``[[K, -wC], [wC, K]]``, by FGMRES with the system's own preconditioner of ``K + wC`` on
+each part (AMS, AMG, the field split); a nonlinear system has no time-harmonic solve (the laws are not linear in the
+amplitude). See the example coil_2D_harmonic.
+
 Options
 -------
 
