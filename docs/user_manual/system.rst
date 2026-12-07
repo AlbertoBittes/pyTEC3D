@@ -55,29 +55,64 @@ element type of the element library (:doc:`element_library`), which each name st
 Steps
 -----
 
-``system.time_step`` holds the step solved by the next ``solve()``:
+A step goes from the present time to an end time, with a time scheme of :mod:`pytec3d.transient`:
 
 .. list-table::
-   :widths: 25 75
+   :widths: 30 70
 
-   * - ``time``
-     - the end time of the step
-   * - ``transient_effects``
-     - False: a static step (no time derivative); True: a transient step from the previous one
-   * - ``theta``
-     - the theta method of first-order formulations (1: backward Euler, 0.5: Crank-Nicolson)
-   * - ``beta``, ``gamma``
-     - Newmark, second-order formulations
+   * - ``Static()``
+     - no time derivative: a static solve at the end time
+   * - ``Theta(theta)``, ``BackwardEuler()``, ``CrankNicolson()``
+     - the theta method of the first-order formulations (theta 1: backward Euler, 1/2: Crank-Nicolson)
+   * - ``Newmark(beta, gamma)``
+     - the second-order formulations
+
+``system.step(to, scheme)`` solves one step; ``system.march(times, scheme)`` is a generator: it solves the steps to the
+given end times and yields each one, so the loop body reads the results, writes the output and changes the analysis
+data between the steps:
 
 .. code-block:: python
 
-   system.time_step.update(theta=1.0, transient_effects=True)
-   for n in range(1, 31):
-       system.time_step["time"] = 0.01 * n
-       system.solve()
+   from pytec3d.transient import BackwardEuler, Ramp, Sine, Static
+
+   system.step(0.0, Static())                          # the initial state
+   for t in system.march(0.01 * np.arange(1, 31), BackwardEuler()):
+       system.write_output("ring")
+       print(t, system.average("ICUT", on=LAYER))
+
+Time histories
+~~~~~~~~~~~~~~
+
+The analysis data may be functions of time: ``fix``, ``load``, ``flux`` and ``point_load`` of the system, and the
+sources of a circuit (``set_current``, ``set_voltage``, ``set_source``), take a history of :mod:`pytec3d.transient`
+where they take a value. The system evaluates it at the end time of every step (the time of the unknowns of the
+implicit schemes); a later plain value given to the same command and target replaces it.
+
+.. list-table::
+   :widths: 30 70
+
+   * - ``Ramp(start, end)``, ``Step(at)``
+     - 0 to 1 linearly between two times; 0 then 1
+   * - ``Table(times, values)``
+     - piecewise linear through points (numbers or arrays)
+   * - ``Sine(amplitude, frequency, phase, offset)``
+     - a sinusoid
+   * - ``TimeFunction(f)``
+     - any ``f(t)``
+
+A history times a value scales it - a vector, or a function of the coordinates; histories add and multiply:
+
+.. code-block:: python
+
+   system.load("Js", Ramp(0.0, 1e-3) * [0.0, 0.0, 1e6], on="coil")
+   system.fix("PHI", TimeFunction(current) * (lambda p: -angle(p) / (2 * np.pi)), on=BOX)
+   circuit.set_voltage("supply", Sine(amplitude=325.0, frequency=50.0))
+
+``system.time_step`` is the record behind them (``time``, ``transient_effects``, ``theta``, ``beta``, ``gamma``):
+``step`` sets it and calls ``solve()``, which solves the step it describes.
 
 A transient step starts from the previous solution, extrapolated by its rates when ``extrapolate=True``. The
-time-integrated unknowns (Elem2, Elem3, Elem11) have no stiffness row: a static step fixes them to zero.
+time-integrated unknowns (``AV(..., time_integrated=True)``) have no stiffness row: a static step fixes them to zero.
 
 Options
 -------

@@ -230,12 +230,33 @@ model.assign({AIR: Material(), IRON: MagneticMaterial(mu_r=1000.0, bh=BHCurve(h,
 * Every rank evaluates every frame used over the ranks (a computed direction solves collectively, even on a rank
   without coil elements).
 
-## 7. Time
+## 7. Time (schemes and histories done; time-harmonic below)
 
 The system gives its semi-discrete operator (M, C, K, R(u)) as an `mfem.TimeDependentOperator`; the time integration is
 pluggable (MFEM's ODE solvers, generalized-alpha, adaptive steps) instead of `system.time_step[...]` with theta /
 Newmark built in. Loads are functions of time (`Js=lambda x, t: ...`, ramps, tables), not values reset before each
 `solve()`. The same operator gives the time-harmonic analysis (ParSesquilinearForm / ComplexOperator), missing today.
+
+### Decisions (2026-12-07, taken autonomously; to review)
+
+- `pytec3d.transient`: schemes as frozen values - `Static()`, `Theta(theta)` (`BackwardEuler()`, `CrankNicolson()`),
+  `Newmark(beta, gamma)` - and `System.step(to, scheme)` / `System.march(times, scheme)` (a generator: the loop body
+  reads results, writes output, changes data between steps). `time_step` stays as the record behind them (`solve()`
+  unchanged; the benchmark harness uses it).
+- The schemes stay pyTEC3D's own (`_time_scheme.TimeScheme`: K + c_v C + c_a M with the history vectors), not MFEM's
+  `ODESolver` on a `TimeDependentOperator`: the step matrix is cached and reused, Newton works on the step residual,
+  essential values and circuit switches change between steps, and the time-integrated unknowns rely on the same
+  algebra. MFEM's ODE solvers would need an `ImplicitSolve(dt, x, k)` that rebuilds the same thing for one gain: other
+  implicit schemes (SDIRK, generalized-alpha). Deferred (open point): a new scheme is one more `Scheme` mapping to
+  coefficients; adaptive steps can sit on `march`.
+- Time histories, not callables of t: `Ramp`, `Step`, `Table`, `Sine`, `TimeFunction(f)`, composable (`+`, `*`;
+  `history * value` scales a vector or a function of the coordinates). A bare callable already means "function of
+  the coordinates" in `fix`, so time needs its own type. `fix` / `load` / `flux` / `point_load` and the circuit's
+  `set_current` / `set_voltage` / `set_source` take them; the system re-applies them (by command and target) at each
+  step's end time - the time of the unknowns of the implicit schemes - through the existing commands, so every
+  target kind works. A plain value at the same command and target replaces the history.
+- Examples: all use `step` / `march`; wire_2D_tphi drives ICUT and the box PHI by `TimeFunction` histories (results
+  unchanged to the printed digits).
 
 ## 8. Results
 

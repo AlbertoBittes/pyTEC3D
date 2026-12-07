@@ -31,6 +31,7 @@ from pytec3d.formulations import AV
 from pytec3d.materials import Conductor, Material, TerminalConductor
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
+from pytec3d.transient import CrankNicolson
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACTIVE, PASSIVE, AIR = 23, 24, 21
@@ -59,7 +60,7 @@ system.fix("A", 0.0, on=1)
 #    Step 1: the terminal driven by its current (the point load AMPS of the conductor's instance, V free);
 #    step 2: by its time-integrated voltage (v = 10000 V s fixed, AMPS removed).
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step.update(theta=0.5, transient_effects=True)
+scheme = CrankNicolson()   # (the theta method, theta = 1/2)
 steps = [(1e-5, {"AMPS": 100.0}), (2e-5, {"V": 1e4})]
 comm = system.model.comm
 
@@ -71,10 +72,9 @@ def mean(name: str, material: int, component: int | None = None) -> float:
 
 
 for n, (time, drive) in enumerate(steps, start=1):
-    system.time_step["time"] = time
     system.point_load("AMPS", drive.get("AMPS"), instance=ACTIVE)   # (None: removed)
     system.fix("V", drive.get("V"), instance=ACTIVE)                # (None: free)
-    system.solve()
+    system.step(time, scheme)
     system.write_output(os.path.join("output", "coil_2D_avolt_timint"))
 
     # the currents of the two rings: the mean of the hoop current density Jt_z over the cross-section (its elements

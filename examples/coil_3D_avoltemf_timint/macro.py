@@ -41,6 +41,7 @@ from pytec3d.materials import Coil, ComputedDirection, Conductor, Material
 from pytec3d.model import Model
 from pytec3d.periodic import Periodic
 from pytec3d.system import LinearSystem
+from pytec3d.transient import BackwardEuler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COIL, PASSIVE, AIR = 23, 24, 21
@@ -107,14 +108,13 @@ system.fix("V", 0.0, on=system.elements.attribute(PASSIVE).vertices().lowest())
 # ---------------------------------------------------------------------------------------------------------------------
 # 7. The time history (backward Euler, dt = 1e-3 s): current driven, then voltage driven
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step.update(theta=1.0, transient_effects=True)
+scheme = BackwardEuler()   # (the theta method, theta = 1)
 for n, (time, mode, value) in enumerate([(1e-3, "current", 100.0), (2e-3, "voltage", 1e4)], start=1):
-    system.time_step["time"] = time
     if mode == "current":
         circuit.set_current("supply", value)
     else:
         circuit.set_voltage("supply", value)
-    system.solve()
+    system.step(time, scheme)
     system.write_output(os.path.join("output", "coil_3D_avoltemf_timint"))
     coil = system.coil(COIL)   # its current, terminal voltage U = R I + EMF, EMF (collective: on every rank)
     if system.model.comm.rank == 0:

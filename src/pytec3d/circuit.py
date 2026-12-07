@@ -56,6 +56,8 @@ class Branch:
     material: int | None = None
     #: A source: "voltage" or "current" (its value is that quantity).
     mode: str | None = None
+    #: A source's value as a time history (pytec3d.transient): ``value`` is it at the end of each step.
+    history: Any = None
 
 
 @dataclass
@@ -107,16 +109,19 @@ class Circuit:
         return self._add(Branch("source", name or f"S{len(self.branches)}", self._nodes(nodes), float(value),
                                 mode=mode))
 
-    def set_voltage(self, name: str, voltage: float) -> None:
-        """Drive a source by its voltage from the next step on (its current follows)."""
-        self._source(name).mode, self._source(name).value = "voltage", float(voltage)
+    def set_voltage(self, name: str, voltage: Any) -> None:
+        """Drive a source by its voltage from the next step on (its current follows): a number or a time history
+        (pytec3d.transient: ``Sine(325.0, 50.0)``, evaluated at the end of every step)."""
+        self._source(name).mode = "voltage"
+        self._set(self._source(name), voltage)
 
-    def set_current(self, name: str, current: float) -> None:
-        """Drive a source by its current from the next step on (its voltage follows)."""
-        self._source(name).mode, self._source(name).value = "current", float(current)
+    def set_current(self, name: str, current: Any) -> None:
+        """Drive a source by its current from the next step on (its voltage follows): a number or a time history."""
+        self._source(name).mode = "current"
+        self._set(self._source(name), current)
 
-    def set_source(self, name: str, value: float) -> None:
-        """Change a source's value in its present mode (the next steps take it).
+    def set_source(self, name: str, value: Any) -> None:
+        """Change a source's value in its present mode (the next steps take it): a number or a time history.
 
         Raises:
             ModelError: If there is no source of that name.
@@ -124,7 +129,21 @@ class Circuit:
         branch = self._branch(name)
         if branch.kind not in ("voltage", "current", "source"):
             raise ModelError(f"circuit: {name!r} is a {branch.kind}, not a source")
-        branch.value = float(value)
+        self._set(branch, value)
+
+    def at(self, time: float) -> None:
+        """Evaluate the sources given as time histories at a time (the system: at the end of every step)."""
+        for branch in self.branches:
+            if branch.history is not None:
+                branch.value = float(branch.history(time))
+
+    @staticmethod
+    def _set(branch: Branch, value: Any) -> None:
+        from .transient import History
+        if isinstance(value, History):
+            branch.history, branch.value = value, float(value(0.0))
+        else:
+            branch.history, branch.value = None, float(value)
 
     def _source(self, name: str) -> Branch:
         branch = self._branch(name)

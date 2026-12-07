@@ -46,6 +46,7 @@ from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, Law, Material
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
+from pytec3d.transient import BackwardEuler, Static
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, BULK = 1, 2
@@ -102,8 +103,7 @@ def gauges(static: bool) -> None:
 def solve(t: float, ba: float, static: bool = False) -> None:
     gauges(static)
     system.fix("PHI", lambda p: -ba / MU0 * p[:, 1], on=BOX)
-    system.time_step.update(time=t, transient_effects=not static)
-    system.solve()
+    system.step(t, Static() if static else BackwardEuler())
     system.write_output(os.path.join("output", "bulk_2D_tphi_axisym"))
     bz = system.probe("B", PROBE, component=1)[0]
     jt = system.values("Jt", on=bulk, component=2)
@@ -117,7 +117,6 @@ def solve(t: float, ba: float, static: bool = False) -> None:
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. Field cooling: the static step at Ba, then the ramp down and the hold (backward Euler)
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step["theta"] = 1.0
 solve(T_START, BA, static=True)
 times = np.concatenate((np.arange(2.0, T_RAMP + 1e-9, 2.0), T_RAMP + np.cumsum(np.geomspace(2.0, 40.0, 12))))
 for t in times:

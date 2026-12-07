@@ -47,6 +47,7 @@ from pytec3d.formulations import AV
 from pytec3d.materials import Coil, Conductor, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
+from pytec3d.transient import CrankNicolson
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COIL, PASSIVE, AIR = 23, 24, 21
@@ -79,7 +80,7 @@ system.fix("A", 0.0, on=1)
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The time history: current driven, then voltage driven (the supply's mode)
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step.update(theta=0.5, transient_effects=True)
+scheme = CrankNicolson()   # (the theta method, theta = 1/2)
 comm = system.model.comm
 
 
@@ -90,12 +91,11 @@ def mean(name: str, material: int) -> float:
 
 
 for n, (time, mode, value) in enumerate([(1e-5, "current", 100.0), (2e-5, "voltage", 1e4)], start=1):
-    system.time_step["time"] = time
     if mode == "current":
         circuit.set_current("supply", value)
     else:
         circuit.set_voltage("supply", value)
-    system.solve()
+    system.step(time, scheme)
     system.write_output(os.path.join("output", "coil_2D_avoltemf"))
     # the coil's current, terminal voltage U = R I + EMF and EMF (System.coil); the passive ring's current (the mean of
     # Jt times the area; z = -phi: a current along +phi is negative)

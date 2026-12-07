@@ -43,6 +43,7 @@ from pytec3d.formulations import ReducedPhi
 from pytec3d.materials import BHCurve, MagneticMaterial, Material, Winding
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
+from pytec3d.transient import Static
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, IRON, COIL = 1, 2, 3
@@ -88,11 +89,9 @@ opposite = system.elements.attribute(IRON).where(lambda p: (p[:, 0] < -0.5) & (n
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. Static steps: Js = NI j_unit on the coil, solve, the mean B_y of the opposite leg (its elements are equal)
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step["transient_effects"] = False
 for step, ni in enumerate((500.0, 2e3, 1e4, 5e4), start=1):
-    system.time_step["time"] = float(step)
     system.load("Js", ni * j_unit, on=coil)
-    system.solve()
+    system.step(float(step), Static())
     system.write_output(os.path.join("output", "core_3D_phi"))
     flux_density = abs(system.average("B", on=opposite, component=1))
     iterations = system.newton_info.iterations

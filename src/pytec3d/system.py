@@ -9,8 +9,7 @@ A typical analysis::
     system.load_model("coil")                          # the model files (or a Model): distributed, materials fixed
     system.fix("A", 0.0, on="box")                     # on boundary attributes (a set name, numbers, boundary elements)
     system.load("Js", [0.0, 0.0, 1e6], on="coil")      # on elements (an attribute set, materials, an Entities)
-    system.time_step["transient_effects"] = False
-    system.solve()                                     # a static step (time_step: the end time, theta, ...)
+    system.step(1.0, Static())                         # a static step (pytec3d.transient; march: many steps)
     system.write_output("coil")                        # the solution and the output fields (ParaView)
     system.close()                                     # the run summary (also at exit; or: with LinearSystem(...) as s)
 
@@ -87,6 +86,8 @@ from ._time_scheme import TimeScheme
 from .errors import LibraryError, ModelError, SolveError
 from .formulations import Formulation
 from .model import Model
+from .transient import History, Scheme
+from .transient import times as _times
 
 #: The log of the systems.
 LOGGER = Log.get("pytec3d.system")
@@ -157,6 +158,9 @@ class System:
         self.model: Model | None = None
         #: The time of the analysis (the sum of the transient steps).
         self.time = 0.0
+        #: The analysis data given as time histories (pytec3d.transient): re-applied at the end time of every step,
+        #: by what they set (the command and its target).
+        self._histories: dict[tuple, Any] = {}
         #: The outcome of the last linear solve.
         self.info: SolveInfo | None = None
         #: The matrix being solved (the Jacobian of Newton's method: read by the field split's SetOperator).
@@ -330,6 +334,7 @@ class System:
             if dt <= 0.0:
                 raise ModelError(f"time_step: a transient step to t = {end:g} from t = {self.time:g} (it must be "
                                  "later)")
+        self._apply_histories(end)
         LOGGER.info("Solving t = %g (%s).", end, "static" if dt is None else f"transient, dt = {dt:g}")
         self.report = None
         start = time.perf_counter()
@@ -340,6 +345,55 @@ class System:
         finally:
             self._log.step(self, time.perf_counter() - start)
         return x
+
+    def step(self, to: float, scheme: Scheme | None = None) -> Any:
+        """Solve one step to the time ``to``: :meth:`solve` with ``time_step["time"] = to``. Collective.
+
+        Args:
+            to: The end time of the step.
+            scheme: Its time scheme (pytec3d.transient: ``Static()``, ``BackwardEuler()``, ``Theta(0.5)``,
+                ``Newmark()``); None: the present ``time_step`` (transient by default).
+
+        Returns:
+            The solution ``x``.
+        """
+        if scheme is not None:
+            self.time_step.update(scheme.time_step())
+        self.time_step["time"] = float(to)
+        return self.solve()
+
+    def march(self, times: Any, scheme: Scheme | None = None) -> Any:
+        """Solve the steps to the given end times, one by one: a generator yielding each end time after its step (the
+        loop body reads the results, writes the output, changes the analysis data). Collective.
+
+        Args:
+            times: The end times (increasing; transient steps go forward from :attr:`time`).
+            scheme: The time scheme of every step (see :meth:`step`).
+
+        Yields:
+            The end time of the step just solved.
+        """
+        for t in _times(times):
+            self.step(float(t), scheme)
+            yield float(t)
+
+    def _history(self, key: tuple, value: Any, apply: Any) -> None:
+        """Apply a value of the analysis data now; a time history (pytec3d.transient.History) also at every step's end
+        time (by ``key``: a later plain value of the same command and target replaces it)."""
+        if isinstance(value, History):
+            self._histories[key] = (value, apply)
+            apply(value(self.time))
+        else:
+            self._histories.pop(key, None)
+            apply(value)
+
+    def _apply_histories(self, t: float) -> None:
+        """Evaluate the time histories at t: the analysis data of the step ending then (and the circuit's)."""
+        for history, apply in self._histories.values():
+            apply(history(t))
+        circuit = getattr(self.model, "_circuit", None)
+        if circuit is not None:
+            circuit.at(t)
 
     def _solve(self, dt: float | None) -> Any:
         """Solve a step: the subclasses. Collective.
@@ -427,7 +481,8 @@ class System:
         Args:
             field: The field, or one of its blocks (``A_z``).
             value: A number, a vector, a function of the coordinates (n, sdim) -> values, one value per vertex
-                (``on`` vertices), or None (free).
+                (``on`` vertices), a time history of one (pytec3d.transient: evaluated at the end of every step), or
+                None (free).
             on: The target (see above).
             instance: The material of a scalar DOF (instead of ``on``).
             component: One component of a vector field (an index or a label); None: all.
@@ -436,11 +491,15 @@ class System:
             ModelError: If no model is loaded, or the target does not fit the field.
             ValueError: If both or neither of ``on`` and ``instance`` are given.
         """
+        if (on is None) == (instance is None):
+            raise ValueError("fix: on= a set (boundary elements, elements, vertices) or instance= a material")
+        self._history(("fix", field, _key(on), instance, component), value,
+                      lambda v: self._fix(field, v, on, instance, component))
+
+    def _fix(self, field: str, value: Any, on: Any, instance: int | None, component: int | str | None) -> None:
         from . import selection
         from .entities import Entities, Scope, boundary_attributes
         model = self._require_model()
-        if (on is None) == (instance is None):
-            raise ValueError("fix: on= a set (boundary elements, elements, vertices) or instance= a material")
         if instance is not None:
             selection.set_dof_value(model, field, value, material=instance, component=component)
         elif isinstance(on, Entities) and on.kind != "boundary":
@@ -463,13 +522,15 @@ class System:
         Args:
             name: The flux.
             value: A density (a number or a function of the coordinates); ``total=True``: the total over the
-                target, spread uniformly; None removes it.
+                target, spread uniformly; a time history of one; None removes it.
             on: The target.
             total: The value is a total (a current in A).
         """
         from . import selection
         from .entities import boundary_attributes
-        selection.set_boundary_flux(self._require_model(), name, value, boundary_attributes(on), total)
+        model = self._require_model()
+        self._history(("flux", name, _key(on), total), value,
+                      lambda v: selection.set_boundary_flux(model, name, v, boundary_attributes(on), total))
 
     def load(self, name: str, value: Any, on: Any, component: int | None = None) -> None:
         """Set an element load of the formulation (``Js``, ``M``) or an element array on elements. Analysis data: the
@@ -477,15 +538,20 @@ class System:
 
         Args:
             name: The load or the array.
-            value: One value (a vector), or one per element of the target (increasing order).
+            value: One value (a vector), or one per element of the target (increasing order); or a time history of
+                them (pytec3d.transient: ``Ramp(0, 1e-3) * [0, 0, 1e6]``), evaluated at the end of every step.
             on: Elements: an Entities, an attribute set name, or attribute(s) (materials).
             component: One component of a vector load; None: all.
         """
         from . import selection
         from .entities import Scope
         model = self._require_model()
-        with Scope(model, _elements(model, on)):
-            selection.set_load(model, name, value, component)
+        target = _elements(model, on)
+
+        def apply(v: Any) -> None:
+            with Scope(model, target):
+                selection.set_load(model, name, v, component)
+        self._history(("load", name, _key(on), component), value, apply)
 
     def point_load(self, name: str, value: Any, on: Any = None, *, instance: int | None = None) -> None:
         """Set a load concentrated on DOFs: on the vertices of an H1 field (``AMPS`` entering a 3D conductor), or on
@@ -493,7 +559,7 @@ class System:
 
         Args:
             name: The load.
-            value: One value, or one per vertex of the target (increasing order).
+            value: One value, or one per vertex of the target (increasing order), or a time history of it.
             on: Vertices (an Entities).
             instance: The material of a scalar DOF (instead of ``on``).
         """
@@ -502,13 +568,16 @@ class System:
         model = self._require_model()
         if (on is None) == (instance is None):
             raise ValueError("point_load: on= vertices or instance= a material")
-        if instance is not None:
-            selection.set_point_load(model, name, value, material=instance)
-            return
-        if on.kind != "vertices":
+        if instance is None and on.kind != "vertices":
             raise ValueError(f"point_load: on= vertices, not {on.kind} (.vertices())")
-        with Scope(model, on):
-            selection.set_point_load(model, name, value)
+
+        def apply(v: Any) -> None:
+            if instance is not None:
+                selection.set_point_load(model, name, v, material=instance)
+                return
+            with Scope(model, on):
+                selection.set_point_load(model, name, v)
+        self._history(("point_load", name, _key(on), instance), value, apply)
 
     def values(self, name: str, on: Any = None, component: int | str | None = None) -> np.ndarray:
         """The values of elements (a copy, increasing order): MATERIAL, an element array, or the element means of a DOF
@@ -1209,3 +1278,16 @@ def _elements(model: Model, on: Any) -> Any:
     if isinstance(on, str):
         return model.elements.in_set(on)
     return model.elements.attribute(on)
+
+
+def _key(on: Any) -> Any:
+    """A target as a key of the time histories: itself if hashable (an Entities, a name, a number), else its values
+    (a list of attributes) or its identity."""
+    try:
+        hash(on)
+        return on
+    except TypeError:
+        try:
+            return ("values", np.asarray(on).tobytes())
+        except Exception:   # noqa: BLE001 (any other object: its identity)
+            return ("id", id(on))

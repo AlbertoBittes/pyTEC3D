@@ -49,6 +49,7 @@ from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, CutLayer, Law, Material
 from pytec3d.model import Model
 from pytec3d.system import NonlinearSystem
+from pytec3d.transient import BackwardEuler, TimeFunction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, WIRE, CUT = 1, 2, 3
@@ -119,19 +120,17 @@ def theta(p: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# 5. The time history: at each step the transport current ICUT = I(t) and the box potential -I theta / (2 pi);
-#    the loss E . J integrated over the model
+# 5. The time history: the transport current ICUT = I(t) and the box potential -I(t) theta / (2 pi) are time
+#    histories (pytec3d.transient: the system evaluates them at the end of every step); march: the steps, backward
+#    Euler; the loss E . J integrated over the model
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step.update(theta=1.0, transient_effects=True)
+I_t = TimeFunction(current)
+system.fix("ICUT", I_t, instance=CUT)
+system.fix("PHI", I_t * (lambda p: -theta(p) / (2.0 * np.pi)), on=BOX)
 dt, steps = PERIOD / PER_CYCLE, PER_CYCLE + PER_CYCLE // 4
 loss = []
-for n in range(1, steps + 1):
-    t = n * dt
+for n, t in enumerate(system.march(dt * np.arange(1, steps + 1), BackwardEuler()), start=1):
     i_t = current(t)
-    system.time_step["time"] = t
-    system.fix("ICUT", i_t, instance=CUT)
-    system.fix("PHI", lambda p, i=i_t: -i * theta(p) / (2.0 * np.pi), on=BOX)
-    system.solve()
     if n % 10 == 0:
         system.write_output(os.path.join("output", "wire_2D_tphi"))
     loss.append(system.integrate(lambda v: np.einsum("ij,ij->i", v["E"], v["Jt"]), fields=("E", "Jt")) * dt)

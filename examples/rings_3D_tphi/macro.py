@@ -38,6 +38,7 @@ from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, CutLayer, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
+from pytec3d.transient import BackwardEuler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, LOWER, UPPER, LOWER_CUT, UPPER_CUT = 1, 2, 3, 4, 5
@@ -81,11 +82,10 @@ def analysis(connection: str) -> list[float]:
     for cut in cuts:
         system.point_load("VLTG", VOLTAGE, instance=cut)
 
-    system.time_step.update(theta=1.0, transient_effects=True)
+    scheme = BackwardEuler()   # (the theta method, theta = 1)
     times = [0.02 * n for n in range(1, 11)] + [1000.0]
     for n, time in enumerate(times, start=1):
-        system.time_step["time"] = time
-        system.solve()
+        system.step(time, scheme)
         system.write_output(os.path.join("output", name))
         currents = [system.average("ICUT", on=cut) for cut in cuts]
         if comm.rank == 0:

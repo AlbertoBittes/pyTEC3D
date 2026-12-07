@@ -31,32 +31,31 @@ documentation are being ported here (`examples/`, `docs/`).
 ## Usage
 
 ```python
-from pytec3d import selection as sel
-from pytec3d.model import Model
 from pytec3d.formulations import AV
+from pytec3d.materials import Material, Winding
+from pytec3d.model import Model
 from pytec3d.system import LinearSystem
+from pytec3d.transient import Static
 
 model = Model.read("coil")                      # the model files (an MFEM data collection), serial
-sel.select_attribute(model, 2)                  # the coil: material 2
-sel.set_attribute_set(model, "coil")
-sel.select_all(model)
-sel.generate_boundary(model, 1, other="exterior")   # the outer boundary: boundary attribute 1
-sel.set_attribute_set(model, "box", location="boundary")
+model.assign({1: Material(), 2: Winding()})     # the materials: air, the coil (material 2)
+box = model.generate_boundary(1, around=model.elements, other="exterior")   # the outer boundary
+model.add_set("box", on=box)
 system = LinearSystem(AV(dim=3), order=2)       # the formulation and the order
 system.load_model(model)                        # distributed; materials fixed from here
-sel.set_boundary_condition(system, "A", 0.0, boundary="box")
-sel.select_attribute_set(system, "coil")
-sel.set_load(system, "Js", [0.0, 0.0, 1e6])
-system.solve()
+system.fix("A", 0.0, on="box")                  # boundary condition
+system.load("Js", [0.0, 0.0, 1e6], on=2)        # the coil's source current density
+system.step(1.0, Static())                      # one static step (march: many, with time histories)
 system.write_output("coil")
 ```
 
-Model data (JSON): `materials` (per material id: its `domain`, its properties) and `nonlinear_laws` (per material
-id), stored with the mesh (its attributes, boundary elements and
-attribute sets) and the element arrays in the model files: one MFEM data collection (VisIt / GLVis open it). ANSYS
-`.cdb`, VTU and Gmsh meshes are converted to it (`python -m pytec3d.convert mesh.cdb`: the mesh, the materials, the
-element components). Coordinate systems are analysis data: `selection.set_coordinate_system` gives the selected
-elements their frame (their material properties and element loads are given in it), before the model is loaded.
+Materials are typed objects (`pytec3d.materials`: `Material`, `MagneticMaterial`, `Conductor`, `Coil`, ...; their
+orientation, a coil's direction), stored as the model data (JSON: `materials`, `nonlinear_laws`) with the mesh (its
+attributes, boundary elements and attribute sets) and the element arrays in the model files: one MFEM data collection
+(VisIt / GLVis open it). ANSYS `.cdb`, VTU and Gmsh meshes are converted to it (`python -m pytec3d.convert mesh.cdb`:
+the mesh, the materials, the element components). The formulations are named (`pytec3d.formulations`: `AV`, `TPhi`,
+`ReducedPhi`), the steps take time schemes and the analysis data time histories (`pytec3d.transient`). The
+select-then-act functions of `pytec3d.selection` remain as a thin layer (the benchmark macros).
 
 ## Installation
 

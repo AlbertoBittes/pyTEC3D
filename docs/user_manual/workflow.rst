@@ -8,6 +8,7 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
    from pytec3d.materials import Material, Winding
    from pytec3d.model import Model
    from pytec3d.formulations import AV
+   from pytec3d.transient import Static
    from pytec3d.system import LinearSystem
 
    # 1. the model: the mesh (each element's material is its attribute) and its materials
@@ -27,8 +28,7 @@ An analysis is a Python script (a *macro*), run in serial or on MPI ranks (``mpi
    system.load("Js", [0.0, 0.0, 1e6], on=2)
 
    # 5. the steps and the results
-   system.time_step.update(time=1.0, transient_effects=False)
-   system.solve()
+   system.step(1.0, Static())          # (pytec3d.transient: Static, BackwardEuler, ...; march: many steps)
    system.write_output("coil")
    system.close()
 

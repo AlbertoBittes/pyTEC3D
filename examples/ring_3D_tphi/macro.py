@@ -41,6 +41,7 @@ from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, CutLayer, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
+from pytec3d.transient import BackwardEuler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, RING, LAYER = 1, 2, 3
@@ -88,11 +89,10 @@ system.fix("PHI", lambda p: -H0 * p[:, 2], on=BOX)
 # ---------------------------------------------------------------------------------------------------------------------
 # 6. The time history: backward Euler, 30 steps of 0.01 s; the ring current: ICUT, an output field on the layer
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step.update(theta=1.0, transient_effects=True)
+scheme = BackwardEuler()   # (the theta method, theta = 1)
 comm = system.model.comm
 for n in range(1, 31):
-    system.time_step["time"] = 0.01 * n
-    system.solve()
+    system.step(0.01 * n, scheme)
     system.write_output(os.path.join("output", "ring_3D_tphi"))
     current = system.average("ICUT", on=LAYER)
     if comm.rank == 0:

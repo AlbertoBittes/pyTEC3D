@@ -51,6 +51,7 @@ from pytec3d.formulations import TPhi
 from pytec3d.materials import Conductor, Material
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
+from pytec3d.transient import BackwardEuler
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AIR, WINDING, CORE, HOLE = 1, 2, 3, 4
@@ -113,14 +114,13 @@ system.fix("PHI", 0.0, on=system.vertices.nearest([-2.0, -2.0, -1.5]))
 # ---------------------------------------------------------------------------------------------------------------------
 # 3. The time history: at each step T = I(t) T0' on every edge of the winding and of the rest of the hole
 # ---------------------------------------------------------------------------------------------------------------------
-system.time_step.update(theta=1.0, transient_effects=True)
+scheme = BackwardEuler()   # (the theta method, theta = 1)
 coil = system.elements.attribute([WINDING, HOLE])
 for n in range(1, STEPS + 1):
     t = n * DT
     current = min(t / T_RAMP, 1.0)                     # I(t) / I_max
-    system.time_step["time"] = t
     system.fix("T", lambda p, i=current: i * t0_out_of_core(p), on=coil)
-    system.solve()
+    system.step(t, scheme)
     system.write_output(os.path.join("output", "coil_core_3D_tphi"))
     bz = system.probe("B", np.zeros((1, 3)), component=2)[0]
     jt = system.values("Jt", on=core, component="magnitude")
