@@ -9,6 +9,7 @@ from fem_models import cartesian_model
 from pytec3d import selection as sel
 from pytec3d._mfem import mfem
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -39,7 +40,7 @@ def _essential(model):
 
 
 def test_h1_function_and_set_names():
-    model = cartesian_model(2, 0, order=2, domains=AIR_DOMAINS, data=AIR)   # boundary attributes: 4 is x = 0
+    model = cartesian_model(2, AV(dim=2), order=2, domains=AIR_DOMAINS, data=AIR)   # boundary attributes: 4 is x = 0
     sel.set_boundary_condition(model, "A_z", lambda p: 3.0 + p[:, 1], boundary=4)
     dofs, values = _essential(model)["A_z"]
     assert len(dofs) == 5                                                    # the H1_2 nodes of x = 0 (2 cells)
@@ -49,7 +50,7 @@ def test_h1_function_and_set_names():
 
 
 def test_order_and_partial_freeing():
-    model = cartesian_model(2, 0, order=1, domains=AIR_DOMAINS, data=AIR)   # 2 x 2 cells
+    model = cartesian_model(2, AV(dim=2), order=1, domains=AIR_DOMAINS, data=AIR)   # 2 x 2 cells
     sel.set_boundary_condition(model, "A", 1.0, boundary=[1, 4])            # y = 0 and x = 0: 5 vertices
     sel.set_boundary_condition(model, "A", 2.0, boundary=4)                 # x = 0 again: wins at (0, 0)
     dofs, values = _essential(model)["A_z"]
@@ -61,7 +62,7 @@ def test_order_and_partial_freeing():
 
 
 def test_nd_tangential_trace():
-    model = cartesian_model(3, 8, data=CONDUCTOR)                            # edge A, 2 x 2 x 2 cells
+    model = cartesian_model(3, AV(dim=3), data=CONDUCTOR)                            # edge A, 2 x 2 x 2 cells
     sel.set_boundary_condition(model, "A", [1.0, 0.0, 0.0], boundary=1)     # z = 0: circulations of (1, 0, 0)
     dofs, values = _essential(model)["A"]
     # 12 edges on the face z = 0: 6 along x (circulation +-1/2), 6 along y (0)
@@ -79,7 +80,7 @@ def test_interior_boundary_set():
     sel.select_attribute(model, 2)
     sel.generate_boundary(model, 7, other="interior")
     sel.set_attribute_set(model, "interface", location="boundary")
-    model._load(0, 3, 1.0)
+    model._load(AV(dim=2), 3, 1.0)
     sel.set_boundary_condition(model, "A_z", lambda p: p[:, 1] ** 2, boundary="interface")
     dofs, values = _essential(model)["A_z"]
     assert len(dofs) == 13                                                   # 5 vertices + 4 edges x 2 at order 3
@@ -87,7 +88,7 @@ def test_interior_boundary_set():
 
 
 def test_refinement_evaluates_again():
-    model = cartesian_model(2, 0, order=1, domains=AIR_DOMAINS, data=AIR)   # 2 x 2 cells
+    model = cartesian_model(2, AV(dim=2), order=1, domains=AIR_DOMAINS, data=AIR)   # 2 x 2 cells
     sel.set_boundary_condition(model, "A", 0.5, boundary=4)
     assert len(_essential(model)["A_z"][0]) == 3
     model.refine(nonconforming=False)
@@ -96,7 +97,7 @@ def test_refinement_evaluates_again():
 
 
 def test_errors():
-    model = cartesian_model(2, 0, domains=("NON_CONDUCTING", "CIRCUIT_COUPLED_CONDUCTOR"), data=CONDUCTOR)
+    model = cartesian_model(2, AV(dim=2), domains=("NON_CONDUCTING", "CIRCUIT_COUPLED_CONDUCTOR"), data=CONDUCTOR)
     with pytest.raises(ModelError, match="boundary="):
         sel.set_boundary_condition(model, "A", 0.0)
     with pytest.raises(ModelError, match="no boundary attribute set"):
@@ -114,7 +115,7 @@ def test_errors():
 
 def test_solve():
     """A_z = 0 at x = 0, 1 at x = 1, natural elsewhere: A_z = x exactly (order 2), B = (0, -1)."""
-    system = LinearSystem("Elem0", order=2)
+    system = LinearSystem(AV(dim=2), order=2)
     system.load_model(cartesian_model(2, domains=AIR_DOMAINS, data=AIR, n=4))
     sel.set_boundary_condition(system, "A_z", 0.0, boundary=4)
     sel.set_boundary_condition(system, "A_z", 1.0, boundary=2)

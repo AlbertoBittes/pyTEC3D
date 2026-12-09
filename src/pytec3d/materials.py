@@ -45,6 +45,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from .domains import Domain
 from .errors import ModelError
 from .geometry import Z, azimuthal, points3, radial, unit
 
@@ -201,11 +202,15 @@ class ComputedDirection:
 
 @dataclass(frozen=True, eq=False)
 class Law:
-    """A nonlinear law of nonlinear_laws.json: its name and its curve tables (the keys of its curve: ``H``, ``B``;
-    ``E``, ``J``; ...), as in the model data."""
+    """A nonlinear law and its curve tables (the keys of its curves: ``H``, ``B``; ``E``, ``J``; ...), as in the
+    model data. ``type``: the law (pytec3d.formulations.laws: ``POWER_LAW``) or its name."""
 
     type: str
     tables: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.type, str):   # (a NonlinearLaw: its name)
+            object.__setattr__(self, "type", self.type.name)
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Law) and self.entries() == other.entries()
@@ -276,7 +281,7 @@ def _positive(value: Any, name: str) -> float:
 class Material:
     """A non-conducting material (air, insulators): ``mu_r`` and an orientation (see the module documentation)."""
 
-    DOMAIN: ClassVar[str] = "NON_CONDUCTING"
+    DOMAIN: ClassVar[str] = Domain.NON_CONDUCTING
     #: The model data key of each field (the others: by their own name).
     KEYS: ClassVar[dict[str, str]] = {"mu_r": "mur"}
 
@@ -298,7 +303,7 @@ class Material:
 
     def to_data(self) -> dict[str, Any]:
         """Its entry in the model data (``materials``)."""
-        out: dict[str, Any] = {"domain": self.DOMAIN}
+        out: dict[str, Any] = {"domain": str(self.DOMAIN)}
         for f in fields(self):
             value = getattr(self, f.name)
             if f.name in ("bh", "law") or value is None:
@@ -353,7 +358,7 @@ class Material:
 class MagneticMaterial(Material):
     """Iron: ``mu_r`` (its linear permeability) and a B-H curve ``bh`` (a nonlinear system uses it)."""
 
-    DOMAIN: ClassVar[str] = "SOFT_MAGNETIC"
+    DOMAIN: ClassVar[str] = Domain.SOFT_MAGNETIC
     bh: Law | None = None
 
 
@@ -361,7 +366,7 @@ class MagneticMaterial(Material):
 class Magnet(Material):
     """A permanent magnet: its ``magnetization`` M (A/m, in its orientation) and its recoil ``mu_r``."""
 
-    DOMAIN: ClassVar[str] = "HARD_MAGNETIC"
+    DOMAIN: ClassVar[str] = Domain.HARD_MAGNETIC
     KEYS: ClassVar[dict[str, str]] = {"mu_r": "mur", "magnetization": "M"}
     magnetization: Any = (0.0, 0.0, 0.0)
 
@@ -374,15 +379,15 @@ class Magnet(Material):
 class Winding(Material):
     """A winding with an imposed current density: the element load ``Js`` (system.load), in its orientation."""
 
-    DOMAIN: ClassVar[str] = "STRANDED_CONDUCTOR"
+    DOMAIN: ClassVar[str] = Domain.STRANDED_CONDUCTOR
 
 
 @dataclass(frozen=True, kw_only=True)
 class Conductor(Material):
     """A massive conductor: its resistivity ``rho`` (Ohm m; a number, a diagonal or a tensor) and an optional law
-    (``law``: a resistivity or conductivity law of nonlinear_laws.json, e.g. a power law)."""
+    (``law``: a resistivity or conductivity law, pytec3d.formulations.laws, e.g. a power law)."""
 
-    DOMAIN: ClassVar[str] = "SOLID_CONDUCTOR"
+    DOMAIN: ClassVar[str] = Domain.SOLID_CONDUCTOR
     rho: Any = None
     law: Law | None = None
 
@@ -397,7 +402,7 @@ class Conductor(Material):
 class TerminalConductor(Conductor):
     """2D: a massive conductor with a terminal - the voltage V across its out-of-plane length, its unknown."""
 
-    DOMAIN: ClassVar[str] = "CIRCUIT_COUPLED_CONDUCTOR"
+    DOMAIN: ClassVar[str] = Domain.CIRCUIT_COUPLED_CONDUCTOR
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -407,7 +412,7 @@ class Coil(Material):
     :class:`ComputedDirection`), ``symmetry`` (the whole coil / the modelled part) and the volume of the whole coil:
     ``volume`` (3D) or ``radius`` (2D axisymmetric: its mean radius)."""
 
-    DOMAIN: ClassVar[str] = "STRANDED_COIL"
+    DOMAIN: ClassVar[str] = Domain.STRANDED_COIL
     turns: float = 0.0
     cross_section: float = 0.0
     resistance: float = 0.0
@@ -458,7 +463,7 @@ class CutLayer(Material):
     """T-phi: the layer of elements of a cut (model.add_cut gives its side), carrying the current ICUT around a
     hole."""
 
-    DOMAIN: ClassVar[str] = "CUT_LAYER"
+    DOMAIN: ClassVar[str] = Domain.CUT_LAYER
 
 
 _CLASSES: tuple[type[Material], ...] = (Material, MagneticMaterial, Magnet, Winding, Conductor, TerminalConductor, Coil,

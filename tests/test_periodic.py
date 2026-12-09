@@ -9,6 +9,7 @@ from fem_models import cartesian_model
 pytest.importorskip("mfem.par")
 from pytec3d import selection as sel  # noqa: E402
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV
 from pytec3d.periodic import PeriodicBoundary  # noqa: E402
 
 
@@ -58,6 +59,6 @@ def test_errors():
     sel.unselect_all(model)
     with pytest.raises(ModelError, match="no master vertex"):
         PeriodicBoundary(model, dy=1.0)
-    loaded = cartesian_model(2, 0)
+    loaded = cartesian_model(2, AV(dim=2))
     with pytest.raises(ModelError, match="serial model, before it is loaded"):
         PeriodicBoundary(loaded, dy=1.0)

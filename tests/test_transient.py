@@ -7,6 +7,7 @@ from fem_models import cartesian_model
 
 from pytec3d import selection as sel
 from pytec3d.circuit import Circuit
+from pytec3d.formulations import AV
 from pytec3d.transient import (
     BackwardEuler,
     CrankNicolson,
@@ -60,7 +61,7 @@ def _rl_system(circuit):
                                                    "T": [0.0, 0.0, 1.0], "resistance": 1.0}}}
     model = cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data, n=4)
     circuit.attach(model)
-    system = LinearSystem("Elem0", order=1, log_file=False)
+    system = LinearSystem(AV(dim=2), order=1, log_file=False)
     system.load_model(model)
     sel.set_boundary_condition(system, "A_z", 0.0, boundary=[1, 2, 3, 4])
     return system
@@ -141,4 +142,4 @@ def test_nonlinear_system_has_no_harmonic_solve():
     from pytec3d.errors import SolveError
     from pytec3d.system import NonlinearSystem
     with pytest.raises(SolveError, match="linear systems only"):
-        NonlinearSystem("Elem0", log_file=False).solve_harmonic(50.0)
+        NonlinearSystem(AV(dim=2), log_file=False).solve_harmonic(50.0)

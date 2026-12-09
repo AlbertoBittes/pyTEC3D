@@ -44,7 +44,7 @@ include = ["pytec3d", "pytec3d.*"]
 
 [tool.setuptools.package-data]
 # the element library (its JSON files) and the model data template
-"pytec3d" = ["element_library/*.json", "resources/*.json", "_native.cpp"]
+"pytec3d" = ["_native.cpp"]
 
 [tool.mypy]
 python_version = "3.12"

@@ -9,7 +9,7 @@ Finite elements for eddy currents
 .. [Biro1999] O. Biro, "Edge element formulations of eddy current problems", Computer Methods in Applied Mechanics and
    Engineering 169, 391-405 (1999).
 .. [Nedelec1980] J.-C. Nedelec, "Mixed finite elements in R3", Numerische Mathematik 35, 315-341 (1980): the edge
-   (curl-conforming) elements of ``Elem8``.
+   (curl-conforming) elements of ``AV(dim=3)``.
 .. [Bossavit1998] A. Bossavit, *Computational Electromagnetism: Variational Formulations, Complementarity, Edge
    Elements*, Academic Press (1998).
 .. [AlbaneseRubinacci1988] R. Albanese, G. Rubinacci, "Integral formulation for 3D eddy-current computation using
@@ -22,11 +22,11 @@ Finite elements for eddy currents
    (A-VOLT-EMF formulation: coil volume, symmetry factor, time-integrated variant).
 
 T-phi formulation
----------------------------------------
+-----------------
 
 .. [SimkinTrowbridge1979] J. Simkin, C. W. Trowbridge, "On the use of the total scalar potential in the numerical
    solution of field problems in electromagnetics", International Journal for Numerical Methods in Engineering 14,
-   423-440 (1979): total and reduced scalar potentials (``Elem12``).
+   423-440 (1979): total and reduced scalar potentials (``TPhi(dim=3)``).
 .. [Mayergoyz1987] I. D. Mayergoyz, M. V. K. Chari, J. D'Angelo, "A new scalar potential formulation for
    three-dimensional magnetostatic problems", IEEE Transactions on Magnetics 23(6), 3889-3894 (1987): the cancellation
    error of the reduced potential.
@@ -40,7 +40,7 @@ T-phi formulation
 
 .. [Dular2020] J. Dular, C. Geuzaine, B. Vanderheyden, "Finite-element formulations for systems with high-temperature
    superconductors", IEEE Transactions on Applied Superconductivity 30(3), 8200113 (2020): h-phi and a-v
-   formulations compared (``Elem12``).
+   formulations compared (``TPhi(dim=3)``).
 .. [Arsenault2021] A. Arsenault, F. Sirois, F. Grilli, "Implementation of the H-phi formulation in COMSOL Multiphysics
    for simulating the magnetization of bulk superconductors and comparison with the H-formulation", IEEE Transactions
    on Applied Superconductivity 31(2), 6800111 (2021).

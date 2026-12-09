@@ -192,5 +192,5 @@ every step. For the user:
 * the solution is the same as with the base type for :math:`\theta=1` (backward Euler); for :math:`\theta<1` the two
   discretizations of the electric terms differ slightly.
 
-Time-integrated domains: ``CIRCUIT_COUPLED_CONDUCTOR`` and ``STRANDED_COIL`` in ``Elem2 / Elem3``,
-``SOLID_CONDUCTOR`` and ``STRANDED_COIL`` in ``Elem11`` (:doc:`../user_manual/element_library`).
+Time-integrated domains: ``CIRCUIT_COUPLED_CONDUCTOR`` and ``STRANDED_COIL`` in ``AV(dim=2, time_integrated=True)`` / ``AV(dim=2, axisymmetric=True, time_integrated=True)``,
+``SOLID_CONDUCTOR`` and ``STRANDED_COIL`` in ``AV(dim=3, time_integrated=True)`` (:doc:`../user_manual/element_library`).

@@ -8,6 +8,7 @@ from fem_models import cartesian_model, h1_vector_potential, project
 
 from pytec3d._mfem import MPI
 from pytec3d._output import Writer
+from pytec3d.formulations import AV
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -38,7 +39,7 @@ def test_vector_potential_and_constant_flux_density(tmp_path):
 def test_planar_component_and_electric_field_from_rates(tmp_path):
     """A_z = x in 2D: B = (0, -1, 0); its rate dA_z/dt = x: E = (0, 0, -x) in the conductor (x < 0.5), zero in the air
     (L2 of order 1 holds both, region by region)."""
-    model = cartesian_model(2, 0, data=DATA)
+    model = cartesian_model(2, AV(dim=2), data=DATA)
     system = LinearSystem.of(model)
     field = project(system.forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])}).GetDataArray()
     system.x.GetDataArray()[:] = field
@@ -67,7 +68,7 @@ def test_planar_component_and_electric_field_from_rates(tmp_path):
 @pytest.mark.parametrize("fmt", ["paraview", "visit"])
 def test_files(tmp_path, fmt):
     directory = Path(MPI.COMM_WORLD.bcast(str(tmp_path), root=0))
-    model = cartesian_model(2, 0, data=DATA)
+    model = cartesian_model(2, AV(dim=2), data=DATA)
     system = LinearSystem.of(model)
     writer = Writer(system, "res", directory, format=fmt, fields=("B",))
     writer.write()
@@ -83,7 +84,7 @@ def test_files(tmp_path, fmt):
 def test_paraview_precision_and_compression(tmp_path, precision):
     """32- or 64-bit binary data, zlib compressed (level 1 by default, 0 none); an unknown precision is refused."""
     directory = Path(MPI.COMM_WORLD.bcast(str(tmp_path), root=0))
-    model = cartesian_model(2, 0, data=DATA, n=8)
+    model = cartesian_model(2, AV(dim=2), data=DATA, n=8)
     system = LinearSystem.of(model)
     sizes = {}
     for level in (0, 1):

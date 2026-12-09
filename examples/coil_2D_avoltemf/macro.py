@@ -27,7 +27,7 @@
 #     coil volume is 2 pi radius S), resistance R = 50 Ohm, symmetry = 1 (the whole coil is modelled), T = (0, 0, 1)
 #     the winding direction (z: out of plane, the hoop direction - pyTEC3D's z is -phi)
 #   * 24: SOLID_CONDUCTOR, mur = 1, rho = 1e-8 Ohm m
-# Formulation: AV(dim=2, axisymmetric=True) = Elem1 (2D axisymmetric A-V, the current ICOIL of the stranded coils),
+# Formulation: AV(dim=2, axisymmetric=True) (2D axisymmetric A-V, the current ICOIL of the stranded coils),
 # order 2.
 #
 # Boundary conditions: A_z = 0 on the external boundary.

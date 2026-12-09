@@ -8,6 +8,7 @@ from pytec3d._coefficients import Coefficients
 from pytec3d._laws import Laws, LawSelection
 from pytec3d._mfem import MPI
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV, ReducedPhi, TPhi
 from pytec3d.system import NonlinearSystem
 
 pytest.importorskip("numba")
@@ -22,13 +23,13 @@ def _model(law=None, **kw):
     """Air (x >= 0.5) and a soft magnetic material with a B-H curve (x < 0.5, MATERIAL 2), planar A_z."""
     law = law or {"type": "bh_curve", "B": B_TABLE.tolist(), "H": H_TABLE.tolist()}
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}, "nonlinear_laws": {"2": law}}
-    return cartesian_model(2, 0, domains=("NON_CONDUCTING", "SOFT_MAGNETIC"), data=data, **kw)
+    return cartesian_model(2, AV(dim=2), domains=("NON_CONDUCTING", "SOFT_MAGNETIC"), data=data, **kw)
 
 
 def test_selections():
     model = _model()
     (sel,) = LawSelection.of_model(model)
-    assert sel.name == "bh_curve" and sel.coefficients == {"nu": True}   # Elem0 has no nu_gauge
+    assert sel.name == "bh_curve" and sel.coefficients == {"nu": True}   # AV(dim=2) has no nu_gauge
     assert [r.material for r in sel.regions] == [2] and sel.inputs == ["B"]
     with pytest.raises(ModelError, match="unknown law"):
         LawSelection.of_model(_model({"type": "no_such_law"}))
@@ -78,7 +79,7 @@ def test_table_curve_with_an_argument():
     E = [[j * (1 + bt) for bt in Bt] for j in J]
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1.0}},
             "nonlinear_laws": {"2": {"type": "power_law_jb", "J": J, "Bt": Bt, "E": E}}}
-    model = cartesian_model(2, 4, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data)
+    model = cartesian_model(2, TPhi(dim=2), domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data)
     coefficients = Coefficients(model)
     laws = Laws(model, coefficients)
     forms = Forms(model, coefficients)
@@ -177,11 +178,11 @@ def test_newton_line_search():
 
 
 def _tphi_slab(h_table, b_table, n=6):
-    """2D planar T-PHI (Elem4): a conductor (x < 0.5, MATERIAL 2: bh_curve_h, rho) and air, T = (0, h) on the
+    """2D planar T-PHI (TPhi(dim=2)): a conductor (x < 0.5, MATERIAL 2: bh_curve_h, rho) and air, T = (0, h) on the
     conductor's boundary edges, PHI = 0 on the box."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-6}},
             "nonlinear_laws": {"2": {"type": "bh_curve_h", "H": h_table.tolist(), "B": b_table.tolist()}}}
-    return cartesian_model(2, 4, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=n)
+    return cartesian_model(2, TPhi(dim=2), domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=n)
 
 
 def test_rate_of_the_law_output():
@@ -228,7 +229,7 @@ def _gmax(a):
 
 
 def test_no_output_rate_without_a_law_in_c():
-    """bh_curve of A_z (Elem0): nu is in K only - the C form keeps the secant times the rate."""
+    """bh_curve of A_z (AV(dim=2)): nu is in K only - the C form keeps the secant times the rate."""
     assert NonlinearSystem.of(_model()).output_rates.forms == ()
 
 
@@ -237,10 +238,10 @@ def test_magnet_law_input_is_the_reversible_flux_density():
     the constant source mu0 M; the A formulations: H = nu(B - mu0 M) (B - mu0 M), the law's input B - mu0 M where
     the magnetization exists (the output B stays curl A)."""
     from pytec3d import _library
-    for name in ("Elem12", "Elem4", "Elem13"):
+    for name in (TPhi(dim=3), TPhi(dim=2), ReducedPhi()):
         t = _library.Library.element_type(name)
         assert not t.law_inputs and t.expressions["b_m"].text == "mu0 * M"
-    for name in ("Elem0", "Elem1", "Elem8"):
+    for name in (AV(dim=2), AV(dim=2, axisymmetric=True), AV(dim=3)):
         t = _library.Library.element_type(name)
         assert t.expressions["b_r"].text == "mu0 * M" and t.expressions["nu_br"].text == "nu @ b_r"
         magnet = t.law_input("B").terms["HARD_MAGNETIC"]

@@ -30,7 +30,7 @@
 #   * 1 - air.
 # Model data: 1 NON_CONDUCTING; 2 and 4 SOLID_CONDUCTOR, rho = 1 (not used: T fixed); 3 SOLID_CONDUCTOR,
 #   rho = 1e-6 Ohm m (all mur = 1).
-# Formulation: TPhi(dim=3) = Elem12 (3D T-PHI), order 1.
+# Formulation: TPhi(dim=3) (3D T-PHI), order 1.
 #
 # Boundary conditions: the box is a flux wall (PHI free, one vertex fixed); core: n x T = 0, PHI = 0 at its interior
 #   vertices.

@@ -1,13 +1,13 @@
 .. _theory-potentials:
 
 Scalar potential formulations: PHI and T-phi
-=============================================
+============================================
 
 Besides the A, V-A formulation (:doc:`formulation_2d`, :doc:`formulation_3d`), the element library has a
-the magnetic scalar potential: for magnetostatics with source currents (``Elem13``), and T-phi for eddy currents,
-common in applied superconductivity (``Elem12``). The names follow the usual convention of the literature: the comma groups the potentials of the
+the magnetic scalar potential: for magnetostatics with source currents (``ReducedPhi()``), and T-phi for eddy currents,
+common in applied superconductivity (``TPhi(dim=3)``). The names follow the usual convention of the literature: the comma groups the potentials of the
 conductors and the dash separates them from those of the non-conducting regions. "A, V-A" is one formulation, with A and
-V in the conductors and A outside them (``Elem8`` is A, V-A). This page derives its weak form; the element types are listed in
+V in the conductors and A outside them (``AV(dim=3)`` is A, V-A). This page derives its weak form; the element types are listed in
 :doc:`../user_manual/element_library`. The notation is that of :doc:`notation`: :math:`\nu = \mu^{-1}` the reluctivity,
 :math:`\rho = \sigma^{-1}` the resistivity, and the material law :math:`\mathbf{B} = \mu(\mathbf{H} + \mathbf{M})`
 (with a B-H curve :math:`\mathbf{B} = \mathbf{B}_\text{curve}(\mathbf{H}) + \mathbf{B}_r`, :math:`\mathbf{B}_r =
@@ -35,7 +35,7 @@ of the conductors, the dash separates them from those outside [Kuczmann2009]_:
      - A, V-:math:`\phi` (not implemented)
    * - T (and :math:`\phi`), or H
      - T-A family: T-A, h-a, A, T-A (not implemented)
-     - **T,** :math:`\phi` **-** :math:`\phi` = **T-phi** (``Elem12``)
+     - **T,** :math:`\phi` **-** :math:`\phi` = **T-phi** (``TPhi(dim=3)``)
 
 * **T-phi, T-Omega and H-phi are the same formulation**, with :math:`\mathbf{H}=\mathbf{T}-\nabla\phi` in the conductors and
   :math:`\mathbf{H}=-\nabla\phi` outside. The eddy-current literature calls it T-Omega or T, :math:`\phi`-:math:`\phi`,
@@ -45,11 +45,11 @@ of the conductors, the dash separates them from those outside [Kuczmann2009]_:
   potential or by H: the T-A formulation is "basically an h(-:math:`\phi`)-a-formulation with a slab approximation"
   [Geuzaine2024]_.
 
-Two element types use the scalar potential: ``Elem13`` for magnetostatics with source currents, ``Elem12``
+Two element types use the scalar potential: ``ReducedPhi()`` for magnetostatics with source currents, ``TPhi(dim=3)``
 for eddy currents in conductors and superconductors, without source currents.
 
-The source field: ``Elem13``
----------------------------------
+The source field: ``ReducedPhi()``
+----------------------------------
 
 **Field and potentials.** Where there is no current the field is a gradient. With source currents
 :math:`\mathbf{J}_s` (stranded conductors), a source field :math:`\mathbf{H}_s` with :math:`\nabla\times\mathbf{H}_s =
@@ -93,7 +93,7 @@ boundary is a flux wall (:math:`\mathbf{n}\cdot\mathbf{B} = 0`); a fixed :math:`
   source computed in a separate session would need its own factorization of a system as large, and the transfer of its
   edge values.
 
-T-phi: ``Elem12``
+T-phi: ``TPhi(dim=3)``
 ----------------------
 
 **Field and potentials.** In the conductors a current vector potential :math:`\mathbf{T}` carries the eddy currents,
@@ -179,7 +179,7 @@ the interior vertices.
   a second curve; its tangent is at fixed B (no cross-coupling block). The settings that make Newton reliable at
   high n: an absolute residual tolerance, the Newton line search, a normal-state end of the E-J curve
   (:doc:`../user_manual/system`, :doc:`../examples/wire_2D_tphi`).
-* **2D** (``Elem4 / Elem5``). The same equations on 2D cells: T and H in the plane (in-plane Nedelec), J and E out of
+* **2D** (``TPhi(dim=2)`` / ``TPhi(dim=2, axisymmetric=True)``). The same equations on 2D cells: T and H in the plane (in-plane Nedelec), J and E out of
   it, :math:`J_z=\partial_xT_y-\partial_yT_x` (axisymmetric: :math:`J_\theta=\partial_zT_r-\partial_rT_z`, the
   integrals times :math:`2\pi r`). It is the 2D H-formulation of superconductor cross-sections; a net transport
   current needs a cut, a strip from the conductor to the boundary.
@@ -187,7 +187,7 @@ the interior vertices.
   iron block from both sides (``coil_core``, :math:`\mu_r` = 100: the core field of the magnetostatics 24 % apart at
   5 cells across the core, 10 % at 10, converging at first order): a discretization error, not a cancellation.
 
-2D magnetostatics uses ``Elem0 / Elem1`` (planar or axisymmetric): the out-of-plane vector potential is the 2D scalar
+2D magnetostatics uses ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)`` (planar or axisymmetric): the out-of-plane vector potential is the 2D scalar
 unknown, without a source field.
 
 Validation
@@ -197,10 +197,10 @@ The ``formulations`` suite of ``pyTEC3D_APDL_benchmarks`` checks every type agai
 the A, V-A types on the same mesh, and, where MAPDL has the formulation, against MAPDL
 (the benchmark repository ``pyTEC3D_APDL_benchmarks``):
 
-* magnetostatics: a ball of permeability :math:`\mu_r` in a uniform field (3D, ``Elem13`` and ``Elem12``;
-  2D planar and axisymmetric with ``Elem0 / Elem1`` and ``Elem4 / Elem5``), a uniformly magnetized ball, both with a B-H
-  curve, a rotating source current in a ball (``Elem13``), a coil on a closed iron frame (``Elem13`` with Hs
-  solved or given, ``Elem12`` with a fixed-T coil, against A);
+* magnetostatics: a ball of permeability :math:`\mu_r` in a uniform field (3D, ``ReducedPhi()`` and ``TPhi(dim=3)``;
+  2D planar and axisymmetric with ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)`` and ``TPhi(dim=2)`` / ``TPhi(dim=2, axisymmetric=True)``), a uniformly magnetized ball, both with a B-H
+  curve, a rotating source current in a ball (``ReducedPhi()``), a coil on a closed iron frame (``ReducedPhi()`` with Hs
+  solved or given, ``TPhi(dim=3)`` with a fixed-T coil, against A);
 * eddy currents: a conducting ball in a field switched on (3D and axisymmetric), with a static step first; a ring
   with a cut (induced, imposed current, imposed voltage) or a filled hole; a fixed-T solenoid around a conducting
   core, linear and iron (against A, V-A);
@@ -216,5 +216,5 @@ The conducting ball in a field switched on at :math:`t = 0` has the induced mome
 
    m(t) = -2\pi a^3 H_0\,\frac{6}{\pi^2}\sum_{k\ge1}\frac{e^{-k^2\pi^2t/\tau}}{k^2}, \qquad \tau = \mu_0\sigma a^2,
 
-is reproduced by ``Elem8`` and ``Elem12``, the box carrying the exact exterior field (a non-zero tangential A: a
+is reproduced by ``AV(dim=3)`` and ``TPhi(dim=3)``, the box carrying the exact exterior field (a non-zero tangential A: a
 boundary condition given by a function, projected on the edge space by MFEM).

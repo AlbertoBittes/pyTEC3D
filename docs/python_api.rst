@@ -9,6 +9,8 @@ The public modules of the package ``pytec3d``. The modules whose names start wit
    pytec3d.model
    pytec3d.materials
    pytec3d.formulations
+   pytec3d.formulations.laws
+   pytec3d.domains
    pytec3d.system
    pytec3d.transient
    pytec3d.weakform

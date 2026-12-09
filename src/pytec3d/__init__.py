@@ -2,12 +2,15 @@
 
 * :mod:`pytec3d.system` - :class:`~pytec3d.system.LinearSystem` and :class:`~pytec3d.system.NonlinearSystem`
   (Newton), the analysis (formulation, order, ``load_model``, ``time_step``, solves, output);
-* :mod:`pytec3d.formulations` - the named formulations (:class:`~pytec3d.formulations.AV`,
-  :class:`~pytec3d.formulations.TPhi`, :class:`~pytec3d.formulations.ReducedPhi`; also exported here);
+* :mod:`pytec3d.formulations` - the formulations (:class:`~pytec3d.formulations.AV`,
+  :class:`~pytec3d.formulations.TPhi`, :class:`~pytec3d.formulations.ReducedPhi`; also exported here) and their
+  nonlinear laws (:mod:`pytec3d.formulations.laws`);
+* :mod:`pytec3d.domains` - the domains of the materials and the physical fields (:class:`~pytec3d.domains.Domain`,
+  :class:`~pytec3d.domains.Field`; also exported here);
 * :mod:`pytec3d.transient` - the time schemes (Static, Theta, BackwardEuler, Newmark) and the time histories of the
   analysis data (Ramp, Table, Sine, ...: ``system.step``, ``system.march``);
-* :mod:`pytec3d.weakform` - formulations written in Python (WeakForm: the definition of an element type, parsed
-  like the library's JSON ones);
+* :mod:`pytec3d.weakform` - the weak form builder the formulations are written with (WeakForm: a formulation of
+  one's own);
 * :mod:`pytec3d.model` - :class:`~pytec3d.model.Model`, the mesh, its arrays and the model data;
 * :mod:`pytec3d.materials` - typed materials (Material, Conductor, Coil, ...), their orientations, coil directions and
   nonlinear laws (``model.assign``; also exported here);
@@ -32,6 +35,7 @@ Importing this package does not import MFEM; its modules do (PyMFEM, mpi4py).
 from importlib.metadata import PackageNotFoundError, version
 
 from ._logging import Log
+from .domains import Domain, Field
 from .formulations import AV, Formulation, ReducedPhi, TPhi
 from .materials import (
     Azimuthal,
@@ -68,6 +72,8 @@ __all__ = [
     "Formulation",
     "CutLayer",
     "Cylindrical",
+    "Domain",
+    "Field",
     "Law",
     "Magnet",
     "MagneticMaterial",

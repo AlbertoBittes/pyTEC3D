@@ -13,7 +13,7 @@
 #   0.4 < r < 0.6, -0.6 < y < 0.6.
 # Model data: as coil_3D_avoltemf, the passive ring rho = 1.09e-7 Ohm m, and 26: SOFT_MAGNETIC with the B-H curve
 #   of coil_2D_avoltemf_ferr.
-# Formulation: AV(dim=3) = Elem8, order 1, nonlinear (Newton, to 1e-8 of the largest residual).
+# Formulation: AV(dim=3), order 1, nonlinear (Newton, to 1e-8 of the largest residual).
 # Loads and time history (theta = 1, dt = 1e-3 s): step 1 the coil current 15 A; step 2 the terminal
 # voltage 10 kV (the supply of the circuit).
 # Results: output/coil_3D_avoltemf_ferr (ParaView), coil_3D_avoltemf_ferr.log.

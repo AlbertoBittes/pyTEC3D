@@ -1,10 +1,10 @@
 .. _theory-3d:
 
-3D formulations: ``Elem8`` and ``Elem11``
------------------------------------------
+3D formulations: ``AV(dim=3)`` and ``AV(dim=3, time_integrated=True)``
+----------------------------------------------------------------------
 
 The 3D A-V element types solve the A, V-A formulation of :doc:`maxwell` on volume meshes, the vector potential in
-Nedelec edge elements: ``Elem8``, and ``Elem11`` with the time-integrated electric unknowns (:ref:`theory-timint`;
+Nedelec edge elements: ``AV(dim=3)``, and ``AV(dim=3, time_integrated=True)`` with the time-integrated electric unknowns (:ref:`theory-timint`;
 :doc:`../user_manual/element_library`). The scalar potential is a Lagrange field, the coil unknowns one scalar per
 coil.
 

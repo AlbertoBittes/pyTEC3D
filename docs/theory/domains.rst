@@ -6,7 +6,7 @@ Domains
 Every element of a model belongs to one **domain**, the ``domain`` of its material in the model data
 (:doc:`../user_manual/model`). The domain says which physics the cell carries: whether a current can flow in it
 and how it is determined, and whether it can be magnetized. The element type then gives the unknowns and the terms of
-that physics. pyTEC3D has eight domains (``src/pytec3d/element_library/domains.json``):
+that physics. pyTEC3D has eight domains (pytec3d.domains.Domain):
 
 .. figure:: ../_static/field_domains.svg
    :alt: Domains of an eddy-current model: air, magnetic materials, conductors with imposed or computed current.
@@ -102,8 +102,8 @@ Unknowns of each domain
    :widths: 30 35 35
 
    * - Domain
-     - ``Elem0 / Elem1`` (2D)
-     - ``Elem8``, ``Elem11`` (3D)
+     - ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)`` (2D)
+     - ``AV(dim=3)``, ``AV(dim=3, time_integrated=True)`` (3D)
    * - ``NON_CONDUCTING``, ``SOFT_MAGNETIC``, ``HARD_MAGNETIC``
      - :math:`A_z`
      - :math:`\mathbf{A}`
@@ -127,8 +127,8 @@ The scalar-potential element types (:ref:`theory-potentials`) take a subset of t
    :widths: 30 35 35
 
    * - Domain
-     - ``Elem13`` (3D, static)
-     - ``Elem12``, ``Elem4 / Elem5``
+     - ``ReducedPhi()`` (3D, static)
+     - ``TPhi(dim=3)``, ``TPhi(dim=2)`` / ``TPhi(dim=2, axisymmetric=True)``
    * - ``NON_CONDUCTING``, ``SOFT_MAGNETIC``, ``HARD_MAGNETIC``
      - :math:`\phi`, :math:`\mathbf{H}_s`
      - :math:`\phi`
@@ -144,7 +144,7 @@ The scalar-potential element types (:ref:`theory-potentials`) take a subset of t
 
 ``CIRCUIT_COUPLED_CONDUCTOR`` and ``STRANDED_COIL`` are not domains of these types.
 
-In the time-integrated element types (Elem2, Elem3, Elem11) the electric unknowns :math:`V` and ``ICOIL`` are replaced
-by their time integrals (:ref:`theory-timint`). Each element type lists the domains it accepts (``"domains"`` in
-``element_types.json``); a model with a material whose domain the element type does not have is rejected when it
+In the time-integrated element types (``time_integrated=True``) the electric unknowns :math:`V` and ``ICOIL`` are replaced
+by their time integrals (:ref:`theory-timint`). Each formulation lists the domains it accepts (the ``domains`` of
+its weak form); a model with a material whose domain the element type does not have is rejected when it
 is loaded.

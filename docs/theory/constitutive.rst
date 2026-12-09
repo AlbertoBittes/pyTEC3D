@@ -51,7 +51,7 @@ not read ``rho``.
 B-H curves
 ~~~~~~~~~~
 
-A saturating material is described by the law ``bh_curve`` (``nonlinear_laws.json``), selected for a material in
+A saturating material is described by the law ``bh_curve`` (pytec3d.formulations.laws), selected for a material in
 the section ``nonlinear_laws`` of the model data (:doc:`../user_manual/model`). It replaces the isotropic
 reluctivity by a function of :math:`B=|\mathbf{B}|`, evaluated at every quadrature point:
 

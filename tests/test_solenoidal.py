@@ -8,6 +8,7 @@ from fem_models import cartesian_model
 
 from pytec3d import geometry
 from pytec3d._mfem import MPI, mfem
+from pytec3d.formulations import AV
 from pytec3d.materials import Azimuthal, Coil, Material
 from pytec3d.periodic import Periodic
 from pytec3d.system import LinearSystem
@@ -35,7 +36,7 @@ def _system(order=1, skew=0.0, periodic=True):
         model.make_periodic(Periodic.rotation(TH, axis=geometry.Z), on=cut)
     model.assign({1: Material(), 2: Coil(turns=10, cross_section=0.5, resistance=1.0, volume=1.0,
                                          direction=Azimuthal(axis=geometry.Z))})
-    system = LinearSystem("Elem8", order=order, log_file=False)
+    system = LinearSystem(AV(dim=3), order=order, log_file=False)
     system.load_model(model)
     return system
 

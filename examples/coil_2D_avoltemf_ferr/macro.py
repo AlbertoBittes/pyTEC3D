@@ -14,7 +14,7 @@
 #   passive ring 24 at z = +0.5 m; air 21). The iron frame, material 26, is set by this macro: the elements whose
 #   centroid is inside 0.25 < r < 0.75, -0.75 < z < 0.75 and outside 0.4 < r < 0.6, -0.6 < z < 0.6.
 # Model data: as coil_2D_avoltemf, and 26: SOFT_MAGNETIC, mur = 1 (replaced by the curve), with the bh_curve law below.
-# Formulation: AV(dim=2, axisymmetric=True) = Elem1, order 2, nonlinear (Newton).
+# Formulation: AV(dim=2, axisymmetric=True), order 2, nonlinear (Newton).
 # Boundary conditions: A_z = 0 on the external boundary. Steps (theta = 1, dt = 1e-5 s): step 1 the coil
 # current 100 A; step 2 the terminal voltage 10 kV (the supply of the circuit).
 # Results: output/coil_2D_avoltemf_ferr (ParaView), coil_2D_avoltemf_ferr.log (with the Newton iterations).

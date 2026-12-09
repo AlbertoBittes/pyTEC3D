@@ -16,7 +16,7 @@
 #     resistance and lowers the inductance around 0.1 - 1 Hz, then shields as a short-circuited turn.
 #
 # Geometry, mesh, materials: as coil_2D_avoltemf (axisymmetric about y; coil 23 - N = 1000, S = 0.04 m^2, R = 50 Ohm;
-# passive ring 24, rho = 1e-8 Ohm m; air 21). Formulation: AV(dim=2, axisymmetric=True) = Elem1, order 2.
+# passive ring 24, rho = 1e-8 Ohm m; air 21). Formulation: AV(dim=2, axisymmetric=True), order 2.
 # Boundary conditions: A_z = 0 on the external boundary. Supply: 10 kV amplitude (phase 0).
 # Results: the impedance and the ring current per frequency (printed); output/coil_2D_harmonic (ParaView): the state
 # at phase 0 and 90 degrees of the last frequency.

@@ -9,6 +9,7 @@ from pytec3d import geometry
 from pytec3d._mfem import MPI
 from pytec3d.entities import Entities
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV
 from pytec3d.periodic import Periodic
 from pytec3d.system import LinearSystem
 
@@ -109,7 +110,7 @@ def test_planar_potential_by_sets():
     Js loaded on the elements by sets, read back by values and integrate."""
     nu0 = 1.0 / (4e-7 * np.pi)
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}
-    model = cartesian_model(2, 0, order=2, domains=("STRANDED_CONDUCTOR",) * 2, data=data, n=4)
+    model = cartesian_model(2, AV(dim=2), order=2, domains=("STRANDED_CONDUCTOR",) * 2, data=data, n=4)
     system = LinearSystem.of(model)
     system.fix("A_z", lambda p: p[:, 0] * (1.0 - p[:, 0]), on=system.boundary)
     system.load("Js", [0.0, 0.0, 2.0 * nu0], on=1)                 # material 1 (an attribute)
@@ -149,7 +150,7 @@ def test_cyclic_sector_by_rotation():
         return (r / 3 + 2 / (3 * r))[:, None] * geometry.azimuthal(p)
 
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}
-    model = cartesian_model(3, 8, order=2, domains=("NON_CONDUCTING",) * 2, data=data, n=3, vertices=sector,
+    model = cartesian_model(3, AV(dim=3), order=2, domains=("NON_CONDUCTING",) * 2, data=data, n=3, vertices=sector,
                             periodic=periodic)
     system = LinearSystem.of(model)
     rings = system.boundary.where(lambda p: np.abs(geometry.radius(p) - 1.5) > 0.45)   # r = 1 and r = 2
@@ -166,7 +167,7 @@ def test_cyclic_sector_by_rotation():
 def test_entities_of_a_distributed_model():
     """On the loaded (distributed) model each rank holds its own entities; collective counts and picks agree."""
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}
-    model = cartesian_model(3, 8, domains=("NON_CONDUCTING",) * 2, data=data, n=2)
+    model = cartesian_model(3, AV(dim=3), domains=("NON_CONDUCTING",) * 2, data=data, n=2)
     system = LinearSystem.of(model)
     assert system.elements.count() == 8 == _count(len(system.elements))
     assert system.elements.attribute(2).count() == 4

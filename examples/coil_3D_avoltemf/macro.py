@@ -41,7 +41,7 @@
 #   * 23: Coil, mu_r = 1; cross_section S = 0.04 m^2, turns N = 2000, resistance R = 20 Ohm, volume = 0.12566 m^3 (of
 #     the WHOLE coil, 2 pi 0.5 S), symmetry = 12 (the whole coil / the modelled part), direction Azimuthal(axis=Y)
 #   * 24: Conductor, mu_r = 1, rho = 2e-8 Ohm m
-# Formulation: AV(dim=3) = Elem8 (3D A-V, edge A, V in the solid conductors, the current ICOIL of the stranded coils),
+# Formulation: AV(dim=3) (3D A-V, edge A, V in the solid conductors, the current ICOIL of the stranded coils),
 # order 1.
 #
 # Boundary conditions

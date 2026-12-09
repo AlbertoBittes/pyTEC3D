@@ -10,6 +10,7 @@ from pytec3d import selection as sel
 from pytec3d._logging import Log
 from pytec3d._mfem import MPI
 from pytec3d._report import Table
+from pytec3d.formulations import AV
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -39,7 +40,7 @@ def test_set_log_level():
 def test_log_file_steps_and_csv(tmp_path):
     path = MPI.COMM_WORLD.bcast(str(tmp_path / "run.log"))
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
-    with LinearSystem("Elem0", order=1, log_file=path) as system:
+    with LinearSystem(AV(dim=2), order=1, log_file=path) as system:
         model = system.load_model(cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=data, n=4))
         sel.set_boundary_condition(model, "A_z", 0.0, boundary=4)      # x = 0
         sel.set_boundary_condition(model, "A_z", 1.0, boundary=2)      # x = 1

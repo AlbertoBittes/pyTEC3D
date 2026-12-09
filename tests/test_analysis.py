@@ -6,6 +6,7 @@ from fem_models import cartesian_model
 
 from pytec3d import selection as sel
 from pytec3d.errors import ModelError, SolveError
+from pytec3d.formulations import AV
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -21,7 +22,7 @@ def _potential(system):
 
 
 def _solved(lz=1.0, order=2):
-    system = LinearSystem("Elem0", order=order, out_of_plane_length=lz)
+    system = LinearSystem(AV(dim=2), order=order, out_of_plane_length=lz)
     system.load_model(cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=AIR, n=4))
     _potential(system)
     system.time_step["transient_effects"] = False
@@ -72,7 +73,7 @@ def test_probes_on_a_mixed_mesh():
     for x, attribute in ((0.0, 4), (1.0, 2)):   # (MFEM's generated boundary: attribute 1) the sides x = 0, x = 1
         sel.select_position(model, 0, (x - 1e-9, x + 1e-9), location="boundary")
         sel.set_attribute(model, attribute, location="boundary")
-    system = LinearSystem("Elem0", order=2)
+    system = LinearSystem(AV(dim=2), order=2)
     system.load_model(model)
     _potential(system)
     system.time_step["transient_effects"] = False
@@ -83,7 +84,7 @@ def test_probes_on_a_mixed_mesh():
 
 def test_outputs_follow_the_loads_of_each_step():
     """Jt of a stranded conductor is its Js: the value set before each step."""
-    system = LinearSystem("Elem0", order=1)
+    system = LinearSystem(AV(dim=2), order=1)
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
     model = system.load_model(cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"), data=data, n=4))
     sel.set_boundary_condition(model, "A", 0.0, boundary=[1, 2, 3, 4])
@@ -113,13 +114,13 @@ def test_integrals(lz):
 
 def test_options_and_model_state():
     with pytest.raises(TypeError, match="newton_max_iter"):   # (Newton's options: NonlinearSystem only)
-        LinearSystem("Elem0", newton_max_iter=3)
-    system = LinearSystem("Elem0")
+        LinearSystem(AV(dim=2), newton_max_iter=3)
+    system = LinearSystem(AV(dim=2))
     with pytest.raises(ModelError, match="no model loaded"):
         system.solve()
     model = cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=AIR)
     assert not model.distributed
     system.load_model(model)
-    assert model.distributed and model.loaded.element_type.name == "Elem0"
+    assert model.distributed and model.loaded.element_type.name == "AV(dim=2)"
     with pytest.raises(SolveError, match="has a model already"):
         system.load_model(model)

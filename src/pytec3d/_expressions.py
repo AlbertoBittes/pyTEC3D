@@ -1,11 +1,11 @@
-"""The expressions of the element library and of the nonlinear laws: Python code on numbers and numpy arrays.
+"""The expressions of the formulations and of the nonlinear laws: Python code on numbers and numpy arrays.
 
-Constants, expressions and law coefficients of ``element_types.json`` / ``nonlinear_laws.json`` are Python
-expressions: numbers are floats, vectors numpy arrays of shape (3,), tensors (3, 3). ``*`` is elementwise (a number
-times anything), ``@`` the matrix / matrix-vector / dot product; numpy functions through ``np`` (``np.linalg.inv``,
-``np.outer``, ``np.linalg.norm``); ``a if c else b``. Names: those of the scope (constants, parameters, earlier
-expressions), ``pi``, ``I`` (the 3 x 3 identity), ``np``, ``abs``, ``min``, ``max``, and the matrix helpers of the
-kernels the library expands (``_col``, ``_kron``, ``_tmm``, ...: :class:`KernelHelpers`).
+Constants, expressions and law coefficients of the formulations (pytec3d.weakform) and the laws
+(pytec3d.formulations.laws) are Python expressions: numbers are floats, vectors numpy arrays of shape (3,), tensors (3,
+3). ``*`` is elementwise (a number times anything), ``@`` the matrix / matrix-vector / dot product; numpy functions
+through ``np`` (``np.linalg.inv``, ``np.outer``, ``np.linalg.norm``); ``a if c else b``. Names: those of the scope
+(constants, parameters, earlier expressions), ``pi``, ``I`` (the 3 x 3 identity), ``np``, ``abs``, ``min``, ``max``, and
+the matrix helpers of the kernels the library expands (``_col``, ``_kron``, ``_tmm``, ...: :class:`KernelHelpers`).
 
 Values constant per region are evaluated here once (``Expressions.evaluate``); the point values and the laws,
 functions of fields at the quadrature points, put the same text in numba-compiled functions (_coefficients.py,

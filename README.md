@@ -17,9 +17,8 @@ documentation are being ported here (`examples/`, `docs/`).
   periodic boundaries (`periodic.py`), coordinate systems (`coordinate_system.py`), probes
   (`locate.py`), mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals are private modules
   (`_forms.py`, `_newton.py`, `_library.py`, ...: see `docs/design_pymfem_api.md`, "Python package structure").
-- `src/pytec3d/element_library/`: the JSON element library: domains, fields, element types (the formulations),
-  nonlinear laws.
-- `src/pytec3d/resources/model_data.json`: the model data template.
+- `src/pytec3d/formulations/`: the formulations (A-V, T-PHI, reduced PHI), written with the weak form builder
+  (`weakform.py`), and their nonlinear laws (`laws.py`); `domains.py`: the domains and the physical fields.
 - `conda/`: the conda packages (recipe, build scripts, install test); `native/`: the prebuilt native helpers.
 - `tools/build_mfem.sh`: MFEM and PyMFEM from source; `tools/set_version.py`: the version copies;
   `tools/convert_examples.py`: the model files of the examples.

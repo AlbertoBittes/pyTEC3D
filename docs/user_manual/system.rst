@@ -15,30 +15,24 @@ Newton's method on the nonlinear laws of the model data; both are a :class:`~pyt
 Formulation and order
 ---------------------
 
-The formulation is a named one of :mod:`pytec3d.formulations` - a small value object naming the physics - or an
-element type of the element library (:doc:`element_library`), which each name stands for:
+The formulation is one of :mod:`pytec3d.formulations` - a small value object naming the physics, written with the
+weak form builder (:doc:`weak_forms`) - or a weak form of one's own:
 
 .. list-table::
    :header-rows: 1
-   :widths: 45 15 40
+   :widths: 50 50
 
    * - Formulation
-     - Element type
      - Unknowns
    * - ``AV(dim=3)``, ``AV(dim=3, time_integrated=True)``
-     - Elem8, Elem11
      - edge A; V of the conductors with terminals, ICOIL of the coils (time-integrated: their integrals)
    * - ``AV(dim=2)``, ``AV(dim=2, time_integrated=True)``
-     - Elem0, Elem2
      - out-of-plane nodal A_z; V, ICOIL
    * - ``AV(dim=2, axisymmetric=True)``, ``..., time_integrated=True)``
-     - Elem1, Elem3
      - the hoop A_z of the meridian plane; V, ICOIL
    * - ``TPhi(dim=3)``, ``TPhi(dim=2)``, ``TPhi(dim=2, axisymmetric=True)``
-     - Elem12, Elem4, Elem5
      - edge T in the conductors, nodal PHI
    * - ``ReducedPhi()``
-     - Elem13
      - 3D magnetostatics: nodal reduced PHI, edge source field Hs
 
 .. code-block:: python
@@ -46,8 +40,9 @@ element type of the element library (:doc:`element_library`), which each name st
    from pytec3d.formulations import AV, Formulation
    system = LinearSystem(AV(dim=2, axisymmetric=True), order=2)
    system.formulation                  # AV(dim=2, axisymmetric=True, time_integrated=False)
-   system.element_type.name            # 'Elem1'
-   Formulation.of("Elem12")            # TPhi(dim=3, axisymmetric=False)
+   system.element_type.name            # 'AV(dim=2, axisymmetric=True)'
+   AV(dim=3).laws                      # (NonlinearLaw('bh_curve'), NonlinearLaw('power_law_e'))
+   Formulation.shipped()               # all of them
 
 ``order`` is the order of the finite elements; ``out_of_plane_length`` the length of a planar
 2D model, or the fraction of the revolution of an axisymmetric one (1: the whole ring).

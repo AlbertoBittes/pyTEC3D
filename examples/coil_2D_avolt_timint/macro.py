@@ -5,7 +5,7 @@
 # What this example shows
 # -----------------------
 # The same analysis as coil_2D_avolt (read that macro first), solved with the formulation
-# AV(dim=2, axisymmetric=True, time_integrated=True) = Elem3: in it the scalar unknown of the circuit-coupled
+# AV(dim=2, axisymmetric=True, time_integrated=True): in it the scalar unknown of the circuit-coupled
 # conductor is the TIME INTEGRAL of the terminal voltage, v(t) = int_0^t V dt [V s], so that the electric terms
 # move from the stiffness K to the damping C and the coupled A-v system is symmetric. The script is the same; what
 # changes is the meaning of the values:
@@ -17,7 +17,7 @@
 #
 # Geometry, mesh and materials: as coil_2D_avolt (axisymmetric about y; lower ring 23 at z = -0.5 m, upper ring 24 at
 # z = +0.5 m, r = 0.5 m, 0.2 m x 0.2 m cross-sections; air 21; boundary attribute 1 the external boundary).
-# Formulation: AV(dim=2, axisymmetric=True, time_integrated=True) = Elem3 (Elem1 with the time-integrated V), order 2.
+# Formulation: AV(dim=2, axisymmetric=True, time_integrated=True) (with the time-integrated V), order 2.
 # Boundary conditions: A_z = 0 on the external boundary. Steps (theta = 0.5, dt = 1e-5 s): step 1 AMPS = 100 A;
 # step 2 v = 10000 V s.
 # Results: output/coil_2D_avolt_timint (ParaView), coil_2D_avolt_timint.log; the currents and v are printed.

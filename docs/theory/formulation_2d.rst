@@ -1,11 +1,11 @@
 .. _theory-2d:
 
-2D formulation: ``Elem0 / Elem1``
----------------------------------
+2D formulation: ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)``
+----------------------------------------------------------------
 
-The 2D element type ``Elem0 / Elem1`` (:doc:`../user_manual/element_library`) models bodies that are invariant along a direction: **planar**
-(prismatic, invariant along :math:`z`: Elem0) or **axisymmetric** (invariant around the :math:`y` axis, with
-:math:`x = r`: Elem1; pyTEC3D's :math:`z` is then :math:`-\phi`). The currents flow out of plane and the field lies in the plane.
+The 2D element type ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)`` (:doc:`../user_manual/element_library`) models bodies that are invariant along a direction: **planar**
+(prismatic, invariant along :math:`z`: ``AV(dim=2)``) or **axisymmetric** (invariant around the :math:`y` axis, with
+:math:`x = r`: ``AV(dim=2, axisymmetric=True)``; pyTEC3D's :math:`z` is then :math:`-\phi`). The currents flow out of plane and the field lies in the plane.
 
 Geometry: the out-of-plane length
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -90,7 +90,7 @@ Weak form and element matrices
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 With :math:`A_h=\sum_jN_j\,a_j`, the test functions :math:`w_i=N_i\mathbf{e}_z` and the weight :math:`L` in every
-integral (:math:`\int_e f = \sum_g \omega_g\,|J_g|\,L_g\,f(\mathbf{x}_g)`), the terms of ``Elem0 / Elem1`` are, domain by
+integral (:math:`\int_e f = \sum_g \omega_g\,|J_g|\,L_g\,f(\mathbf{x}_g)`), the terms of ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)`` are, domain by
 domain:
 
 .. list-table::
@@ -170,5 +170,5 @@ Notes
 * No gauge is needed: the out-of-plane potential has no gradient freedom (:ref:`theory-gauge`).
 * Element fields: ``B``, ``H`` (nodal and element) and ``Jt`` (element, the table above). The constant part of
   ``Jt`` (``Js`` of a stranded conductor) is evaluated at every output from the current loads.
-* The time-integrated variant ``Elem2 / Elem3`` uses :math:`v=\int V dt` for the circuit-coupled conductors and
+* The time-integrated variant ``AV(dim=2, time_integrated=True)`` / ``AV(dim=2, axisymmetric=True, time_integrated=True)`` uses :math:`v=\int V dt` for the circuit-coupled conductors and
   the time integral of ICOIL (the charge) for the coils (:ref:`theory-timint`).

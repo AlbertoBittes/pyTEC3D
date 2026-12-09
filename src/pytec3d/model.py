@@ -49,6 +49,7 @@ import numpy as np
 from . import _library, _spaces
 from ._logging import Log
 from ._mfem import MPI, MfemHelpers, mfem
+from .domains import Domain
 from .errors import ModelError
 
 #: The log of the model.
@@ -612,7 +613,7 @@ class Model:
             self.add_array(name, values)
         self._source = None
 
-    def _load(self, element_type: str | int | _library.ElementType, order: int = 1,
+    def _load(self, element_type: Any, order: int = 1,
               out_of_plane_length: float = 1.0, comm: Any = None) -> None:
         """Load the model into a system (System.load_model). Once. Collective.
 
@@ -821,19 +822,16 @@ class Model:
 
     @staticmethod
     def _domain(materials: Mapping[str, Any], material: int) -> str:
-        """The domain of a material: a name or its index in domains.json; NON_CONDUCTING by default.
+        """The domain of a material: a name or its index (pytec3d.domains.Domain); NON_CONDUCTING by default.
 
         Raises:
             ModelError: If the domain is unknown.
         """
         value = materials.get(str(int(material)), {}).get("domain", 0)
         try:
-            name = _library.Library.domain_name(int(value) if isinstance(value, (int, np.integer)) else str(value))
-        except IndexError:
-            raise ModelError(f"MATERIAL {material}: unknown domain index {value}") from None
-        if name not in _library.Library.domains():
-            raise ModelError(f"MATERIAL {material}: unknown domain {value!r} ({', '.join(_library.Library.domains())})")
-        return name
+            return str(Domain.of(int(value) if isinstance(value, (int, np.integer)) else str(value)))
+        except ValueError as err:
+            raise ModelError(f"MATERIAL {material}: {err}") from None
 
     @staticmethod
     def _ids(values: Any, n: int, name: str, minimum: int = 1) -> np.ndarray:

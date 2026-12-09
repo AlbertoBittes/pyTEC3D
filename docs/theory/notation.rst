@@ -1,7 +1,7 @@
 Notation
 --------
 
-The symbols of the theory, with the names they have in the code: the DOF fields and output fields (``fields.json``),
+The symbols of the theory, with the names they have in the code: the DOF fields and output fields (pytec3d.domains.Field),
 the material properties of the model data and the element loads.
 
 Regions
@@ -38,7 +38,7 @@ Fields
    * - :math:`v=\int_0^tV\,dt`
      - ``V`` (time-integrated types)
      - V s
-     - Time-integrated potential of the time-integrated element types (Elem2, Elem3, Elem11).
+     - Time-integrated potential of the time-integrated element types (``time_integrated=True``).
    * - :math:`i`
      - ``ICOIL``
      - A (A s in the time-integrated types)

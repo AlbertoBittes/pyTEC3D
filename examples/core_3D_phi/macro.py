@@ -23,7 +23,7 @@
 #   * 1 - air. Boundary attribute 1: the box.
 # Model data: 1 NON_CONDUCTING; 2 SOFT_MAGNETIC, mur = 1000 (replaced by the curve); 3 STRANDED_CONDUCTOR (mur = 1).
 #   Nonlinear law of 2: bh_curve_h, B = mu0 H + Bs H / (H + Hk), Bs = 1.8 T, Hk = 300 A/m (as a table).
-# Formulation: ReducedPhi() = Elem13 (3D magnetostatics: nodal PHI, edge Hs of the stranded conductors), order 1,
+# Formulation: ReducedPhi() (3D magnetostatics: nodal PHI, edge Hs of the stranded conductors), order 1,
 # nonlinear.
 #
 # Boundary conditions: the box is a flux wall (natural condition of PHI, n . B = 0), PHI = 0 at one vertex; n x Hs = 0

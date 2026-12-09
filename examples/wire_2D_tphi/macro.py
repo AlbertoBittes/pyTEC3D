@@ -27,7 +27,7 @@
 # Model data: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR (its rho replaced by the law); 3 CUT_LAYER (all mur = 1).
 #   Nonlinear law of 2: power_law, Jc = 1e4 A/m^2, Ec = 1e-4 V/m, n = 30, rho0 = 1e-14 Ohm m, normal state above
 #   100 Ec (rho_n = 1e-6 Ohm m).
-# Formulation: TPhi(dim=2) = Elem4 (2D planar T-PHI), order 1, nonlinear; the results per metre
+# Formulation: TPhi(dim=2) (2D planar T-PHI), order 1, nonlinear; the results per metre
 # (out_of_plane_length = 1).
 #
 # Boundary conditions: PHI = -I(t) theta / (2 pi) on the box; n x T = 0 on the wire surface, PHI = 0 inside the wire.

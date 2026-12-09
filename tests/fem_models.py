@@ -47,11 +47,12 @@ def cartesian_model(dim, element_type=None, order=1, domains=("NON_CONDUCTING", 
 
 
 def h1_vector_potential():
-    """Elem8 with A in H1 components (x, y, z blocks), as a test-only type: no shipped formulation has a 3D H1 vector
-    field, their component blocks are tested on it."""
-    from pytec3d import _library
-    d = _library.Parser.resolve(_library.Library.json("element_types.json")["element_types"])["Elem8"]
-    return _library.Library.parse({"Elem99": {**d, "dof_fields": {**d["dof_fields"], "A": {"fec": "H1"}}}})["Elem99"]
+    """AV(dim=3) with A in H1 components (x, y, z blocks), as a test-only formulation: no shipped formulation has a 3D
+    H1 vector field, their component blocks are tested on it."""
+    from pytec3d.formulations import AV
+    wf = AV(dim=3).weak_form().copy("AV-H1")
+    wf.field("A", "H1")
+    return wf.element_type()
 
 
 def element_centres(mesh):

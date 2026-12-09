@@ -8,6 +8,7 @@ from fem_models import cartesian_model, project
 from pytec3d import selection as sel
 from pytec3d._mfem import mfem
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV, TPhi
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -39,7 +40,7 @@ def test_current_injection(total):
     unit face): V = j rho (1 - x) exactly; A = 0 (fixed: static, decoupled)."""
     j = 3.0e6
     data = {"materials": {"1": {"mur": 1.0, "rho": RHO}, "2": {"mur": 1.0, "rho": RHO}}}
-    system = LinearSystem("Elem8", order=1)
+    system = LinearSystem(AV(dim=3), order=1)
     system.load_model(cartesian_model(3, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=2))
     sel.set_boundary_condition(system, "A", [0.0, 0.0, 0.0], boundary=[1, 2, 3, 4, 5, 6])
     sel.set_boundary_condition(system, "V", 0.0, boundary=3)                 # x = 1: ground
@@ -53,7 +54,7 @@ def test_current_injection(total):
     system.close()
 
 
-@pytest.mark.parametrize(("formulation", "lz"), [("Elem4", 0.5), ("Elem5", 0.25)])
+@pytest.mark.parametrize(("formulation", "lz"), [(TPhi(dim=2), 0.5), (TPhi(dim=2, axisymmetric=True), 0.25)])
 def test_flux_density_planar_and_axisymmetric(formulation, lz):
     """2D T-PHI without conductors: B_in = b entering at y = 0, PHI = 0 at y = 1: PHI = b / mu (1 - y) whatever dl
     (lz planar, 2 pi r lz axisymmetric: the kernels and the flux carry it alike). Axisymmetric, as a total: the flux
@@ -63,7 +64,7 @@ def test_flux_density_planar_and_axisymmetric(formulation, lz):
     system = LinearSystem(formulation, order=2, out_of_plane_length=lz)
     system.load_model(cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=data, n=4))
     sel.set_boundary_condition(system, "PHI", 0.0, boundary=3)
-    if formulation == "Elem5":
+    if formulation == "TPhi(dim=2, axisymmetric=True)":
         sel.set_boundary_flux(system, "B_in", b * np.pi * lz, boundary=1, total=True)
     else:
         sel.set_boundary_flux(system, "B_in", lambda x: np.full(len(x), b), boundary=1)
@@ -82,7 +83,7 @@ def test_surface_current_3d():
     """Edge A (ND: the tangential trace, VectorFEDomainLFIntegrator on the boundary): A fixed on five faces, K_s on
     x = 1 - B = B0 e_y exactly (A determined up to gradients); K_s as a function too."""
     air = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
-    system = LinearSystem("Elem8", order=1)
+    system = LinearSystem(AV(dim=3), order=1)
     system.load_model(cartesian_model(3, domains=("NON_CONDUCTING",) * 2, data=air, n=2))
     exact = lambda p: np.stack([B0 * p[:, 2], 0 * p[:, 0], 0 * p[:, 0]], axis=1)   # noqa: E731
     sel.set_boundary_condition(system, "A", exact, boundary=[1, 2, 4, 5, 6])       # all but x = 1
@@ -99,7 +100,7 @@ def test_surface_current_3d():
 def test_surface_current_2d_planar():
     """A_z = -B0 x (B = B0 e_y): A_z fixed on y = 0, y = 1, x = 0; K_s on x = 1 (its z component; lz = 0.5)."""
     air = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
-    system = LinearSystem("Elem0", order=2, out_of_plane_length=0.5)
+    system = LinearSystem(AV(dim=2), order=2, out_of_plane_length=0.5)
     system.load_model(cartesian_model(2, domains=("NON_CONDUCTING",) * 2, data=air, n=4))
     sel.set_boundary_condition(system, "A_z", lambda x: -B0 * x[:, 0], boundary=[1, 3, 4])
     sel.set_boundary_flux(system, "K_s", K_X1, boundary=2)
@@ -117,7 +118,7 @@ def test_current_sheet_on_an_interface():
     sel.select_position(model, 0, (0.5 - 1e-9, 0.5 + 1e-9), location="vertex")
     sel.generate_boundary(model, 7, location="vertex", outward_from=2)
     sel.set_attribute_set(model, "sheet", location="boundary")
-    system = LinearSystem("Elem0", order=1)
+    system = LinearSystem(AV(dim=2), order=1)
     system.load_model(model)
     sel.set_boundary_condition(system, "A_z", 0.0, boundary=[2, 4])
     sel.set_boundary_flux(system, "K_s", [0.0, 0.0, K], boundary="sheet")
@@ -129,23 +130,19 @@ def test_current_sheet_on_an_interface():
 
 
 @pytest.mark.parametrize("dim", [2, 3])
-def test_normal_flux_of_an_h_div_field(monkeypatch, dim):
+def test_normal_flux_of_an_h_div_field(dim):
     """RT: -grad(alpha div u) + beta u = beta x with the natural flux g = alpha div u = alpha dim on the whole
     boundary (VectorFEBoundaryFluxLFIntegrator: oriented outward), nothing fixed: u = x."""
-    from pytec3d import _library
     from pytec3d.system import LinearSystem
+    from pytec3d.weakform import WeakForm, div
     alpha, beta = 2.0, 5.0
-    types = dict(_library.Library.element_types())
-    types["Elem99"] = _library.Library.parse({"Elem99": {
-        "geometry": "3D" if dim == 3 else "planar", "time_order": 0,
-        "constants": {"alpha": str(alpha), "beta": str(beta)},
-        "dof_fields": {"B": {"fec": "RT"}},
-        "boundary_fluxes": {"g": {"field": "B", "sign": 1}},
-        "dof_kernels": {"K": [{"trial": "div(B)", "coeff": "alpha", "test": "div(B)"},
-                              {"trial": "B", "coeff": "beta", "test": "B"}],
-                        "F": [{"coeff": "beta * np.array([x, y, z])", "test": "B"}]}}})["Elem99"]
-    monkeypatch.setattr(_library.Library, "element_types", staticmethod(lambda: types))
-    model = cartesian_model(dim, 99, n=2)
+    wf = WeakForm("test", geometry="3D" if dim == 3 else "planar", time_order=0)
+    wf.constant("alpha", str(alpha)).constant("beta", str(beta))
+    B = wf.field("B", "RT")
+    wf.flux("g", "B", 1)
+    wf.add("K", test=div(B), trial=div(B), coeff="alpha").add("K", test=B, trial=B, coeff="beta")
+    wf.add("F", test=B, coeff="beta * np.array([x, y, z])")
+    model = cartesian_model(dim, wf, n=2)
     sel.set_boundary_flux(model, "g", alpha * dim, boundary=list(range(1, 2 * dim + 1)))
     system = LinearSystem.of(model)
     x = system.solve()
@@ -157,7 +154,7 @@ def test_normal_flux_of_an_h_div_field(monkeypatch, dim):
 
 def test_errors():
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
-    model = cartesian_model(3, 8, data=data)
+    model = cartesian_model(3, AV(dim=3), data=data)
     with pytest.raises(ModelError, match="no boundary flux 'B_in'"):
         sel.set_boundary_flux(model, "B_in", 1.0, boundary=1)
     with pytest.raises(ModelError, match="a total is a number"):
@@ -170,7 +167,7 @@ def test_errors():
         sel.set_boundary_flux(model, "J_in", [1.0, 0.0, 0.0], boundary=1)
     with pytest.raises(ModelError, match="no boundary attribute 9"):
         sel.set_boundary_flux(model, "J_in", 1.0, boundary=9)
-    air = cartesian_model(3, 8, domains=("NON_CONDUCTING",) * 2, data={"materials": {"1": {"mur": 1.0},
+    air = cartesian_model(3, AV(dim=3), domains=("NON_CONDUCTING",) * 2, data={"materials": {"1": {"mur": 1.0},
                                                                                      "2": {"mur": 1.0}}})
     with pytest.raises(ModelError, match="exists in no region"):
         sel.set_boundary_flux(air, "J_in", 1.0, boundary=1)

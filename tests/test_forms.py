@@ -7,6 +7,7 @@ from fem_models import cartesian_model, form_value, h1_vector_potential, project
 
 from pytec3d._forms import Forms
 from pytec3d._mfem import MPI, mfem
+from pytec3d.formulations import AV, TPhi
 
 pytest.importorskip("numba")
 
@@ -20,7 +21,7 @@ def _rotation_field(p):
     return np.array([-p[1], p[0], 0.0]) / 2.0   # curl = (0, 0, 1), div = 0
 
 
-@pytest.mark.parametrize("element_type", ["H1", 8])   # A: H1 components, ND
+@pytest.mark.parametrize("element_type", ["H1", AV(dim=3)])   # A: H1 components, ND
 def test_3d_magnetodynamics(element_type):
     element_type = h1_vector_potential() if element_type == "H1" else element_type
     data = {"materials": {"1": {"mur": MUR.tolist()},
@@ -44,7 +45,7 @@ def test_3d_magnetodynamics(element_type):
     y = mfem.Vector(op.Height())
     op.Mult(xa, y)
     assert np.isclose(true_dot(xa, y), form_value(K, xa, xa), rtol=1e-12)
-    if model.element_type.name == "Elem99":
+    if model.element_type.name == "AV-H1":
         # an isotropic conductivity couples no two components: those blocks of C are dropped, curl-curl ones are not
         ax, ay = (forms.layout.block(n).index for n in ("A_x", "A_y"))
         assert (ax, ax) in forms.bilinear["C"] and (ax, ay) not in forms.bilinear["C"]
@@ -55,7 +56,7 @@ def test_2d_planar_out_of_plane_potential():
     lz = 3.0
     data = {"materials": {"1": {"mur": MUR.tolist()},
                           "2": {"mur": MUR.tolist(), "rho": (np.eye(3) / SIGMA).tolist(), "M": [0.0, M_Z, 0.0]}}}
-    forms = Forms(cartesian_model(2, 0, data=data, lz=lz))
+    forms = Forms(cartesian_model(2, AV(dim=2), data=data, lz=lz))
     assert [b.name for b in forms.layout.blocks] == ["A_z"]
     xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})   # curl(A_z e_z) = (0, -1, 0)
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), lz / (MU0 * MUR[1, 1]), rtol=1e-10)
@@ -66,7 +67,7 @@ def test_2d_planar_out_of_plane_potential():
 def test_2d_planar_t_phi():
     lz, rho = 2.0, 1e-6
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": (rho * np.eye(3)).tolist()}}}
-    forms = Forms(cartesian_model(2, 4, data=data, lz=lz))
+    forms = Forms(cartesian_model(2, TPhi(dim=2), data=data, lz=lz))
     xt = project(forms, {"T": _rotation_field})       # in-plane T, scalar curl 1
     xp = project(forms, {"PHI": lambda p: p[0]})
     K = forms.matrix("K")
@@ -77,7 +78,7 @@ def test_2d_planar_t_phi():
     assert np.isclose(form_value(K, xp, xp), lz * MU0 * MUR[0, 0], rtol=1e-10)
 
 
-@pytest.mark.parametrize("element_type", ["H1", 8])
+@pytest.mark.parametrize("element_type", ["H1", AV(dim=3)])
 def test_element_coordinate_systems_reach_the_integrators(element_type):
     element_type = h1_vector_potential() if element_type == "H1" else element_type
     """mur in a cylindrical frame about the x axis (through y = z = -1): one rotation per element, at its centre;
@@ -102,7 +103,7 @@ def test_2d_axisymmetric_potential(lz):
     unit square turned about the y axis (the A_z / r terms of the expanded curl)."""
     data = {"materials": {"1": {"mur": MUR.tolist()},
                           "2": {"mur": MUR.tolist(), "rho": (np.eye(3) / SIGMA).tolist(), "M": [0.0, M_Z, 0.0]}}}
-    forms = Forms(cartesian_model(2, 1, order=2, data=data, lz=lz))
+    forms = Forms(cartesian_model(2, AV(dim=2, axisymmetric=True), order=2, data=data, lz=lz))
     xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
     # int nu_yy |B|^2 dV = nu_yy 4 pi
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), lz * 4 * np.pi / (MU0 * MUR[1, 1]), rtol=1e-10)
@@ -115,7 +116,7 @@ def test_2d_axisymmetric_potential(lz):
 def test_2d_axisymmetric_t_phi():
     rho = 1e-6
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": (rho * np.eye(3)).tolist()}}}
-    forms = Forms(cartesian_model(2, 5, data=data))
+    forms = Forms(cartesian_model(2, TPhi(dim=2, axisymmetric=True), data=data))
     xt = project(forms, {"T": _rotation_field})
     xp = project(forms, {"PHI": lambda p: p[0]})
     K = forms.matrix("K")
@@ -130,7 +131,7 @@ def test_merged_matrices_keep_every_block():
     """A form without kernels in some block row or column (C of A-V: no V trial) is still n x n; a weighted sum of
     forms is the sum of the weighted forms."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}}
-    forms = Forms(cartesian_model(3, 8, data=data))
+    forms = Forms(cartesian_model(3, AV(dim=3), data=data))
     n = MPI.COMM_WORLD.allreduce(forms.layout.size)
     C = forms.matrix("C")
     assert C.GetGlobalNumRows() == C.GetGlobalNumCols() == n
@@ -141,14 +142,14 @@ def test_merged_matrices_keep_every_block():
 
 
 def test_tangent_aliases_and_targeted_updates(monkeypatch):
-    """Elem0 defines K_t but no C_t: C_t is C (same forms, same matrices). Updating F re-evaluates only the dynamic
+    """AV(dim=2) defines K_t but no C_t: C_t is C (same forms, same matrices). Updating F re-evaluates only the dynamic
     values of F (element loads, laws): the point values of the materials (here mur, rho, M in a cylindrical frame,
     rotated per element) are evaluated once, when they are built."""
     from pytec3d import _coefficients
 
     data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1e-7}, "2": {"mur": MUR.tolist(), "rho": 1e-7,
                                                                          "M": [1.0, 0.0, 0.0]}}}
-    model = cartesian_model(2, 0, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=4,
+    model = cartesian_model(2, AV(dim=2), domains=("SOLID_CONDUCTOR",) * 2, data=data, n=4,
                             frame={"type": "z_axis_cylindrical", "origin": [-1.0, -1.0, 0.0]})
     forms = Forms(model)
     assert forms.alias == {"C_t": "C", "M_t": "M"} and not forms.bilinear["C_t"]
@@ -205,7 +206,7 @@ def test_material_of_mixed_geometries():
     from pytec3d.model import Model
     serial = mfem.Mesh(io.StringIO(MIXED_MESH), 1, 0, True)
     model = Model(serial, {"materials": {"3": {"mur": MUR.tolist()}, "5": {"mur": MUR.tolist()}}})
-    model._load(1, 2, 1.0)
+    model._load(AV(dim=2, axisymmetric=True), 2, 1.0)
     forms = Forms(model)
     xa = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
     assert np.isclose(form_value(forms.matrix("K"), xa, xa), 18 * np.pi / (MU0 * MUR[1, 1]), rtol=1e-10)
@@ -216,7 +217,7 @@ def test_checked_coefficients_refuse_another_rule():
     coefficient of the quadrature: an error, not wrong values; wrapped, it assembles."""
     from pytec3d._native import Native
     from pytec3d.errors import SolveError
-    model = cartesian_model(2, 0, domains=("NON_CONDUCTING",) * 2, data={"materials": {"1": {"mur": 1.0},
+    model = cartesian_model(2, AV(dim=2), domains=("NON_CONDUCTING",) * 2, data={"materials": {"1": {"mur": 1.0},
                                                                                       "2": {"mur": 1.0}}})
     q = Forms(model).coefficients.quadrature
     qf = mfem.QuadratureFunction(q.space, 1)

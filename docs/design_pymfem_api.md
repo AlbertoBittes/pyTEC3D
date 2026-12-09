@@ -64,7 +64,7 @@ From the analysis down to MFEM:
 | ``_dof_loads.py`` | ``PointLoads``, ``DofValues`` | loads and fixed values on DOFs: at vertices, at instances of scalar DOFs, in elements |
 | ``_spaces.py`` | ``Spaces``, ``CSR`` | the shared finite element spaces, MFEM's tables as arrays, element geometries and centres |
 | ``_native.py`` | ``Native`` | the native helpers (_native.cpp): geometry-rule integrators, checked coefficients, backtracking Newton, quadrature weights |
-| ``_library.py`` | ``Library``, ``ElementType``, ``Parser``, the dataclasses (``DofField``, ``Term``, ...) | the JSON element library parsed and expanded |
+| ``_library.py`` | ``Library``, ``ElementType``, the dataclasses (``DofField``, ``Term``, ...) | the element types the solver reads (built by ``weakform.py`` from the formulations: since 2026-12-09 no JSON, roadmap step 12) |
 | ``_expressions.py`` | ``Expressions``, ``KernelHelpers`` | evaluating the library's expressions (NumPy) and their numba sources |
 | ``_jit.py`` | ``JitCache`` | numba modules compiled once per machine (disk cache) |
 | ``_storage.py`` | ``ModelFiles``, ``StoredModel`` | reading / writing the model files |
@@ -429,7 +429,8 @@ down (history kept below).
 
 One distribution at the root (``pyproject.toml``): the package ``src/pytec3d/`` with every module (the former
 ``pytec3d.fem`` modules at its top level: ``pytec3d.model``, ``pytec3d.solver``, ...), the element library's JSON files
-in ``src/pytec3d/element_library/`` (no separate distribution), the model data template in ``src/pytec3d/resources/``;
+in ``src/pytec3d/element_library/`` (no separate distribution; replaced by the Python formulations in
+``src/pytec3d/formulations/`` on 2026-12-09), the model data template in ``src/pytec3d/resources/`` (deleted 2026-12-09);
 ``tests/test_<module>.py``; ``tools/``.
 
 ## Benchmark migration prerequisites (2026-11-23)

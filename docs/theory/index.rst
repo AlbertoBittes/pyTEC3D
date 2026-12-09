@@ -2,7 +2,7 @@ Theory
 ======
 
 The equations pyTEC3D solves, from Maxwell's equations to the discrete system. Every term of an element type in
-:doc:`../user_manual/element_library` (``src/pytec3d/element_library/element_types.json``) is derived here.
+:doc:`../user_manual/element_library` (``src/pytec3d/formulations``) is derived here.
 
 **Foundations.**
 
@@ -15,12 +15,12 @@ The equations pyTEC3D solves, from Maxwell's equations to the discrete system. E
 
 **Formulations.**
 
-* :doc:`formulation_2d`: Elem0 / Elem1, planar and axisymmetric A-V.
-* :doc:`formulation_3d`: Elem8 and Elem11 (edge A).
+* :doc:`formulation_2d`: ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)``, planar and axisymmetric A-V.
+* :doc:`formulation_3d`: ``AV(dim=3)`` and ``AV(dim=3, time_integrated=True)`` (edge A).
 * :doc:`circuits`: stranded coils, 2D conductors with a terminal, injected currents, circuits, and the time-integrated
   variants.
 * :doc:`nonlinear`: saturating materials and power laws: residual, tangent, Newton's method.
-* :doc:`formulations_potentials`: the scalar potential (Elem13) and T-phi (Elem12, Elem4 / Elem5): cuts, coils as
+* :doc:`formulations_potentials`: the scalar potential (``ReducedPhi()``) and T-phi (``TPhi(dim=3)``, ``TPhi(dim=2)`` / ``TPhi(dim=2, axisymmetric=True)``): cuts, coils as
   fixed T.
 
 **The code.** :doc:`implementation`: kernels, coefficients, spaces and blocks, constraints, time scheme, solvers.

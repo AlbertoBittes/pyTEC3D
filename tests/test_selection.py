@@ -12,6 +12,7 @@ from pytec3d import selection as sel
 from pytec3d._mfem import MPI, mfem
 from pytec3d.coordinate_system import ZAxisCylindricalCoordinateSystem
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV
 from pytec3d.model import Model
 
 AIR = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
@@ -401,7 +402,7 @@ def test_files_and_loaded_model(tmp_path):
     assert model.mesh.GetNBE() == 20
     sel.select_attribute_set(model, "interface", location="boundary")
     assert _total(model, "boundary") == 4
-    model._load(0, 1, 1.0)                                             # distributed
+    model._load(AV(dim=2), 1, 1.0)                                             # distributed
     mesh = model.mesh
     assert model.comm.allreduce(mesh.GetNBE()) == 20
     sel.select_attribute_set(model, "interface", location="boundary")
@@ -430,5 +431,5 @@ def test_new_mesh_new_selection():
     pytest.importorskip("numba")
     model = _model(2)
     sel.select_all(model)
-    model._load(0, 1, 1.0)                                             # distributed: a new mesh
+    model._load(AV(dim=2), 1, 1.0)                                             # distributed: a new mesh
     assert _total(model) == 0

@@ -7,6 +7,7 @@ from fem_models import cartesian_model
 
 from pytec3d._mfem import MPI, MfemHelpers, mfem
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV
 from pytec3d.model import Model
 
 
@@ -39,8 +40,8 @@ def test_materials_are_the_attributes_and_arrays():
     model.set_materials(np.where(materials == 2, 7, 1))
     assert [(r.attribute, r.material) for r in model._regions] == [(1, 1), (7, 7)]
     assert np.array_equal(np.asarray(model.mesh.GetAttributeArray()).reshape(-1), model.materials)
-    model._load(0, order=2, out_of_plane_length=2.5)
-    assert model.order == 2 and model.lz == 2.5 and model.element_type.name == "Elem0"
+    model._load(AV(dim=2), order=2, out_of_plane_length=2.5)
+    assert model.order == 2 and model.lz == 2.5 and model.element_type.name == "AV(dim=2)"
     assert MPI.COMM_WORLD.allreduce(model._layout.size) > 0
     # loaded: materials and their properties are fixed
     with pytest.raises(ModelError, match="fixed once the model is loaded"):
@@ -48,7 +49,7 @@ def test_materials_are_the_attributes_and_arrays():
     with pytest.raises(TypeError):
         model.data["materials"]["1"]["mur"] = 5.0
     with pytest.raises(ModelError, match="already loaded"):
-        model._load(0)
+        model._load(AV(dim=2))
 
 
 def test_model_data_sections():
@@ -60,10 +61,10 @@ def test_model_data_sections():
 
 def test_material_parameters():
     data = {"materials": {"1": {"mur": 2.0}, "2": {"mur": np.diag([1.0, 2.0, 3.0]).tolist(), "rho": 1e-7}}}
-    model = cartesian_model(3, 8, data=data)
+    model = cartesian_model(3, AV(dim=3), data=data)
     p1, p2 = (model._region_parameters(r) for r in model._regions)
     assert np.allclose(p1["mur"], 2 * np.eye(3)) and np.allclose(p1["M"], 0.0)      # number: isotropic; default
-    assert "rho" not in p1   # (NON_CONDUCTING: no rho in Elem8)
+    assert "rho" not in p1   # (NON_CONDUCTING: no rho in AV(dim=3))
     assert np.allclose(p2["mur"], np.diag([1.0, 2.0, 3.0]))
     assert np.isclose(p2["rho"], 1e-7 * np.eye(3)).all()
     assert not model._frames.any()   # no frame set: the global system

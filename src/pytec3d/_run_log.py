@@ -38,8 +38,7 @@ import numpy as np
 from ._logging import Log
 from ._mfem import MPI, mfem
 from ._report import Report, Table
-from .errors import LibraryError
-from .formulations import Formulation
+from .formulations.laws import LAWS
 
 #: The log of the analyses.
 LOGGER = Log.get("pytec3d.system")
@@ -256,11 +255,7 @@ class RunLog:
         inputs = {"Model files": model_files, "Script": script if script and os.path.isfile(script) else None}
         etype = model.element_type
         analysis = Table("Analysis")
-        try:
-            named = f"{Formulation.of(etype)} = "
-        except LibraryError:
-            named = ""
-        analysis.row(["Formulation", f"{named}{etype.name}: {etype.description}"])
+        analysis.row(["Formulation", f"{etype.name}: {etype.description}"])
         analysis.row(["Geometry", f"{etype.geometry}{', axisymmetric' if etype.axisymmetric else ''}"])
         analysis.row(["Order", model.order])
         analysis.row(["Time order", f"{etype.time_order} (0 static, 1 first order, 2 second order)"])
@@ -353,17 +348,12 @@ class RunLog:
     @staticmethod
     def _law_names(model: Any, entries: Any) -> str:
         """The laws of a material the formulation uses (an entry or a list of them; "-" for none)."""
-        from . import _library
         if not entries:
             return "-"
-        bindings = _library.Library.law_bindings()
-        names = []
-        for entry in entries if isinstance(entries, (list, tuple)) else [entries]:
-            name = str(entry.get("type", "-"))
-            b = bindings.get(name)
-            if b is None or b.element_types is None or model.element_type.name in b.element_types:
-                names.append(name)
-        return ", ".join(names) or "-"
+        accepted = {law.name for law in model.element_type.laws}
+        names = [list(LAWS)[t] if isinstance(t := entry.get("type", "-"), int) and 0 <= t < len(LAWS) else str(t)
+                 for entry in (entries if isinstance(entries, (list, tuple)) else [entries])]
+        return ", ".join(n for n in names if n in accepted) or "-"
 
     @staticmethod
     def _frames(model: Any, indices: set[int]) -> str:

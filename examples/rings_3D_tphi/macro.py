@@ -19,7 +19,7 @@
 #   * 4, 5 - their cut layers: max(|x|, |y|) < 0.5, zc < z < zc + 0.25 (zc = -0.5, +0.5);
 #   * 1 - air. Boundary attribute 1: the box.
 # Model data: 1 NON_CONDUCTING; 2, 3 SOLID_CONDUCTOR, rho = 1e-6 Ohm m; the cut layers CUT_LAYER (all mur = 1).
-# Formulation: TPhi(dim=3) = Elem12 (3D T-PHI), order 1.
+# Formulation: TPhi(dim=3) (3D T-PHI), order 1.
 #
 # Boundary conditions: PHI = 0 on the box; the gauges and cuts of each ring.
 # Loads and time history: VLTG = 0.1 V from t = 0; backward Euler, 10 steps of 0.02 s, then one step of 1000 s (DC).

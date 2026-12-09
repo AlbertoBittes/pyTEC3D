@@ -48,7 +48,7 @@ with the differential reluctivity :math:`\nu_t` of :doc:`constitutive`. In the b
    c_v\,s\,K_{AI}^T & 0 & -R
    \end{bmatrix},
 
-where only the first block depends on the state. With the time-integrated unknowns (Elem2, Elem3, Elem11) the coupling blocks
+where only the first block depends on the state. With the time-integrated unknowns (``time_integrated=True``) the coupling blocks
 move to the :math:`c_v` terms and the matrix is symmetric.
 
 Iteration
@@ -113,8 +113,8 @@ DOF rates. Any theta (backward Euler: :math:`(B(H_{n+1})-B(H_n))/\Delta t`) and 
 times the rate of the input instead is wrong (the secant overestimates the flux change in saturation) or not
 solvable (the tangent at the end of the step makes the step equation non-monotone).
 
-**Laws with more inputs.** A law may read further fields at the quadrature point (``"inputs"`` in
-``nonlinear_laws.json``, values only) and further named curves (``"curves"``): ``power_law_b``,
+**Laws with more inputs.** A law may read further fields at the quadrature point (``inputs`` of
+the law, pytec3d.formulations.laws, values only) and further named curves (``curves``): ``power_law_b``,
 :math:`\rho(\mathbf{J},\mathbf{B})` with :math:`E=E_0(J/s(|B|))`. The Jacobian holds the tangent with respect to the
 law's own input at fixed extra inputs: the blocks :math:`\partial\rho/\partial\mathbf{B}\cdot\mathbf{J}` (the rows of
 :math:`\mathbf{T}` on the columns of :math:`\mathbf{T}` and :math:`\phi` through :math:`\mathbf{B}`) are missing. The

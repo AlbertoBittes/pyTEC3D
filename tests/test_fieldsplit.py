@@ -8,6 +8,7 @@ from fem_models import cartesian_model, fix, step
 from pytec3d import selection as sel
 from pytec3d._fieldsplit import FieldSplit
 from pytec3d._mfem import MPI, mfem
+from pytec3d.formulations import AV, TPhi
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -32,7 +33,7 @@ def test_planar_t_phi_step():
     """A transient step of planar T-PHI (T in the conductor, PHI everywhere; a magnet drives it): a coupled,
     nonsymmetric system solved to its tolerance."""
     data = {"materials": {"1": {"mur": 1.0, "M": [1e5, 0.0, 0.0]}, "2": {"mur": 1.0, "rho": 1e-6}}}
-    model = cartesian_model(2, 4, domains=("HARD_MAGNETIC", "SOLID_CONDUCTOR"), data=data, n=4)
+    model = cartesian_model(2, TPhi(dim=2), domains=("HARD_MAGNETIC", "SOLID_CONDUCTOR"), data=data, n=4)
     fix(model, "PHI", [1, 2, 3, 4], 0.0)
     system = LinearSystem.of(model)
     step(system, 1e-3)
@@ -55,7 +56,7 @@ def test_coils_get_one_unknown_per_global_field():
     model = cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data, n=4)
     sel.select_position(model, 0, (0.5, 1.0))
     sel.set_attribute(model, 3)
-    model._load(0, 1, 1.0)
+    model._load(AV(dim=2), 1, 1.0)
     system = LinearSystem.of(model)
     layout = system.layout
     assert [r[0] for r in FieldSplit.field_ranges(system)] == ["A", "ICOIL"]
@@ -84,7 +85,7 @@ def test_edge_a_v_with_air():
     """A transient step of edge A-V with a conductor (x < 0.5) in air - the mass term of A on the conductor only (its
     AMS regularized) - converges to the true residual. Driven by a tangential A on the boundary."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-6}}}
-    model = cartesian_model(3, 8, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=4)
+    model = cartesian_model(3, AV(dim=3), domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=4)
     sel.set_boundary_condition(model, "A", lambda x: np.stack([-x[:, 1], x[:, 0], 0 * x[:, 0]], axis=1),
                                boundary=[1, 2, 3, 4, 5, 6])
     sel.set_boundary_condition(model, "V", 0.0, boundary=5)            # x = 0: a face of the conductor (its gauge)
@@ -98,7 +99,7 @@ def test_circuit_coupled_conductor_gets_one_voltage():
     is the conductor's net current, zero - V takes the value cancelling the induced net current."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-6}}}
     model = cartesian_model(2, domains=("NON_CONDUCTING", "CIRCUIT_COUPLED_CONDUCTOR"), data=data, n=4)
-    model._load(0, 1, 1.0)
+    model._load(AV(dim=2), 1, 1.0)
     system = LinearSystem.of(model)
     assert system.layout.fields["V"].instances == (2,)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0])

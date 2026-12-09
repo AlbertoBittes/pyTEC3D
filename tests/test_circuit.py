@@ -9,6 +9,7 @@ from fem_models import cartesian_model
 from pytec3d import selection as sel
 from pytec3d.circuit import Circuit
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -19,7 +20,7 @@ COIL = {"mur": 1.0, "cross_section": 0.5, "turns": 10.0, "symmetry": 1.0, "T": [
 R2, R3 = 2.0, 6.0
 
 
-def _system(circuit, formulation="Elem0", two_coils=False):
+def _system(circuit, formulation=AV(dim=2), two_coils=False):  # noqa: B008 (a frozen value)
     coil3 = {**COIL, "resistance": R3, "cross_section": 0.25, "domain": "STRANDED_COIL"}
     data = {"materials": {"1": {"mur": 1.0}, "2": {**COIL, "resistance": R2}, "3": coil3}}
     model = cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data, n=4)
@@ -89,8 +90,8 @@ def test_two_coils(connection):
 
 def test_source_switches_mode():
     """A switchable source on coil 2 (static): current driven (I fixed: phi_1 = I R2), then voltage driven (I = U / R2),
-    then current driven again - its current the one it delivers; the time-integrated type (Elem2) agrees on the
-    transient step after the switch."""
+    then current driven again - its current the one it delivers; the time-integrated formulation
+    (AV(dim=2, time_integrated=True)) agrees on the transient step after the switch."""
     circuit = Circuit().source((1, 0), current=5.0, name="supply").coil(2, (1, 0))
     system = _system(circuit)
     _static(system)
@@ -109,7 +110,7 @@ def test_source_switches_mode():
     assert np.isclose(circuit.values(system)["currents"]["coil_2"], 1.5)
     system.close()
     currents = []
-    for formulation in ("Elem0", "Elem2"):
+    for formulation in (AV(dim=2), AV(dim=2, time_integrated=True)):
         circuit = Circuit().source((1, 0), voltage=8.0, name="supply").coil(2, (1, 0))
         system = _system(circuit, formulation)
         system.time_step.update(time=0.01, theta=1.0, transient_effects=True)
@@ -137,10 +138,10 @@ def test_inductor_transient():
 
 
 def test_time_integrated_formulation():
-    """A transient step of a coil driven by a current source: the time-integrated type (Elem2: its unknowns the time
-    integrals of the voltages) gives the field of Elem0."""
+    """A transient step of a coil driven by a current source: the time-integrated formulation (its unknowns the time
+    integrals of the voltages) gives the field of AV(dim=2)."""
     fields = []
-    for formulation in ("Elem0", "Elem2"):
+    for formulation in (AV(dim=2), AV(dim=2, time_integrated=True)):
         circuit = Circuit().current_source((0, 1), 3.0).coil(2, (1, 0))
         system = _system(circuit, formulation)
         system.time_step.update(time=0.01, theta=1.0, transient_effects=True)

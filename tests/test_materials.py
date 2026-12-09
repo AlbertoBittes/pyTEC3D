@@ -9,6 +9,7 @@ from pytec3d import _library, geometry
 from pytec3d._coefficients import Coefficients
 from pytec3d._mfem import MPI
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV
 from pytec3d.materials import (
     Azimuthal,
     BHCurve,
@@ -80,7 +81,7 @@ def test_assign_gives_the_model_data():
         model.assign({1: {"domain": "NON_CONDUCTING"}})
     with pytest.raises(ModelError, match="no entry"):
         model.material(7)
-    model._load(8, 1, 1.0)
+    model._load(AV(dim=3), 1, 1.0)
     with pytest.raises(ModelError):
         model.assign({1: Material()})
 
@@ -92,9 +93,9 @@ def test_an_orientation_is_the_frame_of_its_material():
     model = cartesian_model(3, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"))
     model.assign({1: Material(orientation=Rotation.about(0.5)),
                   2: Conductor(rho=RHO, orientation=Cylindrical(origin=(-1.0, -1.0, 0.0)))})
-    model._load(8, 1, 1.0)
+    model._load(AV(dim=3), 1, 1.0)
     coeffs = Coefficients(model)
-    etype = _library.Library.element_type(8)
+    etype = _library.Library.element_type(AV(dim=3))
     solid = [r for r in model._regions if r.material == 2]
     sigma = coeffs.value(etype, "sigma", solid)
     assert sigma.level == "point"
@@ -143,7 +144,7 @@ def test_computed_coil_direction(direction, periodic):
     coil's T at the points (coil_n = turns / S T) is it made discretely solenoidal: int T . grad v = 0 for the H1
     functions v of the coil (v = 0 on electrodes)."""
     from pytec3d._coil_direction import CoilDirection
-    system = LinearSystem("Elem8", order=1)
+    system = LinearSystem(AV(dim=3), order=1)
     system.load_model(_coil_model(direction, periodic))
     model = system.model
     coil = model.materials == 2
@@ -180,6 +181,6 @@ def test_computed_coil_direction(direction, periodic):
 
 def test_computed_direction_errors():
     with pytest.raises(ModelError, match="no boundary attribute"):
-        LinearSystem("Elem8", order=1).load_model(_coil_model(ComputedDirection(entry=2, exit=40), False))
+        LinearSystem(AV(dim=3), order=1).load_model(_coil_model(ComputedDirection(entry=2, exit=40), False))
     with pytest.raises(ModelError, match="vanishes"):   # (both electrodes on one face: no current)
-        LinearSystem("Elem8", order=1).load_model(_coil_model(ComputedDirection(entry=2, exit=2), False))
+        LinearSystem(AV(dim=3), order=1).load_model(_coil_model(ComputedDirection(entry=2, exit=2), False))

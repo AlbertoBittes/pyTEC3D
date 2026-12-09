@@ -9,7 +9,9 @@ from fem_models import cartesian_model, fix, form_value, project, step
 from pytec3d import periodic
 from pytec3d import selection as sel
 from pytec3d._mfem import MPI
+from pytec3d.formulations import AV
 from pytec3d.system import LinearSystem, NonlinearSystem, System
+from pytec3d.weakform import div, grad
 
 pytest.importorskip("numba")
 
@@ -45,12 +47,16 @@ def _fix(model, blocks, exact, attributes):
         fix(model, name, attributes, lambda p, k=k: exact(p) if k is None else exact(p)[k])
 
 
-def _test_type(monkeypatch, definition):
-    """Registers a test-only element type as Elem99 (the library's types patched for the test)."""
-    from pytec3d import _library
-    types = dict(_library.Library.element_types())
-    types["Elem99"] = _library.Library.parse({"Elem99": definition})["Elem99"]
-    monkeypatch.setattr(_library.Library, "element_types", staticmethod(lambda: types))
+def _test_type(geometry, time_order, constants, field, fec, kernels):
+    """A test-only formulation: one field, constants, kernels (form, test, trial, coeff)."""
+    from pytec3d.weakform import WeakForm
+    wf = WeakForm("test", geometry=geometry, time_order=time_order)
+    for name, value in constants.items():
+        wf.constant(name, value)
+    wf.field(field, fec)
+    for form, test, trial, coeff in kernels:
+        wf.add(form, test=test, trial=trial, coeff=coeff)
+    return wf.element_type()
 
 
 def _max(a):
@@ -66,7 +72,7 @@ def _check(system, exact_fields, rtol=1e-8):
 
 def test_planar_potential():
     """-d/dx(nu_yy dA_z/dx) = Js_z with A_z = x (1 - x): Js_z = 2 nu_yy (anisotropic: the y entry of nu)."""
-    model = _model(2, 0, [0.0, 0.0, 2 * NU[1]], order=2)
+    model = _model(2, AV(dim=2), [0.0, 0.0, 2 * NU[1]], order=2)
     _fix(model, ["A_z"], _parabola, [1, 2, 3, 4])
     system = LinearSystem.of(model)
     _check(system, {"A": _parabola})
@@ -79,7 +85,7 @@ def test_planar_potential():
 def test_axisymmetric_potential():
     """A_z = r^2 (A_phi = -r^2): B_axis = -(1/r) d(r A_z)/dr = -3 r, Js_z = -d(nu_yy B_axis)/dr... = -3 nu_yy (lz 2 pi
     r on both sides; the integrands are polynomials: the discrete solution is the exact one)."""
-    model = _model(2, 1, [0.0, 0.0, -3 * NU[1]], order=2, lz=0.5)
+    model = _model(2, AV(dim=2, axisymmetric=True), [0.0, 0.0, -3 * NU[1]], order=2, lz=0.5)
     _fix(model, ["A_z"], _square, [1, 2, 3, 4])
     _check(LinearSystem.of(model), {"A": _square})
 
@@ -90,7 +96,7 @@ def test_periodic_planar_potential():
         sel.select_position(model, 1, (-1e-9, 1e-9), location="vertex")
         periodic.PeriodicBoundary(model, dy=1.0)
 
-    model = _model(2, 0, [0.0, 0.0, 2 * NU[1]], order=2, periodic=make)
+    model = _model(2, AV(dim=2), [0.0, 0.0, 2 * NU[1]], order=2, periodic=make)
     _fix(model, ["A_z"], _parabola, [2, 4])
     _check(LinearSystem.of(model), {"A": _parabola})
     # 7 x 7 H1_2 nodes, the top row identified with the bottom one
@@ -100,7 +106,7 @@ def test_periodic_planar_potential():
 def test_edge_vector_potential():
     """Edge A (ND, no gauge: singular curl-curl, AMS): A = (0, 0, x (1 - x)), curl nu curl A = (0, 0, 2 nu_yy). The
     discrete A is defined up to a gradient: its curl is checked (energy of the error)."""
-    model = _model(3, 8, [0.0, 0.0, 2 * NU[1]], order=2, n=2)
+    model = _model(3, AV(dim=3), [0.0, 0.0, 2 * NU[1]], order=2, n=2)
     fix(model, "A", [1, 2, 3, 4, 5, 6], _parabola)
     system = LinearSystem.of(model)
     x = step(system)
@@ -113,7 +119,7 @@ def test_edge_vector_potential():
 
 def test_newton_on_a_linear_problem():
     """Newton (tangent = secant without laws) solves a linear problem in one iteration, as the linear system."""
-    model = _model(2, 0, [0.0, 0.0, 2 * NU[1]], order=2)
+    model = _model(2, AV(dim=2), [0.0, 0.0, 2 * NU[1]], order=2)
     _fix(model, ["A_z"], _parabola, [1, 2, 3, 4])
     system = NonlinearSystem.of(model)
     _check(system, {"A": _parabola})
@@ -121,7 +127,7 @@ def test_newton_on_a_linear_problem():
 
 
 def test_essential_dofs_and_unsupported_systems():
-    model = cartesian_model(3, 8, data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}})
+    model = cartesian_model(3, AV(dim=3), data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}})
     system = LinearSystem.of(model)
     ess, values = system.essential()
     v = model._layout.block("V")
@@ -146,7 +152,7 @@ def test_first_order_transient(cls, theta):
         return lambda p: exact(t)(p)[2]
 
     data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
-    model = cartesian_model(2, 0, order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
+    model = cartesian_model(2, AV(dim=2), order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
     system = cls.of(model)
     system.time_step["theta"] = theta
     assert system.time_order == 1
@@ -164,20 +170,17 @@ def test_first_order_transient(cls, theta):
     assert _max(system.v.GetDataArray()) == 0.0
 
 
-def test_second_order_transient(monkeypatch):
+def test_second_order_transient():
     """A second order type (test only): -c Laplacian u + m d2u/dt2 = 0 with u = x^2 + a t^2 / 2, a = 2 c / m (constant
     acceleration: exact for Newmark's average acceleration)."""
-    _test_type(monkeypatch, {
-        "geometry": "planar", "time_order": 2, "constants": {"c": "2.0", "m": "3.0"},
-        "dof_fields": {"PHI": {"fec": "H1"}},
-        "dof_kernels": {"K": [{"trial": "grad(PHI)", "coeff": "c", "test": "grad(PHI)"}],
-                        "M": [{"trial": "PHI", "coeff": "m", "test": "PHI"}]}})
+    etype = _test_type("planar", 2, {"c": "2.0", "m": "3.0"}, "PHI", "H1",
+                       [("K", grad("PHI"), grad("PHI"), "c"), ("M", "PHI", "PHI", "m")])
     acc, dt = 2 * 2.0 / 3.0, 0.1
 
     def exact(t):
         return lambda p: p[0] ** 2 + acc * t ** 2 / 2
 
-    model = cartesian_model(2, 99, order=2, n=3)
+    model = cartesian_model(2, etype, order=2, n=3)
     system = LinearSystem.of(model)
     assert system.time_order == 2
     system.x.GetDataArray()[:] = project(system.forms, {"PHI": exact(0.0)}).GetDataArray()
@@ -192,34 +195,27 @@ def test_second_order_transient(monkeypatch):
 
 
 @pytest.mark.parametrize("dim", [2, 3])
-def test_raviart_thomas_div_div(monkeypatch, dim):
+def test_raviart_thomas_div_div(dim):
     """-grad(alpha div u) + beta u = beta x with u = x (RT_0 holds it, div u = dim): hypre's ADS in 3D, AMS on the RT
     space in 2D; the normal trace fixed on the boundary."""
-    _test_type(monkeypatch, {
-        "geometry": "3D" if dim == 3 else "planar", "time_order": 0, "constants": {"alpha": "2.0", "beta": "5.0"},
-        "dof_fields": {"B": {"fec": "RT"}},
-        "dof_kernels": {"K": [{"trial": "div(B)", "coeff": "alpha", "test": "div(B)"},
-                              {"trial": "B", "coeff": "beta", "test": "B"}],
-                        "F": [{"coeff": "beta * np.array([x, y, z])", "test": "B"}]}})
-    model = cartesian_model(dim, 99, n=2)
+    etype = _test_type("3D" if dim == 3 else "planar", 0, {"alpha": "2.0", "beta": "5.0"}, "B", "RT",
+                       [("K", div("B"), div("B"), "alpha"), ("K", "B", "B", "beta"),
+                        ("F", "B", None, "beta * np.array([x, y, z])")])
+    model = cartesian_model(dim, etype, n=2)
     fix(model, "B", list(range(1, 2 * dim + 1)), lambda p: p)
     _check(LinearSystem.of(model), {"B": lambda p: np.array([p[0], p[1], p[2] if dim == 3 else 0.0])})
 
 
-def test_discontinuous_field(monkeypatch):
+def test_discontinuous_field():
     """An L2 field (order 2: L2_1 holds x): m u = m x, BoomerAMG on the mass matrix."""
-    _test_type(monkeypatch, {
-        "geometry": "planar", "time_order": 0, "constants": {"m": "4.0"},
-        "dof_fields": {"PHI": {"fec": "L2"}},
-        "dof_kernels": {"K": [{"trial": "PHI", "coeff": "m", "test": "PHI"}],
-                        "F": [{"coeff": "m * x", "test": "PHI"}]}})
-    model = cartesian_model(2, 99, order=2, n=2)
+    etype = _test_type("planar", 0, {"m": "4.0"}, "PHI", "L2", [("K", "PHI", "PHI", "m"), ("F", "PHI", None, "m * x")])
+    model = cartesian_model(2, etype, order=2, n=2)
     _check(LinearSystem.of(model), {"PHI": lambda p: p[0]})
 
 
 def test_static_steps_do_not_assemble_the_transient_forms():
     data = {"materials": {"1": {"mur": 1.0, "rho": 1e-7}, "2": {"mur": 1.0, "rho": 1e-7}}}
-    model = cartesian_model(2, 0, domains=("SOLID_CONDUCTOR",) * 2, data=data)
+    model = cartesian_model(2, AV(dim=2), domains=("SOLID_CONDUCTOR",) * 2, data=data)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0])
     system = LinearSystem.of(model)
     step(system)
@@ -227,7 +223,7 @@ def test_static_steps_do_not_assemble_the_transient_forms():
 
 
 def test_cyclic_sector():
-    """Edge A (Elem8) on an annular sector (1 < r < 2, 30 degrees) periodic under the rotation about z: the edge
+    """Edge A (AV(dim=3)) on an annular sector (1 < r < 2, 30 degrees) periodic under the rotation about z: the edge
     DOFs (circulations) are identified across the cuts with no frame. A = g(r) e_phi, g = r / 3 + 2 / (3 r)
     (curl nu curl A = 0): B = curl A = (0, 0, 2 / 3) uniform, with the tangential A fixed on r = 1, 2."""
     theta = np.pi / 6
@@ -244,7 +240,7 @@ def test_cyclic_sector():
         r = np.hypot(p[0], p[1])
         return (r / 3 + 2 / (3 * r)) * np.array([-p[1], p[0], 0.0]) / r
 
-    model = _model(3, 8, [0.0, 0.0, 0.0], order=2, n=3, mur=np.eye(3), vertices=sector, periodic=make)
+    model = _model(3, AV(dim=3), [0.0, 0.0, 0.0], order=2, n=3, mur=np.eye(3), vertices=sector, periodic=make)
     fix(model, "A", [3, 5], exact)
     system = LinearSystem.of(model)
     step(system)
@@ -266,7 +262,7 @@ def test_step_matrix_reuse():
     data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
 
     def run(steps, reset_every_step=False):
-        model = cartesian_model(2, 0, order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3)
+        model = cartesian_model(2, AV(dim=2), order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3)
         system = LinearSystem.of(model)
         counts = []
         for dt, sides in steps:
@@ -287,7 +283,7 @@ def test_step_matrix_reuse():
 
 def test_solves_start_from_the_previous_solution():
     """A static step solved again with the same loads: the previous solution is the answer (no iterations needed)."""
-    model = cartesian_model(2, 0, order=2, domains=("NON_CONDUCTING",) * 2, data={"materials": {
+    model = cartesian_model(2, AV(dim=2), order=2, domains=("NON_CONDUCTING",) * 2, data={"materials": {
         "1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}, n=3)
     system = LinearSystem.of(model)
     fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0] ** 2)
@@ -306,7 +302,7 @@ def test_inconsistent_source_is_cleaned(cls):
     from fem_models import element_centres
 
     from pytec3d._mfem import mfem
-    model = _model(3, 8, [0.0, 0.0, 0.0], order=1, n=4)
+    model = _model(3, AV(dim=3), [0.0, 0.0, 0.0], order=1, n=4)
     fix(model, "A", [1, 2, 3, 4, 5, 6], 0.0)
     system = cls.of(model)
     model.array("Js")[:, 0] = element_centres(model.mesh)[:, 0]
@@ -339,9 +335,9 @@ def test_extrapolated_initial_guess(cls):
     data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
     counts = {}
     for extrapolate in (True, False):
-        model = cartesian_model(2, 0, order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
+        model = cartesian_model(2, AV(dim=2), order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
         system = cls.of(model, extrapolate=extrapolate)
-        assert cls.of(cartesian_model(2, 0, data=data, domains=("SOLID_CONDUCTOR",) * 2)).extrapolate is \
+        assert cls.of(cartesian_model(2, AV(dim=2), data=data, domains=("SOLID_CONDUCTOR",) * 2)).extrapolate is \
             (cls is LinearSystem)
         system.x.GetDataArray()[:] = project(system.forms, {"A": lambda p: np.array(
             [0.0, 0.0, exact_z(0.0)(p)])}).GetDataArray()

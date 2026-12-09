@@ -7,6 +7,7 @@ from fem_models import cartesian_model, h1_vector_potential, project
 from pytec3d._coefficients import Coefficients
 from pytec3d._forms import Forms
 from pytec3d._outputs import Outputs
+from pytec3d.formulations import AV
 
 pytest.importorskip("numba")
 
@@ -24,7 +25,7 @@ def _setup(dim, element_type, data, **kw):
     return model, forms, Outputs(model._layout, forms.coefficients)
 
 
-@pytest.mark.parametrize("element_type", ["H1", 8])   # nodal (test-only type), edge A
+@pytest.mark.parametrize("element_type", ["H1", AV(dim=3)])   # nodal (test-only type), edge A
 def test_flux_density_field_strength_and_electric_field(element_type):
     element_type = h1_vector_potential() if element_type == "H1" else element_type
     data = {"materials": {"1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist(), "rho": 1e-7}}}
@@ -49,7 +50,8 @@ def test_flux_density_field_strength_and_electric_field(element_type):
 def test_axisymmetric_flux_density_and_coefficient_terms():
     """A_z = r (order 2): B = (0, -dA_z/dr - A_z / r, 0) = (0, -2, 0); Jt = Js in a stranded conductor."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}
-    model, forms, outputs = _setup(2, 1, data, order=2, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
+    model, forms, outputs = _setup(2, AV(dim=2, axisymmetric=True), data, order=2,
+                                   domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"))
     etype = model.element_type
     u = project(forms, {"A": lambda p: np.array([0.0, 0.0, p[0]])})
     zero = model._layout.vector()
@@ -71,7 +73,7 @@ def test_projection_recovers_its_space(vertices):
     from pytec3d._coefficients import Coefficients
     from pytec3d._mfem import mfem
     from pytec3d._outputs import Projection
-    model = cartesian_model(3, 8, order=2, domains=("NON_CONDUCTING",) * 2,
+    model = cartesian_model(3, AV(dim=3), order=2, domains=("NON_CONDUCTING",) * 2,
                             data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0}}}, vertices=vertices)
     coefficients = Coefficients(model)
     projection = Projection(model, coefficients)

@@ -1,5 +1,5 @@
-"""Formulations written in Python (pytec3d.weakform): a library type rebuilt term by term, a new formulation solved,
-a library type changed; serial and parallel."""
+"""Formulations written in Python (pytec3d.weakform): a shipped formulation rebuilt term by term, a new formulation
+solved, a shipped formulation changed; serial and parallel."""
 
 import numpy as np
 import pytest
@@ -7,6 +7,8 @@ from fem_models import cartesian_model
 
 from pytec3d import _library
 from pytec3d.errors import LibraryError
+from pytec3d.formulations import AV, ReducedPhi
+from pytec3d.formulations.laws import BH_CURVE_H
 from pytec3d.materials import Material
 from pytec3d.system import LinearSystem
 from pytec3d.transient import Static
@@ -14,7 +16,7 @@ from pytec3d.weakform import WeakForm, curl, grad
 
 
 def _elem13() -> WeakForm:
-    """Elem13 (3D magnetostatics: reduced PHI, edge Hs) written in Python."""
+    """ReducedPhi() (3D magnetostatics: reduced PHI, edge Hs) written again."""
     wf = WeakForm("ReducedPhiPy", geometry="3D", time_order=0,
                   domains=["NON_CONDUCTING", "SOFT_MAGNETIC", "HARD_MAGNETIC", "STRANDED_CONDUCTOR"],
                   description="3D magnetostatics: nodal (H1) reduced scalar potential PHI, edge (ND) source field Hs "
@@ -34,25 +36,17 @@ def _elem13() -> WeakForm:
         wf.add(form, test=grad(phi), trial=grad(phi), coeff=mu)
     wf.add("F", test=curl(hs), coeff="Js", domains=["STRANDED_CONDUCTOR"])
     wf.add("F", test=grad(phi), coeff="b_m", domains=["HARD_MAGNETIC"])
-    wf.output("B", "mu @ (Hs - grad(PHI))", HARD_MAGNETIC="mu @ (Hs - grad(PHI)) + b_m")
+    wf.output("B", "mu @ (Hs - grad(PHI))", {"HARD_MAGNETIC": "mu @ (Hs - grad(PHI)) + b_m"})
     wf.output("H", "Hs - grad(PHI)").output("Jt", "curl(Hs)")
-    return wf
+    return wf.law(BH_CURVE_H)
 
 
-def _canonical(d):
-    """A definition with the kernels' keys in one order (the JSON writes trial, coeff, test)."""
-    import json
-    return json.loads(json.dumps(d, sort_keys=True))
-
-
-def test_a_library_type_rebuilt_in_python():
-    wf = _elem13()
-    library = _library.Parser.resolve(_library.Library.json("element_types.json")["element_types"])["Elem13"]
-    assert _canonical(wf.definition()) == _canonical(library)
-    etype = wf.element_type()
-    reference = _library.Library.element_type(13)
-    assert etype.name == "ReducedPhiPy" and len(etype.terms) == len(reference.terms)
-    assert set(etype.output_fields) == set(reference.output_fields)
+def test_a_shipped_formulation_rebuilt():
+    etype = _elem13().element_type()
+    reference = _library.Library.element_type(ReducedPhi())
+    assert etype.name == "ReducedPhiPy" and etype.terms == reference.terms and etype.kernels == reference.kernels
+    assert etype.output_fields == reference.output_fields and etype.parameters == reference.parameters
+    assert etype.laws == reference.laws and etype.formulation is None
 
 
 def test_a_new_formulation_solves():
@@ -79,17 +73,17 @@ def test_a_new_formulation_solves():
 
 
 def test_changing_a_library_type():
-    wf = WeakForm.from_library("Elem8", name="AVExtra")
+    wf = AV(dim=3).weak_form().copy("AVExtra")
     before = len(wf.element_type().terms)
     wf.add("K", test="A", trial="A", coeff="1e-9", domains=["NON_CONDUCTING"])   # (a small mass term in the air)
     assert len(wf.element_type().terms) > before
-    assert len(_library.Library.element_type(8).terms) == before                  # (the library's type unchanged)
+    assert len(_library.Library.element_type(AV(dim=3)).terms) == before                  # (the shipped one unchanged)
     with pytest.raises(LibraryError, match="form"):
         wf.add("Q", test="A", trial="A")
     with pytest.raises(LibraryError, match="trial"):
         wf.add("K", test="A")
-    with pytest.raises(LibraryError, match="name of its own"):
-        WeakForm("Elem99")
+    with pytest.raises(LibraryError, match="name"):
+        WeakForm("")
     wf.add("K", test="A", trial="A", coeff="undefined_symbol")
     with pytest.raises(LibraryError):
         wf.element_type()

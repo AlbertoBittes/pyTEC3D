@@ -9,6 +9,7 @@ from fem_models import cartesian_model
 from pytec3d import selection as sel
 from pytec3d._mfem import MPI, mfem
 from pytec3d.errors import ModelError
+from pytec3d.formulations import AV, TPhi
 from pytec3d.system import LinearSystem
 
 pytest.importorskip("numba")
@@ -48,7 +49,7 @@ def test_amps_at_vertices():
     On the loaded (distributed) model: a vertex shared by ranks counted once. Removed: no current."""
     j = 3.0e6
     data = {"materials": {"1": {"mur": 1.0, "rho": RHO}, "2": {"mur": 1.0, "rho": RHO}}}
-    system = LinearSystem("Elem8", order=1)
+    system = LinearSystem(AV(dim=3), order=1)
     system.load_model(cartesian_model(3, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=2))
     sel.set_boundary_condition(system, "A", [0.0, 0.0, 0.0], boundary=[1, 2, 3, 4, 5, 6])
     sel.set_boundary_condition(system, "V", 0.0, boundary=3)
@@ -66,7 +67,7 @@ def test_amps_at_vertices():
 
 def _coil_system(**kw):
     data = {"materials": {"1": {"mur": 1.0}, "2": COIL}}
-    system = LinearSystem("Elem0", order=1)
+    system = LinearSystem(AV(dim=2), order=1)
     system.load_model(cartesian_model(2, domains=("NON_CONDUCTING", "STRANDED_COIL"), data=data, n=4))
     sel.set_boundary_condition(system, "A_z", 0.0, boundary=[1, 2, 3, 4])
     return system
@@ -106,7 +107,7 @@ def test_amps_of_a_circuit_coupled_conductor():
     (MAPDL's F,AMPS: the current into the terminal; the simple suite's coil_2D_avolt cases agree with MAPDL so)."""
     current = 7.0
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
-    system = LinearSystem("Elem0", order=1)
+    system = LinearSystem(AV(dim=2), order=1)
     system.load_model(cartesian_model(2, domains=("NON_CONDUCTING", "CIRCUIT_COUPLED_CONDUCTOR"), data=data, n=4))
     sel.set_boundary_condition(system, "A_z", 0.0, boundary=[1, 2, 3, 4])
     sel.set_point_load(system, "AMPS", current, material=2)
@@ -130,7 +131,7 @@ def test_errors():
         sel.set_dof_value(system, "A", 1.0, material=2)
     system.close()
     data = {"materials": {"1": {"mur": 1.0, "rho": RHO}, "2": {"mur": 1.0, "rho": RHO}}}
-    model = cartesian_model(3, 8, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=2)
+    model = cartesian_model(3, AV(dim=3), domains=("SOLID_CONDUCTOR",) * 2, data=data, n=2)
     sel.select_position(model, 0, (-1e-9, 1e-9), location="vertex")
     with pytest.raises(ModelError, match="at the selected vertices, not material="):
         sel.set_point_load(model, "AMPS", 1.0, material=2)
@@ -145,7 +146,7 @@ def test_t_fixed_on_the_conductor_in_a_static_step():
     a transient step converges."""
     H0 = 1.0e3
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
-    system = LinearSystem("Elem12", order=1)
+    system = LinearSystem(TPhi(dim=3), order=1)
     system.load_model(cartesian_model(3, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2))
     sel.set_boundary_condition(system, "PHI", lambda x: -H0 * x[:, 2], boundary=[1, 2, 3, 4, 5, 6])
     sel.select_attribute(system, 2)
@@ -166,7 +167,7 @@ def test_a_vertex_gauge_and_element_values():
     """Edge A-V, a conductor (x < 0.5): V = 0 at one vertex of the conductor (location="vertex", the old point gauge)
     in a transient step; then V fixed to a function on the conductor's elements: its interpolation at their nodes."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
-    system = LinearSystem("Elem8", order=1)
+    system = LinearSystem(AV(dim=3), order=1)
     system.load_model(cartesian_model(3, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2))
     sel.set_boundary_condition(system, "A", lambda x: np.stack([-x[:, 1], x[:, 0], 0 * x[:, 0]], axis=1),
                                boundary=[1, 2, 3, 4, 5, 6])
@@ -190,7 +191,7 @@ def test_a_vertex_gauge_and_element_values():
 
 def test_dof_value_errors():
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
-    model = cartesian_model(3, 8, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2)
+    model = cartesian_model(3, AV(dim=3), domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2)
     sel.select_all(model)
     with pytest.raises(ModelError, match="H1 fields"):
         sel.set_dof_value(model, "A", [0.0, 0.0, 0.0], location="vertex")
@@ -212,7 +213,7 @@ def test_dof_value_errors():
 def test_dof_values_from_a_grid_function():
     """location="elem" with a grid function of the field's space: its DOFs on the elements' closure."""
     data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": RHO}}}
-    model = cartesian_model(3, 8, domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2)
+    model = cartesian_model(3, AV(dim=3), domains=("NON_CONDUCTING", "SOLID_CONDUCTOR"), data=data, n=2)
     block = model._layout.block("A")
     gf = mfem.ParGridFunction(block.fes)
     gf.GetDataArray()[:] = np.arange(gf.Size(), dtype=float) + 1.0

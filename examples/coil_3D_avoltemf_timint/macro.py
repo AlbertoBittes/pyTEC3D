@@ -5,7 +5,7 @@
 # What this example shows
 # -----------------------
 # The analysis of coil_3D_avoltemf (read that macro first: the script is the same) with the formulation
-# AV(dim=3, time_integrated=True) = Elem11. In it
+# AV(dim=3, time_integrated=True). In it
 # every electric unknown is a time integral, so that all the electric terms are in the damping matrix C and the coupled
 # system is symmetric:
 #   * the coil: its unknown ICOIL is the time integral of its current [A s] (the charge through it), its voltage
@@ -22,7 +22,7 @@
 # Azimuthal(axis=Y) of coil_3D_avoltemf; it works for a coil of any shape.
 #
 # Geometry, mesh, materials, boundary conditions: as coil_3D_avoltemf (30 degree sector about y; coil 23, passive ring
-# 24, air 21). Formulation: AV(dim=3, time_integrated=True) = Elem11 (edge A, with the time-integrated V and ICOIL),
+# 24, air 21). Formulation: AV(dim=3, time_integrated=True) (edge A, with the time-integrated V and ICOIL),
 # order 1.
 # Loads and time history (theta = 1, dt = 1e-3 s): step 1 the coil current 100 A; step 2 the terminal voltage 10 kV.
 # Results: output/coil_3D_avoltemf_timint (ParaView), coil_3D_avoltemf_timint.log.

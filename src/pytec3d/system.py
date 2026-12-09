@@ -15,8 +15,8 @@ A typical analysis::
 
 ``LinearSystem`` solves the linear formulations; ``NonlinearSystem`` Newton's method on the nonlinear laws of the model
 data. Both take the formulation - a named one of :mod:`pytec3d.formulations` (``AV(dim=3)``: 3D A-V with edge A,
-``AV(dim=2, axisymmetric=True)``, ``TPhi(dim=3)``, ``ReducedPhi()``, ...), or an element type of the library
-(``"Elem8"`` or 8) -, the ``order`` of the finite elements, ``out_of_plane_length`` (``lz`` of
+``AV(dim=2, axisymmetric=True)``, ``TPhi(dim=3)``, ``ReducedPhi()``, ...), or a weak form of one's own
+(pytec3d.weakform) -, the ``order`` of the finite elements, ``out_of_plane_length`` (``lz`` of
 the 2D formulations: the length of a planar model, the fraction of the revolution of an axisymmetric one) and the
 options of the solves.
 
@@ -83,11 +83,12 @@ from ._newton import OutputRates, Residual
 from ._quadrature import Quadrature
 from ._run_log import RunLog, SolveInfo, StepReport
 from ._time_scheme import TimeScheme
-from .errors import LibraryError, ModelError, SolveError
+from .errors import ModelError, SolveError
 from .formulations import Formulation
 from .model import Model
 from .transient import History, Scheme
 from .transient import times as _times
+from .weakform import WeakForm
 
 #: The log of the systems.
 LOGGER = Log.get("pytec3d.system")
@@ -106,7 +107,7 @@ class System:
     DEFAULT_TIME_STEP: ClassVar[dict[str, Any]] = {"time": 1.0, "transient_effects": True, "theta": 1.0, "beta": 0.25,
                                                    "gamma": 0.5}
 
-    def __init__(self, formulation: Formulation | str | int | _library.ElementType, order: int = 1,
+    def __init__(self, formulation: Formulation | WeakForm | _library.ElementType, order: int = 1,
                  out_of_plane_length: float = 1.0,
                  quadrature_order: int | None = None, rel_tol: float = 1e-12, max_iter: int = 2000,
                  print_level: int = 0, extrapolate: bool | None = None, log_file: bool | str | os.PathLike = True,
@@ -115,7 +116,7 @@ class System:
 
         Args:
             formulation: The formulation (pytec3d.formulations: ``AV(dim=3)``, ``TPhi(dim=2, axisymmetric=True)``,
-                ...), or an element type of the library (``"Elem8"`` or 8).
+                ...), or a weak form (pytec3d.weakform.WeakForm).
             order: The order of the finite elements.
             out_of_plane_length: ``lz`` of the 2D formulations (the length of a planar model, the fraction of the
                 revolution of an axisymmetric one).
@@ -205,11 +206,8 @@ class System:
 
     @property
     def formulation(self) -> Formulation | None:
-        """The named formulation of the system (pytec3d.formulations; None: an element type without one)."""
-        try:
-            return Formulation.of(self.element_type)
-        except LibraryError:
-            return None
+        """The named formulation of the system (pytec3d.formulations; None: a weak form of its own)."""
+        return self.element_type.formulation
 
     @property
     def log_file(self) -> Path | None:
@@ -1365,7 +1363,7 @@ class NonlinearSystem(System):
     #: quarter to a third of the iterations elsewhere
     EXTRAPOLATE: ClassVar[bool] = False
 
-    def __init__(self, formulation: Formulation | str | int | _library.ElementType, order: int = 1,
+    def __init__(self, formulation: Formulation | WeakForm | _library.ElementType, order: int = 1,
                  out_of_plane_length: float = 1.0,
                  newton_rel_tol: float = 1e-10, newton_abs_tol: float = 0.0, newton_max_iter: int = 20,
                  newton_line_search: int = 0, **kwargs: Any) -> None:

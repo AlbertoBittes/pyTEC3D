@@ -9,6 +9,7 @@ from fem_models import element_centres
 from pytec3d import selection as sel
 from pytec3d._mfem import MPI, mfem
 from pytec3d.errors import LayoutError
+from pytec3d.formulations import TPhi
 from pytec3d.model import Model
 from pytec3d.system import LinearSystem
 
@@ -48,7 +49,7 @@ def _ring_model(side_z=0.5):
 
 
 def _system(model):
-    system = LinearSystem("Elem12", order=1)
+    system = LinearSystem(TPhi(dim=3), order=1)
     system.load_model(model)
     sel.set_boundary_condition(system, "T", 0.0, boundary=40)
     sel.set_boundary_condition(system, "PHI", 0.0, boundary=1)
@@ -107,7 +108,7 @@ def test_voltage_drive():
 def test_a_cut_needs_its_side():
     mesh = _ring_model()
     mesh._cuts.clear()
-    system = LinearSystem("Elem12", order=1)
+    system = LinearSystem(TPhi(dim=3), order=1)
     with pytest.raises(LayoutError, match="no side"):
         system.load_model(mesh)
         _ = system.layout

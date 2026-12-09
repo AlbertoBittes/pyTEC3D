@@ -106,7 +106,7 @@ a few named formulations with options, e.g. `AV(dim=3)`, `AV(dim=2, axisymmetric
   the strings `"Elem8"` / indices stay accepted (the benchmark harness, old scripts). `System.formulation` gives the
   named formulation (None for a type without one); the run log prints `AV(...) = Elem8: description`; the generated
   element-library page has a Formulation row per type.
-- All the examples use the named formulations; their comments give both (`AV(dim=3) = Elem8`).
+- All the examples use the named formulations. (Superseded by step 12: no element type numbers at all.)
 
 ## 4. Selections as values (done)
 
@@ -342,6 +342,53 @@ stock integrator) stays; only the front end changes. Last, once the formulations
   laws bound by type name do not attach to a new formulation (nonlinear_laws.json lists types by name).
 - Tested: Elem13 rebuilt term by term equals its JSON definition; a new electrostatics formulation (H1 V, eps grad V
   . grad v) gives the exact uniform field; a library type extended without touching the library's copy.
+
+## 12. The formulations in Python, no JSON (done, 2026-12-09)
+
+The JSON element library (`element_library/*.json`: domains, fields, element types, nonlinear laws) and its parser
+are gone: each formulation is a Python function of its options built with the weak form builder, the laws are
+Python objects the formulations list, the domains and fields are enums.
+
+### Decisions (2026-12-09, taken autonomously; to review)
+
+- `pytec3d/formulations/` is a package: `AV`, `TPhi`, `ReducedPhi` keep their API; `_av.py`, `_tphi.py`,
+  `_reduced_phi.py` each write ONE function of the formulation's options (2D/3D, axisymmetric, time-integrated are
+  `if`s in it, not inherited copies). `Formulation.weak_form()` returns a new WeakForm (a copy to change),
+  `.element_type` the built ElementType (cached per formulation value), `.laws` the laws it accepts,
+  `Formulation.shipped()` the ten valid combinations (a GUI's list).
+- Equivalence: before deleting the JSON, the ten Python-built types were compared with the JSON-parsed ones field by
+  field (parameters, expressions, fields, kernels, expanded terms with their coefficient texts, outputs, law inputs,
+  fluxes, point loads, laws): identical. Examples unchanged, tests unchanged in substance, simple suite rerun.
+- Names: `ElementType.name` is `str(formulation)` (`"AV(dim=3)"`, `"AV(dim=2, axisymmetric=True)"`,
+  `"ReducedPhi()"`: the non-default options, dim always). `ElementType.index` removed; `ElementType.formulation`
+  (None for a weak form of one's own) replaces the `Formulation.TYPES` table. `"Elem8"` / `8` are no longer accepted
+  anywhere (systems, `Model._load`): a LibraryError says what to pass. The benchmark harness and macros use `AV(...)`.
+- `pytec3d.domains`: `Domain` and `Field` are `StrEnum`s (members compare equal to their names, so the model data
+  and the materials' strings still work); `Domain.of(index)` keeps the old integer domains of model data;
+  `Field.rank`. Materials' `DOMAIN` are `Domain` members. A weak form may use a physical field of its own with
+  `rank=` (a temperature, a tensor): the enum is the vocabulary of the shipped physics, not a closed list.
+- `pytec3d.formulations.laws`: `NonlinearLaw(name, input, curve, coefficients={name: Replacement(secant, tangent)},
+  expressions, inputs, curves, description)`, `Curve(x, y, args)`; `LAWS` keeps the old order (a model data law
+  `type` may be an index). Laws attach to formulations (`wf.law(BH_CURVE)`), not formulations to laws by type name:
+  `LawBinding.element_types` gone. The builder checks each law: a coefficient to replace, the `<c>_t` tangent
+  expression if the law has a tangent, its inputs output fields. The old "a law without type list attaches to
+  every type with its coefficient" rule is gone: a weak form of one's own lists its laws (a copy keeps them).
+  `materials.Law(type=...)` takes the law object or its name.
+- The builder (`weakform._Builder`, the old Parser's checks and expansion) reads typed declarations
+  (`ParameterSpec`, `ExpressionSpec`, `FieldSpec`, `KernelSpec`, `OutputSpec`, `FluxSpec`) - no dict format, no
+  `"nu[][]"` rank suffixes, no `inherits`. Kernel operands are `Operand` objects (a string only as a field's
+  name); output fields stay text (`"nu @ curl(A) - nu_br"`, `dt(...)`): an expression language like the
+  coefficients - the step 3 below would replace both. `_library.py` keeps the vocabulary, the logical objects and
+  `Library.element_type(formulation | WeakForm | ElementType)`.
+- `WeakForm` API: `copy(name)`, `remove(form)`, redefining an expression/field/output replaces it, `law(...)`,
+  `output(name, value, by_domain={Domain: text}, domains=)`, `law_input(name, by_domain)`, `point_load(...,
+  quantity=)`. The systems take a WeakForm directly (`LinearSystem(wf, order=2)`).
+- `resources/model_data.json` deleted (an unused sample); the model data dict stays as the model files' format
+  (`Material.to_data` / `from_data`), the user writes material objects.
+- Run log: "Formulation: AV(dim=3): description". The docs page (user_manual/element_library.rst, "Formulations")
+  is generated from `Formulation.shipped()` and `LAWS`.
+- Open (step 3): expression objects instead of NumPy strings, for derived tangents (dH/dB of the curve) and output
+  fields as operand objects.
 
 ## 11. More of MFEM (adaptivity done; the rest open)
 

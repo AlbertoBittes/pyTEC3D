@@ -33,7 +33,7 @@
 #   * 23: CIRCUIT_COUPLED_CONDUCTOR, mur = 1, rho = 1e-7 active ring: A_z + its terminal voltage V
 #   * 24: SOLID_CONDUCTOR, mur = 1, rho = 1e-8          passive ring: in 2D a closed, shorted massive conductor
 #
-# Formulation: AV(dim=2, axisymmetric=True) = Elem1 (2D axisymmetric A-V: A_z the hoop component of the vector
+# Formulation: AV(dim=2, axisymmetric=True) (2D axisymmetric A-V: A_z the hoop component of the vector
 # potential - pyTEC3D's z is -phi -, the voltage V of the circuit-coupled conductors), order 2, the full revolution
 # (out_of_plane_length = 1: the fraction of the 2 pi r of each point).
 #

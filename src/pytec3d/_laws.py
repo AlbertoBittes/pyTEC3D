@@ -1,4 +1,4 @@
-"""Nonlinear laws (``nonlinear_laws.json``) on a model: solution-dependent coefficients at the quadrature points.
+"""Nonlinear laws (pytec3d.formulations.laws) on a model: solution-dependent coefficients at the quadrature points.
 
 A law of a material (model data ``nonlinear_laws``: per MATERIAL id, the law's ``type`` and its curve tables)
 replaces coefficients of the formulation (nu, mu, sigma, rho, ...) on the regions of the material: its secant S(x)
@@ -7,7 +7,7 @@ curves, written ``<coefficient>`` and ``<coefficient>_t`` (the tangent kernels u
 from a material.
 
 * Selection (``LawSelection.of_model``): the regions of the material where the formulation defines a replaced
-  coefficient in the material's domain (the formulation listed by the law, if it lists its element types).
+  coefficient in the material's domain (a law the formulation does not accept is ignored).
 * Registration (``Laws(model, coefficients)``, before the forms are built): every replaced coefficient becomes a point
   override of the coefficients (Coefficients.set_override) on its regions - one array per coefficient, shared by the
   laws replacing it on different regions -, so every coefficient depending on it is a point value.
@@ -15,7 +15,7 @@ from a material.
   the law's expressions compiled by numba (``curve.value(x)`` / ``curve.slope(x)``: piecewise linear tables extended
   by their end segments), written in place into the override arrays; the coefficients' update follows.
 
-Curves (the model data entry of a law, by the keys of its curve in nonlinear_laws.json), as on pyTEC3D 0.5:
+Curves (the model data entry of a law, by the keys of its curves: NonlinearLaw.curve), as on pyTEC3D 0.5:
 
 * points: ``"<x>": [...], "<y>": [...]``, piecewise linear, extended by the end segments;
 * a table (a curve with an argument, ``"args"``: ``power_law_jb``'s E(J, Bt)): ``"<x>": [...]``, ``"<arg>": [...]``
@@ -38,6 +38,7 @@ from ._coefficients import Coefficients
 from ._jit import JitCache
 from ._outputs import Outputs
 from .errors import ModelError
+from .formulations.laws import LAWS, Curve, NonlinearLaw
 from .model import Model, Region
 
 
@@ -45,10 +46,10 @@ from .model import Model, Region
 class LawSelection:
     """A law of the model data on the regions of one material."""
 
-    #: The law's name in nonlinear_laws.json (``bh_curve``).
+    #: The law's name (``bh_curve``).
     name: str
-    #: Its definition in nonlinear_laws.json (inputs, curves, coefficients, expressions).
-    definition: dict[str, Any]
+    #: The law (inputs, curves, coefficients, expressions).
+    law: NonlinearLaw
     #: Its entry in the model data (the type and the curve tables).
     entry: dict[str, Any]
     #: The MATERIAL id.
@@ -74,44 +75,42 @@ class LawSelection:
             ModelError: If a law is unknown, or a curve has more than one argument.
         """
         data = model.data.get("nonlinear_laws") or {}
-        definitions = _library.Library.json("nonlinear_laws.json")["nonlinear_laws"]
-        names = list(definitions)
-        bindings = _library.Library.law_bindings()
+        names = list(LAWS)
         et = model.element_type
+        accepted = {law.name for law in et.laws}
         out: dict[tuple[str, int], LawSelection] = {}
         for mid, entries in data.items():
             for entry in entries if isinstance(entries, (list, tuple)) else [entries]:
                 t = entry["type"]
                 name = names[t] if isinstance(t, int) else t
-                if name not in definitions:
+                law = next((x for x in et.laws if x.name == name), None) or LAWS.get(name)
+                if law is None:
                     raise ModelError(f"nonlinear_laws[{mid}]: unknown law {t!r}")
-                d, b = definitions[name], bindings[name]
-                for spec in [d.get("curve") or {}, *d.get("curves", {}).values()]:
-                    if len(spec.get("args", [])) > 1:
+                for spec in law.all_curves.values():
+                    if len(spec.args) > 1:
                         raise ModelError(f"law {name}: curves with more than one argument are not supported")
-                if b.element_types is not None and et.name not in b.element_types:
+                if name not in accepted:
                     continue
                 for r in model._regions:
                     if r.material != int(mid):
                         continue
-                    present = {c: tangent for c, tangent in b.coefficients.items()
+                    present = {c: tangent for c, tangent in law.tangents.items()
                                if (c in et.expressions and r.domain in et.expressions[c].domains)
                                or (c not in et.expressions and c in et.parameters
                                    and r.domain in et.parameters[c].domains)}
                     if present:
-                        out.setdefault((name, int(mid)), cls(name, d, entry, int(mid), et, present)).regions.append(r)
+                        out.setdefault((name, int(mid)), cls(name, law, entry, int(mid), et, present)).regions.append(r)
         return list(out.values())
 
     @property
     def inputs(self) -> list[str]:
         """The output fields the law reads: its input, then its other inputs."""
-        return [self.definition["input"], *self.definition.get("inputs", [])]
+        return list(self.law.all_inputs)
 
     @property
-    def curves(self) -> dict[str, dict[str, Any]]:
-        """The curves of the law, by name (``curve`` for its single curve): their keys in the model data entry."""
-        d = self.definition
-        return {**({"curve": d["curve"]} if d.get("curve") else {}), **d.get("curves", {})}
+    def curves(self) -> dict[str, Curve]:
+        """The curves of the law, by name (``curve`` its main one): their keys in the model data entry."""
+        return self.law.all_curves
 
     def curve(self, name: str) -> tuple[str, list[np.ndarray]]:
         """A curve of the law in its model data entry.
@@ -129,7 +128,7 @@ class LawSelection:
         """
         spec = self.curves[name]
         where = f"law {self.name} of MATERIAL {self.material}"
-        x_key, y_key, args = spec["x"], spec["y"], list(spec.get("args", []))
+        x_key, y_key, args = spec.x, spec.y, list(spec.args)
         entry = self.entry
         if y_key not in entry:
             raise ModelError(f"{where}: the curve '{y_key}' is missing")
@@ -282,11 +281,10 @@ def _table_slope(xs, ps, ys, x, p):
         Returns:
             ``run(out, *inputs, *curve arrays, *constants)``, setting ``out[i]`` to the value at point i.
         """
-        d = sel.definition
-        spec = {_library.Library.key(k)[0]: v for k, v in d["coefficients"].items()}[coefficient]
-        text = spec.get(kind) or spec["secant"]
+        law = sel.law
+        text = law.coefficients[coefficient].text(kind)
         forms = {cv: sel.curve(cv)[0] for cv in sel.curves}
-        analytic = tuple((cv, sel.entry[s["y"]], sel.entry["d" + s["y"]]) for cv, s in sel.curves.items()
+        analytic = tuple((cv, sel.entry[s.y], sel.entry["d" + s.y]) for cv, s in sel.curves.items()
                          if forms[cv] == "analytic")
         constants = list(sel.etype.constants)
         key = (sel.name, coefficient, kind, tuple(constants), tuple(forms.items()), analytic)
@@ -309,7 +307,7 @@ def _table_slope(xs, ps, ys, x, p):
         source = [f"pi = {float(np.pi)!r}", "I = np.eye(3)", cls._CURVE_SOURCE]
         for cv, value, slope in analytic:   # the analytic curves: functions of the curve's variables
             spec_cv = sel.curves[cv]
-            variables = ", ".join([spec_cv["x"], *spec_cv.get("args", [])])
+            variables = ", ".join([spec_cv.x, *spec_cv.args])
             for part, expression in (("value", value), ("slope", slope)):
                 # (the functions of the analytic syntax as locals: the names of the law's module stay free)
                 names = "".join(f"    {n} = {cls._ANALYTIC_SOURCE[n]}\n" for n in cls._ANALYTIC_SOURCE
@@ -318,7 +316,7 @@ def _table_slope(xs, ps, ys, x, p):
                 source.append(f"{JitCache.DECORATOR}\ndef _analytic_{cv}_{part}({variables}):\n"
                               f"    mu0 = {mu0!r}\n{names}    return {python}\n")
         source += [JitCache.DECORATOR, f"def _f({', '.join(args)}):"]
-        source += [f"    {name} = {code(expr)}" for name, expr in d.get("expressions", {}).items()]
+        source += [f"    {name} = {code(expr)}" for name, expr in law.expressions.items()]
         source.append(f"    return {code(text)}")
         n_in = len(sel.inputs)
         params = [f"a{k}" for k in range(len(args))]
