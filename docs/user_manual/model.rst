@@ -1,94 +1,99 @@
 The model
 =========
 
-A :class:`~pytec3d.model.Model` is an MFEM mesh, the material of each element, named element arrays and its materials (stored as the
-model data).
+A :class:`~pytec3d.Model` is an MFEM mesh and its materials. It is plain data: ``model.mesh`` (an ``mfem.Mesh``, a
+``ParMesh`` once a system distributed it) and ``model.materials`` (a dict, the material of each attribute).
 
 Model files
 -----------
 
-The model files are one MFEM data collection (``<name>_000000.mfem_root`` and a folder): the mesh with its attributes,
-boundary elements and attribute sets, the element arrays and the model data. ``Model.read(path)`` reads them,
-``model.write(stem)`` writes them; VisIt and GLVis open them.
+``Model.read(path)`` reads any mesh MFEM reads (``.mesh``, VTU, Gmsh ``.msh``, ...); every element's attribute is its
+material (the VTU cell data ``material``, the Gmsh physical group). ``model.write(path)`` saves the mesh in MFEM's
+format with its attributes, boundary elements and named attribute sets; the materials are not saved: the script gives
+them. ``Model(mesh)`` wraps an MFEM mesh made in a script.
 
-Other formats are converted (``python -m pytec3d.convert`` or ``pytec3d-convert``): an ANSYS ``.cdb`` to VTU, a VTU or
-Gmsh mesh to the model files - the mesh, the material of each element (the VTU cell data ``material``, the Gmsh
-physical group) and the element components as element arrays. A model can also be made in a script from an MFEM mesh:
-``Model(mesh, data, materials=...)``.
+Other formats are converted with ``pytec3d-convert`` (or ``python -m pytec3d.convert``): an ANSYS ``.cdb`` to VTU (the
+material ids as the cell data ``material``, the components as cell and point data), a VTU or Gmsh mesh to an MFEM
+``.mesh``. Only the mesh and the materials are converted: the analysis gives the rest.
+
+``Model.read(path, nonconforming=True)`` makes the mesh non-conforming, for the local refinement of hexahedra and
+quadrilaterals (``model.refine``, ``system.adapt``: :doc:`system`).
 
 Materials
 ---------
 
-Every element has one material, its MFEM attribute (an integer >= 1). The materials are typed objects
-(:mod:`pytec3d.materials`), given to the material ids before the model is loaded:
+Every element has one attribute (an integer >= 1): its material. ``model.materials`` gives the material of each
+attribute; an attribute without one is ``NON_CONDUCTING`` with no properties.
 
 .. code-block:: python
 
-   from pytec3d.geometry import Y
-   from pytec3d.materials import Azimuthal, BHCurve, Coil, Conductor, MagneticMaterial, Material
+   import numpy as np
+   from pytec3d import Curve, CutLayer, Domain, Field, Material, NonlinearLaw, StrandedCoil
 
-   model.assign({
-       AIR: Material(),
-       IRON: MagneticMaterial(mu_r=1000.0, bh=BHCurve(h, b)),
-       PASSIVE: Conductor(rho=2e-8),
-       COIL: Coil(turns=2000, cross_section=0.04, resistance=20.0, volume=0.126, symmetry=12,
-                  direction=Azimuthal(axis=Y)),
-   })
-   model.material(PASSIVE)            # -> Conductor(mu_r=1.0, orientation=None, rho=2e-08, law=None)
+   air = Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
+   copper = Material(Domain.SOLID_CONDUCTOR, {"mur": np.eye(3), "rho": 1.7e-8 * np.eye(3)})
+   magnet = Material(Domain.HARD_MAGNETIC, {"mur": 1.05 * np.eye(3), "M": [0.0, 0.0, 9e5]})
+   iron = Material(Domain.SOFT_MAGNETIC, {"mur": np.eye(3)},
+                   [NonlinearLaw("nu", [Field.B], Curve(axes=(b,), values=h))])
+   model.materials = {AIR: air, RING: copper, MAGNET: magnet, IRON: iron}
+   model.materials[RING].properties["rho"] = 2e-8 * np.eye(3)    # (plain data: change it before the system)
 
-They are validated when built (a conductor needs ``rho``, a coil positive turns, ...). One class per domain:
+* ``domain``: a :class:`~pytec3d.Domain` - air (``NON_CONDUCTING``), iron (``SOFT_MAGNETIC``), magnets
+  (``HARD_MAGNETIC``), windings (``STRANDED_CONDUCTOR`` with an imposed Js, ``STRANDED_COIL`` with a current unknown),
+  massive conductors (``SOLID_CONDUCTOR``, 2D ``CIRCUIT_COUPLED_CONDUCTOR``), the cut layers of T-phi (``CUT_LAYER``).
+* ``properties``: by the names the formulation reads (:doc:`element_library`): ``mur``, ``rho`` (3 x 3 tensors),
+  ``M`` (a 3-vector), ``turns``, ... There are no defaults: a property a coefficient of the formulation reads on the
+  material's domain must be given, or building the system raises a :class:`~pytec3d.errors.ModelError` - except the
+  formulation's optional ones (the magnetization ``M`` of the conductors: 0).
+* ``laws``: the nonlinear laws (:doc:`nonlinear`), used by a :class:`~pytec3d.NonlinearSystem`.
 
-.. list-table::
-   :widths: 25 30 45
+Constitutive law: B = mu0 mur H + mu0 M; ``M`` is the remanent magnetization (A/m), in ``HARD_MAGNETIC`` (required)
+and in the conductors of each formulation (optional).
 
-   * - ``Material``
-     - ``NON_CONDUCTING``
-     - air, insulators: no current
-   * - ``MagneticMaterial``
-     - ``SOFT_MAGNETIC``
-     - iron: ``mu_r``, a B-H curve ``bh`` (``BHCurve(h, b)``: the formulation picks its law, of nu or of mu)
-   * - ``Magnet``
-     - ``HARD_MAGNETIC``
-     - a permanent magnet: ``magnetization`` (A/m)
-   * - ``Winding``
-     - ``STRANDED_CONDUCTOR``
-     - a winding with an imposed current density: the element load ``Js``
-   * - ``Conductor``
-     - ``SOLID_CONDUCTOR``
-     - a massive conductor: eddy currents (``rho``; ``law``: e.g. ``Law("power_law", {"J": j, "E": e})``)
-   * - ``TerminalConductor``
-     - ``CIRCUIT_COUPLED_CONDUCTOR``
-     - 2D: a massive conductor with a terminal, the scalar unknown ``V`` of its material
-   * - ``Coil``
-     - ``STRANDED_COIL``
-     - a winding fed through its terminals: the scalar unknown ``ICOIL`` (its current) of its material
-   * - ``CutLayer``
-     - ``CUT_LAYER``
-     - T-phi: the cut of a multiply connected conductor (:doc:`circuits_and_cuts`)
+Properties as functions of the points
+-------------------------------------
 
-Every material has ``mu_r`` (a number, a diagonal of three, or a 3x3 tensor) and an ``orientation``: the frame of its
-vector and tensor properties and of its elements' loads (:doc:`frames_and_periodicity`). A nonlinear law needs a
-``NonlinearSystem``.
+A property may be a function of the points ``f(x)``, x of shape (n, 3), giving one value per point - (n,), (n, 3) or
+(n, 3, 3). It is evaluated once at the quadrature points of the material. This is how a material is given in a local
+frame (laminations along the azimuth, a radially magnetized magnet), in a few lines of NumPy:
 
-The model data
-~~~~~~~~~~~~~~
+.. code-block:: python
 
-The materials are stored, and saved in the model files, as the model data: ``materials`` (per id, a dict of
-properties: ``domain``, ``mur``, ``rho``, ``M``, ``turns``, ``T``, ``orientation``, ...) and ``nonlinear_laws`` (per
-id, the entries of its law: ``{"type": "bh_curve", "H": [...], "B": [...]}``). ``model.assign`` writes it,
-``model.material(id)`` reads it back; it can be given directly too (``model.data = Model.check_data({...})``, as
-read from JSON).
+   def radial_magnetization(x):
+       r = np.hypot(x[:, 0], x[:, 1])
+       return 9e5 * np.stack([x[:, 0] / r, x[:, 1] / r, np.zeros(len(x))], axis=1)
 
-Element arrays
+   magnet = Material(Domain.HARD_MAGNETIC, {"mur": np.eye(3), "M": radial_magnetization})
+
+Stranded coils
 --------------
 
-Named arrays of one value or vector per element (``model.add_array(name, values, ncomp)``, ``model.array(name)``: a
-NumPy view), saved with the model: element components, element data. The element loads of a formulation (``Js``) are
-element arrays too, set on sets of elements (:doc:`conditions_and_loads`).
+A :class:`~pytec3d.StrandedCoil` is a material of domain ``STRANDED_COIL``: a winding whose current ``ICOIL`` is an
+unknown. Properties: ``turns``, ``cross_section`` (m2), ``resistance`` (Ohm, of the whole coil), ``symmetry`` (the
+whole coil / the modelled part), ``volume`` (3D) or ``radius`` (2D axisymmetric); in 2D ``T``, its direction (``(0, 0,
+1)``: out of plane; axisymmetric: z is -phi).
+
+In 3D the system computes the current direction from the coil's shape when it is built: an electrokinetic solve on the
+coil between two electrodes (``entry``, ``exit``: an open coil) or through a ``cut`` (a closed coil). They are the
+names of boundary attribute sets, generated and named by the script:
+
+.. code-block:: python
+
+   below = model.select(attribute=COIL) & model.select(where=lambda p: np.arctan2(-p[:, 2], p[:, 0]) < CUT_ANGLE)
+   across = model.select(where=lambda p: np.abs(np.arctan2(-p[:, 2], p[:, 0]) - CUT_ANGLE) < 1e-5, kind="vertices")
+   model.generate_boundary(40, across, outward_from=below)    # the cut faces, oriented outward from 'below'
+   model.add_set("cut", [40], boundary=True)
+   coil = StrandedCoil(cut="cut")
+
+Cut layers
+----------
+
+A :class:`~pytec3d.CutLayer` (T-phi) is a layer of elements spanning the hole of a multiply connected conductor; its
+loop current ``ICUT`` is an unknown. ``side`` names the boundary attribute set on one face of the layer
+(:doc:`circuits_and_cuts`).
 
 Refinement
 ----------
 
-``model.refine(elements)`` refines the mesh in place (all or the given elements, non-conforming by default), carrying
-the element arrays (MFEM's transfer operators), the attributes and the boundary elements; the selection is cleared, and
-a system is made again.
+``model.refine(elements=None)`` refines the mesh (all, or a selection of elements; attributes inherited). Build the
+system again afterwards (``system.adapt`` does it: :doc:`system`).

@@ -1,4 +1,4 @@
-"""Materials: what a region is made of - its domain, its properties and its nonlinear laws.
+"""Materials: what a region is made of - its domain, its properties and its nonlinear laws::
 
     from pytec3d import Curve, Domain, Field, Material, NonlinearLaw, StrandedCoil
 
@@ -77,13 +77,13 @@ class NonlinearLaw:
       properties of the material by name ("M");
     * ``variables``: a NumPy function of the inputs (in their order; a field (n, 3), a property as given or per point)
       giving the list of the curve's variables, vectors (n, 3); None: the inputs themselves;
-    * ``curve``: y of the variables' magnitudes; x = |v|, v the first variable (the secant and the tangent along it;
+    * ``curve``: y of the variables' magnitudes; ``x = |v|``, v the first variable (the secant and the tangent along it;
       the tangent takes v as varying like the coefficient's field: the field plus a constant).
 
-    ``("nu", [Field.B])``: |H|(|B|) in A; a magnet in A: ``("nu", [Field.B, "M"], curve, lambda B, M: [B - MU0 * M])``,
-    the reversible |H|(|B - mu0 M|) (H = nu (B - mu0 M)); ``("mu", [Field.H])``: |B|(|H|) in the scalar potentials (B =
-    mu H + mu0 M); ``("rho", [Field.JT, Field.B])``: |E|(|J|, |B|) in T-PHI; ``("sigma", [Field.E])``: |J|(|E|) in 3D
-    A-V."""
+    ``("nu", [Field.B])``: ``|H|(|B|)`` in A; a magnet in A: ``("nu", [Field.B, "M"], curve, lambda B, M: [B - MU0 *
+    M])``, the reversible ``|H|(|B - mu0 M|)`` (H = nu (B - mu0 M)); ``("mu", [Field.H])``: ``|B|(|H|)`` in the scalar
+    potentials (B = mu H + mu0 M); ``("rho", [Field.JT, Field.B])``: ``|E|(|J|, |B|)`` in T-PHI; ``("sigma",
+    [Field.E])``: ``|J|(|E|)`` in 3D A-V."""
 
     coefficient: str
     inputs: list[Any]

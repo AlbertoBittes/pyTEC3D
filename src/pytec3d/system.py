@@ -28,8 +28,8 @@ The constructor distributes a serial model (MFEM's partitioning) and builds:
 An analysis::
 
     system = LinearSystem(model, AV(dim=3), circuit=None)          # (selections: made after the system)
-    system.boundary_condition(Field.A, model.select(attribute="box", kind="boundary"), [0.0, 0.0, 0.0])
-    system.body_load(Field.JS, model.select(attribute=2), lambda x, t: ...)
+    system.boundary_condition(Field.A, "box", [0.0, 0.0, 0.0])       # (attribute sets: Model.add_set)
+    system.body_load(Field.JS, "coil", lambda x, t: ...)
     for t in times:
         system.step(t)                                              # (static=True; theta=0.5: Crank-Nicolson)
         ... system.solution, system.rate, system.time, system.outputs ...
@@ -627,11 +627,11 @@ class LinearSystem:
 
     def adapt(self, fraction: float = 0.5, tolerance: float = 0.0, field: Any = F.B) -> float:
         """Estimate the error of an output field (Zienkiewicz-Zhu: per element, the distance of the field from its
-        smoothed version - its global L2 projection on continuous H1 of the order -, eta_e^2 = int_e |F - P F|^2 at the
-        quadrature points); if the global estimate, relative to ||F||, exceeds ``tolerance``, refine the elements whose
-        eta_e exceeds ``fraction`` of the largest and make this system again on the refined model: same formulation,
-        circuit, lz and settings; no loads, boundary conditions nor state (the user applies them again; the selections
-        follow the refined mesh). A static adaptive loop::
+        smoothed version - its global L2 projection on continuous H1 of the order -, ``eta_e^2 = int_e |F - P F|^2``
+        at the quadrature points); if the global estimate, relative to ``||F||``, exceeds ``tolerance``, refine the
+        elements whose eta_e exceeds ``fraction`` of the largest and make this system again on the refined model: same
+        formulation, circuit, lz and settings; no loads, boundary conditions nor state (the user applies them again; the
+        selections follow the refined mesh). A static adaptive loop::
 
             for level in range(8):
                 apply_loads(system)

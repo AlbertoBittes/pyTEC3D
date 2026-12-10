@@ -1,193 +1,108 @@
 The system
 ==========
 
-A system is an analysis: the formulation, the loaded model, the steps and the results.
-:class:`~pytec3d.system.LinearSystem` solves the linear formulations, :class:`~pytec3d.system.NonlinearSystem`
-Newton's method on the nonlinear laws of the model data; both are a :class:`~pytec3d.system.System`.
+A system is a formulation on a model: :class:`~pytec3d.LinearSystem` uses the materials' properties,
+:class:`~pytec3d.NonlinearSystem` also their nonlinear laws (Newton's method: :doc:`nonlinear`).
 
 .. code-block:: python
 
-   system = LinearSystem(AV(dim=3), order=1, rel_tol=1e-10)
-   system.load_model(model)            # or a path to the model files
-   ...
-   system.close()                      # the run summary (also at exit; or: with LinearSystem(...) as system:)
+   system = LinearSystem(model, AV(dim=3, order=1), lz=1.0, circuit=None)
 
-Formulation and order
----------------------
+Building it distributes the model (MFEM's partitioning; ``comm=``: another communicator), solves the current direction
+of the 3D stranded coils, and builds the MFEM spaces (``system.spaces``), the coefficients and the forms
+(``system.forms``). A material whose domain is not one of the formulation's, or a property a coefficient needs and the
+material lacks, raises a :class:`~pytec3d.errors.ModelError`. ``lz``: in 2D the out-of-plane length (axisymmetric:
+the fraction of the revolution).
 
-The formulation is one of :mod:`pytec3d.formulations` - a small value object naming the physics, written with the
-weak form builder (:doc:`weak_forms`) - or a weak form of one's own:
+Formulations
+------------
 
 .. list-table::
    :header-rows: 1
-   :widths: 50 50
+   :widths: 45 55
 
    * - Formulation
      - Unknowns
    * - ``AV(dim=3)``, ``AV(dim=3, time_integrated=True)``
-     - edge A; V of the conductors with terminals, ICOIL of the coils (time-integrated: their integrals)
-   * - ``AV(dim=2)``, ``AV(dim=2, time_integrated=True)``
-     - out-of-plane nodal A_z; V, ICOIL
-   * - ``AV(dim=2, axisymmetric=True)``, ``..., time_integrated=True)``
-     - the hoop A_z of the meridian plane; V, ICOIL
+     - edge A; V of the solid conductors (H1); ICOIL of the stranded coils (time-integrated: V and ICOIL integrated
+       in time)
+   * - ``AV(dim=2)``, ``AV(dim=2, axisymmetric=True)``
+     - the out-of-plane A_z (H1; axisymmetric: z = -phi); V of the circuit-coupled conductors, ICOIL (one per
+       material)
    * - ``TPhi(dim=3)``, ``TPhi(dim=2)``, ``TPhi(dim=2, axisymmetric=True)``
-     - edge T in the conductors, nodal PHI
+     - edge T in the conductors, nodal PHI everywhere, ICUT of the cut layers
    * - ``ReducedPhi()``
-     - 3D magnetostatics: nodal reduced PHI, edge source field Hs
+     - 3D magnetostatics: nodal reduced PHI, edge source field Hs of the stranded conductors
 
-.. code-block:: python
-
-   from pytec3d.formulations import AV, Formulation
-   system = LinearSystem(AV(dim=2, axisymmetric=True), order=2)
-   system.formulation                  # AV(dim=2, axisymmetric=True, time_integrated=False)
-   system.element_type.name            # 'AV(dim=2, axisymmetric=True)'
-   AV(dim=3).laws                      # (NonlinearLaw('bh_curve'), NonlinearLaw('power_law_e'))
-   Formulation.shipped()               # all of them
-
-``order`` is the order of the finite elements; ``out_of_plane_length`` the length of a planar
-2D model, or the fraction of the revolution of an axisymmetric one (1: the whole ring).
+Every formulation takes ``order=`` (any order: MFEM's collections). Their fields, properties, loads and outputs:
+:doc:`element_library`; a formulation of your own: :doc:`weak_forms`.
 
 Steps
 -----
 
-A step goes from the present time to an end time, with a time scheme of :mod:`pytec3d.transient`:
-
-.. list-table::
-   :widths: 30 70
-
-   * - ``Static()``
-     - no time derivative: a static solve at the end time
-   * - ``Theta(theta)``, ``BackwardEuler()``, ``CrankNicolson()``
-     - the theta method of the first-order formulations (theta 1: backward Euler, 1/2: Crank-Nicolson)
-   * - ``Newmark(beta, gamma)``
-     - the second-order formulations
-
-``system.step(to, scheme)`` solves one step; ``system.march(times, scheme)`` is a generator: it solves the steps to the
-given end times and yields each one, so the loop body reads the results, writes the output and changes the analysis
-data between the steps:
+``system.step(to, static=False, theta=1.0, beta=0.25, gamma=0.5)`` solves from ``system.time`` to ``to``: time order 1
+by the theta method (1: backward Euler, 1/2: Crank-Nicolson), time order 2 by Newmark's, or static (the rates zero; a
+formulation of time order 0: always). The loads and conditions take their values at ``to``. It updates
+``system.solution``, ``system.rate``, ``system.acceleration`` (per DOF field a grid function, per scalar field one value
+per instance, ``"CIRCUIT"`` the circuit's unknowns), ``system.time`` and ``system.outputs``.
 
 .. code-block:: python
 
-   from pytec3d.transient import BackwardEuler, Ramp, Sine, Static
+   system.step(0.0, static=True)                # the initial state (a magnet, a trapped field)
+   for k in range(1, 31):
+       system.step(k * 1e-3)
+       system.write("ring")
 
-   system.step(0.0, Static())                          # the initial state
-   for t in system.march(0.01 * np.arange(1, 31), BackwardEuler()):
-       system.write_output("ring")
-       print(t, system.average("ICUT", on=LAYER))
-
-Time histories
-~~~~~~~~~~~~~~
-
-The analysis data may be functions of time: ``fix``, ``load``, ``flux`` and ``point_load`` of the system, and the
-sources of a circuit (``set_current``, ``set_voltage``, ``set_source``), take a history of :mod:`pytec3d.transient`
-where they take a value. The system evaluates it at the end time of every step (the time of the unknowns of the
-implicit schemes); a later plain value given to the same command and target replaces it.
-
-.. list-table::
-   :widths: 30 70
-
-   * - ``Ramp(start, end)``, ``Step(at)``
-     - 0 to 1 linearly between two times; 0 then 1
-   * - ``Table(times, values)``
-     - piecewise linear through points (numbers or arrays)
-   * - ``Sine(amplitude, frequency, phase, offset)``
-     - a sinusoid
-   * - ``TimeFunction(f)``
-     - any ``f(t)``
-
-A history times a value scales it - a vector, or a function of the coordinates; histories add and multiply:
-
-.. code-block:: python
-
-   system.load("Js", Ramp(0.0, 1e-3) * [0.0, 0.0, 1e6], on="coil")
-   system.fix("PHI", TimeFunction(current) * (lambda p: -angle(p) / (2 * np.pi)), on=BOX)
-   circuit.set_voltage("supply", Sine(amplitude=325.0, frequency=50.0))
-
-``system.time_step`` is the record behind them (``time``, ``transient_effects``, ``theta``, ``beta``, ``gamma``):
-``step`` sets it and calls ``solve()``, which solves the step it describes.
-
-A transient step starts from the previous solution, extrapolated by its rates when ``extrapolate=True``. The
-time-integrated unknowns (``AV(..., time_integrated=True)``) have no stiffness row: a static step fixes them to zero.
+A transient step whose solve fails is halved up to ``max_bisections`` times in a row (default 0: the failure is
+raised, :class:`~pytec3d.errors.SolveError`).
 
 Time-harmonic analysis
 ----------------------
 
-``LinearSystem.solve_harmonic(frequency)`` solves the sinusoidal steady state at one frequency directly, without time
-steps: the phasors U of (K + j omega C) U = F, u(t) = Re(U e^(j omega t)). The analysis data set now are the
-amplitudes at phase 0 (a cosine): loads, fixed values (their imaginary part zero), the circuit's sources; time
-histories are not evaluated. Afterwards the state is the real part, and every result works on it:
-
-.. list-table::
-   :widths: 30 70
-
-   * - ``system.harmonic``
-     - the phasors of the unknowns (``frequency``, ``real``, ``imag``, ``iterations``); cleared by a step
-   * - ``system.set_phase(angle)``
-     - the state at ``omega t = angle`` (and its rates: a coil's EMF): values, probes, integrals, output files
-   * - ``system.phasor(quantity)``
-     - the complex phasor of a result linear in the state: ``quantity()`` read at the phases 0 and -90 degrees
-
-.. code-block:: python
-
-   for f in (1.0, 10.0, 100.0):
-       system.solve_harmonic(f)
-       current = system.phasor(lambda: system.coil(COIL).current)
-       print(f, U / current)               # the coil's impedance
-
-It is solved in real form, ``[[K, -wC], [wC, K]]``, by FGMRES with the system's own preconditioner of ``K + wC`` on
-each part (AMS, AMG, the field split); a nonlinear system has no time-harmonic solve (the laws are not linear in the
-amplitude). See the example coil_2D_harmonic.
+``system.harmonic(frequency, phase=0.0)`` solves the sinusoidal steady state u(t) = Re(U e^(j omega t)): the phasors U
+of (K - omega^2 M + j omega C) U = F, the loads and conditions at their values at ``system.time`` (phase 0). The state is
+then set at one phase angle (``solution``, ``rate``, ``outputs``); another phase at the same frequency reuses the
+phasors, so a value linear in the state has the phasor q(0) - j q(pi/2). It is solved in real form by FGMRES with the
+system's preconditioner on each part. A NonlinearSystem: a linear solve with its forms at their present state.
 
 Adaptive refinement
 -------------------
 
-``system.error_estimate(quantity="B")`` gives an error indicator per element (Zienkiewicz-Zhu: the distance of the
-field from its smoothed version, its L2 projection on the continuous H1 space); ``system.adapt(fraction)`` refines the
-elements whose indicator exceeds that fraction of the largest and returns a new system of the same formulation and
-options on the refined model, the model's analysis data carried over (boundary conditions, loads; the state starts
-from zero):
+``system.adapt(fraction=0.5, tolerance=0.0, field=Field.B)`` estimates the error of an output field (Zienkiewicz-Zhu:
+the distance of the field from its smoothed H1 projection) and, above ``tolerance``, refines the elements whose
+indicator exceeds ``fraction`` of the largest and builds the system again on the refined model (same formulation,
+circuit, settings; no loads nor state: apply them again). It returns the relative estimate:
 
 .. code-block:: python
 
-   system.step(1.0, Static())
-   for _ in range(4):
-       system = system.adapt(fraction=0.3)
-       system.step(1.0, Static())
+   for level in range(8):
+       system.boundary_condition(Field.A, "box", [0.0, 0.0, 0.0])
+       system.body_load(Field.JS, "coil", [0.0, 0.0, 1e6])
+       system.step(1.0, static=True)
+       if system.adapt(0.3, tolerance=0.01) <= 0.01:
+           break
 
-Hexahedra and quadrilaterals refine locally on a non-conforming mesh only (``Model.read(..., nonconforming=True)``).
+Hexahedra and quadrilaterals refine locally only on a non-conforming mesh (``Model.read(path, nonconforming=True)``).
 
-Options
--------
+Settings
+--------
 
-Given to the system:
+Class attributes, changed on the instance:
 
 .. list-table::
-   :widths: 30 70
+   :widths: 35 65
 
-   * - ``rel_tol``, ``max_iter``, ``print_level``
-     - the linear solves (Krylov solvers with hypre's AMG / AMS preconditioners, by field blocks)
-   * - ``quadrature_order``
-     - the order of the quadrature rules (default: from the order and the geometry)
-   * - ``extrapolate``
-     - start a transient step from the extrapolated state
-   * - ``newton_rel_tol``, ``newton_abs_tol``, ``newton_max_iter``
-     - Newton's method (``NonlinearSystem`` only): relative to the largest residual, absolute, iterations
-   * - ``newton_line_search``
-     - the most halvings of a Newton step (a backtracking line search: the step halved until the residual decreases);
-       0: full steps (``NonlinearSystem`` only)
-   * - ``log_file``, ``root_only_output``
-     - the log file of the run (True: ``<name>.log``; a path; False: none), the prints of rank 0 only
+   * - ``rel_tol`` (1e-12), ``max_iter`` (2000)
+     - the linear solves: CG with AMS (edge fields) or BoomerAMG (H1) for one field; FGMRES with the block diagonal
+       preconditioner by field otherwise (the dense block of the scalars and the circuit inverted exactly)
+   * - ``max_bisections`` (0)
+     - transient steps halved on a failed solve
+   * - ``newton_rel_tol`` (1e-10), ``newton_abs_tol`` (0), ``newton_max_iter`` (20), ``line_search`` (0)
+     - Newton's method (NonlinearSystem only, :doc:`nonlinear`)
 
-Nonlinear analyses
-------------------
+The discrete system
+-------------------
 
-``NonlinearSystem`` solves each step by Newton's method on the nonlinear laws of the model data (:doc:`model`). For
-steep laws (superconductor power laws, n = 30 - 100) an absolute residual tolerance scaled to the problem, with the
-relative one off (``newton_rel_tol=1e-30``), and the line search (``newton_line_search=16``) keep Newton converging;
-ending a power-law table with a normal-state segment bounds the tangents of overshooting iterates.
-
-Expert use
-----------
-
-The system is also the discrete system: its block layout, forms and matrices (``system.forms.matrix("K")``), state
-(``x``, ``v``, ``a``, ``time``) and the information of the last solves (``system.info``, ``system.newton_info``).
+The system is also the discrete system, for further MFEM work: ``spaces`` (ParFiniteElementSpace per field),
+``inactive`` (the true DOFs off a field's domains), ``instances``, ``forms`` (MFEM forms by (form, test, trial)),
+``assemble()`` and ``operators`` (HypreParMatrix, HypreParVector), ``solution`` / ``rate`` (grid functions).

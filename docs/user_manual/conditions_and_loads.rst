@@ -1,74 +1,64 @@
-Boundary conditions, fluxes, loads and DOF values
-=================================================
+Boundary conditions, loads and constraints
+==========================================
 
-The analysis data, set on the system once the model is loaded. It may change between the steps, and is not saved with
-the model. Later settings replace earlier ones; ``None`` removes a setting. Every method takes its target: a set
-(:doc:`selection`), an attribute set name, attribute(s), or the material of a scalar unknown (``instance=``).
+The analysis data, applied to the system once it is built; it may change between the steps and is not saved with the
+model. Each command returns a plain record (:mod:`pytec3d.loads_boundary_conditions`) and keeps it in a list of the
+system (``system.boundary_conditions``, ...). The later commands win on the DOFs they share.
 
-Fixing DOFs
------------
+.. list-table::
+   :header-rows: 1
+   :widths: 35 20 45
 
-``system.fix(field, value, on=..., instance=None, component=None)`` fixes DOFs (essential DOFs); ``system.free`` (or a
-value ``None``) frees them. What is fixed depends on the target:
+   * - Command
+     - Target
+     - What it does
+   * - ``boundary_condition(field, set, value)``
+     - boundary attribute set (a scalar unknown: an attribute set)
+     - fixes a DOF field (Dirichlet): an H1 field its value, an edge field its tangential trace (``A x n``, ``n x T``);
+       a scalar unknown (``ICOIL``, ``ICUT``, 2D ``V``) at the materials of the set
+   * - ``boundary_flux(field, set, value)``
+     - boundary attribute set
+     - a natural flux: ``K_s`` (A), ``J_in`` (3D V), ``B_in`` (PHI)
+   * - ``body_load(field, set, value)``
+     - attribute set
+     - a load per unit volume: ``Js``
+   * - ``vertex_constraint(field, selection, value)``
+     - vertices
+     - fixes an H1 field at vertices: a gauge, the ground of a floating potential
+   * - ``element_constraint(field, selection, value)``
+     - elements
+     - fixes every DOF of the elements (their closure) to a value projected on the space: ``T = 0`` in the conductors
+       of a static T-phi step, a coil as T fixed on its edges
+   * - ``vertex_load(field, selection, value)``
+     - vertices (a scalar unknown: elements)
+     - a point load: ``AMPS`` into V (3D), the 2D conductor current ``AMPS``, the coil voltage ``U``, the loop voltage
+       ``VLTG``
 
-* **boundary elements**, a boundary attribute set name, boundary attribute(s): a boundary condition, with MFEM's
-  essential DOFs at any order - an H1 field takes its value (a component: ``component=``, or ``"A_z"``), an edge (ND)
-  field its tangential trace (``A x n``, ``n x T``), an RT field its normal trace. A set of boundary elements must hold
-  whole attributes (give a surface its own attribute first);
-* **elements**: every DOF of the elements (their edges and faces too), the value projected on the field's space - ``T =
-  0`` in the conductors of a static step, freed for the transient ones; a coil as T fixed on its edges;
-* **vertices**: the vertex DOFs of an H1 field - a gauge (``V = 0`` at one vertex, ``PHI = 0`` inside a conductor),
-  one value or one per vertex;
-* ``instance=``: the scalar unknown of a material - a coil's current ``ICOIL``, a cut's ``ICUT``, the 2D ``V`` of a conductor.
+Values
+------
 
-The value is a number, a vector, or a vectorized function of the coordinates ``(n, dim) -> values``. DOFs fixed on
-elements, vertices or instances win over the boundary conditions.
+* a number or a vector (constant);
+* a Python function ``f(x)`` or ``f(x, t)`` of a point ``x`` and the time ``t``: compiled by PyMFEM's ``mfem.jit`` into
+  an MFEM coefficient (NumPy operations on the point; the globals it reads are frozen when it is compiled);
+* an MFEM coefficient (its time set by the steps);
+* on scalar unknowns, vertex constraints and vertex loads: a number or a function of time ``g(t)``.
 
-.. code-block:: python
-
-   system.fix("A", 0.0, on="box")
-   system.fix("PHI", lambda p: -h0 * p[:, 2], on=[1, 2])
-   system.fix("V", 0.0, on=system.elements.attribute(24).vertices().lowest())
-   ring = system.elements.attribute(2)
-   system.fix("PHI", 0.0, on=ring.vertices() - system.boundary.attribute(40).vertices())   # interior vertices
-
-Prefer boundary conditions on attributes to DOF values on vertices: they hold at any order.
-
-Natural boundary fluxes
------------------------
-
-``system.flux(name, value, on, total=False)`` loads the right-hand side with a flux of the formulation
-(:doc:`element_library`, *boundary fluxes*): ``J_in``, a current density entering a conductor (``total=True``: a total
-current spread over the target); ``B_in``, a flux density entering through PHI; ``K_s``, a surface current density.
-It holds on interior boundary elements too.
-
-Element loads
--------------
-
-``system.load(name, value, on, component=None)`` sets an element load of the formulation (``Js``) or an element array
-on elements (a set, an attribute set name, material(s)): one value, or one per element in increasing order. Loads are
-given in the element frames.
+The values are taken at the end of each step. In 2D the value of ``A`` and ``Js`` is the out-of-plane component.
 
 .. code-block:: python
 
-   coil = system.elements.attribute(3)
-   system.load("Js", ni * j_unit, on=coil)        # one vector per element of the coil
+   system.boundary_condition(Field.A, "far", [0.0, 0.0, 0.0])
+   system.boundary_condition(Field.PHI, "box", lambda x, t: -h0 * np.sin(w * t) * x[2])
+   system.boundary_condition(Field.ICUT, "strip", lambda t: i0 * np.sin(w * t))
+   system.body_load(Field.JS, "coil", [0.0, 0.0, 1e6])
+   system.vertex_constraint(Field.V, model.select(nearest=(0.4, 0.4, 0.0)), 0.0)
+   system.vertex_constraint(Field.PHI, model.select(attribute=RING).vertices() - surface.vertices(), 0.0)
+   system.element_constraint(Field.T, model.select(attribute=RING), [0.0, 0.0, 0.0])
 
-Point loads
------------
+Gauges and floating potentials
+------------------------------
 
-``system.point_load(name, value, on=None, instance=None)`` puts a load on DOFs (the element library's *point loads*):
-
-* at the scalar unknown of a material (``instance=``): ``U``, the terminal voltage of a stranded coil; ``AMPS``, the current
-  of a 2D circuit-coupled conductor; ``VLTG``, the voltage around a cut;
-* at vertices of an H1 field (``on=``): ``AMPS`` into ``V`` of a 3D conductor.
-
-.. code-block:: python
-
-   system.fix("ICOIL", 100.0, instance=23)          # current driven
-   system.point_load("U", None, instance=23)
-   ...
-   system.fix("ICOIL", None, instance=23)           # voltage driven
-   system.point_load("U", 1e4, instance=23)
-
-A circuit's switchable source does the same (:doc:`circuits_and_cuts`).
+The edge fields need no gauge: the system projects the right-hand side off the discrete gradients. A floating
+potential (V of a 3D conductor without a circuit) is grounded at one vertex (``vertex_constraint``). The T-phi gauges in
+a conductor: ``n x T = 0`` on its surface toward the air (a boundary condition on boundary elements generated around
+it), ``PHI = 0`` at its interior vertices.

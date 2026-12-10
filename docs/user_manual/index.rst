@@ -9,6 +9,7 @@ together.
 
    workflow
    model
+   nonlinear
    selection
    conditions_and_loads
    circuits_and_cuts

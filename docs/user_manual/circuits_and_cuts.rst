@@ -1,86 +1,75 @@
-Terminals, circuits and cuts
-============================
+Coils, circuits and cuts
+========================
 
 Scalar unknowns per material
 ----------------------------
 
-Some unknowns are one value per material (an *instance*), not a field over the mesh: the terminal voltage ``V`` of a 2D
-circuit-coupled conductor, the current ``ICOIL`` of a stranded coil, the current ``ICUT`` of a cut. They are created
-when the model is loaded, one per material of the domain that has them; they are driven by a point load at the
-instance (``AMPS``, ``U``, ``VLTG``) or fixed (``system.fix(name, value, instance=material)``), and written and read as
-output fields: one value per element, the instance's value on its elements (``system.average("ICOIL", on=material)``).
+Some unknowns are one value per material (an *instance*), not a field over the mesh: the current ``ICOIL`` of a
+stranded coil, the terminal voltage ``V`` of a 2D circuit-coupled conductor, the loop current ``ICUT`` of a cut layer.
+The system makes one per material of the domain that has them (``system.instances``). They are fixed with
+``boundary_condition(field, set, value)`` on an attribute set of those materials, loaded with ``vertex_load`` (``U``,
+``AMPS``, ``VLTG``) on a selection of their elements, or connected by a circuit. Their values:
+``system.solution[Field.ICOIL]`` (one per instance).
 
 Stranded coils
 --------------
 
-A stranded coil has one unknown, its current ``ICOIL`` (in the time-integrated types its time integral, the charge).
-Its row is its voltage equation ``R ICOIL + EMF = U``: it is driven by its current (``system.fix("ICOIL", I,
-instance=material)``), by its terminal voltage (``system.point_load("U", U, instance=material)``), or by a circuit.
-The values are those of the whole coil (its ``symmetry`` included). ``system.coil(material)`` (collective) gives its
-state: ``current``, ``linkage`` (the flux linkage, the integral of the output field ``psi_density``), ``emf`` (its
-rate, the integral of ``emf_density``), ``resistance`` and ``voltage`` (``R I + EMF``).
+A stranded coil (:class:`~pytec3d.StrandedCoil`, :doc:`model`) has one unknown, its current ``ICOIL`` (time-integrated
+formulations: its time integral). Its row is its voltage equation ``R ICOIL + EMF = U``, the values those of the whole
+coil (its ``symmetry`` included). It is driven by its current, by its terminal voltage, or by a circuit:
+
+.. code-block:: python
+
+   model.add_set("coil", [COIL])
+   system.boundary_condition(Field.ICOIL, "coil", 100.0)                     # current driven
+   system.vertex_load(Field.U, model.select(attribute=COIL), 1e4)            # or voltage driven (no condition)
+
+Its flux linkage and EMF are the integrals of the output fields ``psi_density`` and ``emf_density`` over the coil
+(:doc:`outputs`): ``system.integrate(Field.EMF_DENSITY, model.select(attribute=COIL))``.
 
 Circuits
 --------
 
 A :class:`~pytec3d.circuit.Circuit` connects the instances with lumped elements, by modified nodal analysis; its
-unknowns join the system (one block). Nodes are integers, node 0 the ground; a branch ``(a, b)`` carries its current
-from a to b:
+unknowns join the system (one dense block). Nodes are integers, node 0 the ground; a branch ``(a, b)`` carries its
+current from a to b. It is given to the system:
 
 .. code-block:: python
 
    from pytec3d.circuit import Circuit
 
-   circuit = (Circuit()
-              .voltage_source((1, 0), 10.0, name="U")
-              .resistor((1, 2), 3.0)
-              .coil(2, (2, 0)))                 # material 2: a stranded coil or a 2D conductor
-   circuit.attach(model)                        # before loading
-   ...
-   system.solve()
-   values = circuit.values(system)              # {"potentials": {node: phi}, "currents": {name: I}}
-   circuit.set_source("U", 20.0)                # a later step
+   circuit = Circuit()
+   circuit.source((1, 0), current=0.0, name="supply")   # a supply: current or voltage driven
+   circuit.coil(COIL, (1, 0), name="coil")              # a stranded coil (or a 2D conductor) between nodes 1 and 0
+   system = LinearSystem(model, AV(dim=3), circuit=circuit)
 
-Branches: ``coil``, ``resistor``, ``inductor``, ``capacitor``, ``voltage_source``, ``current_source`` and ``source``.
+   circuit.set_current("supply", 15.0)                  # step 1: current driven
+   system.step(1e-3)
+   circuit.set_voltage("supply", lambda t: 1e4)         # step 2: voltage driven (a number or g(t))
+   system.step(2e-3)
+   values = circuit.values(system)                      # {"potentials": {node: phi}, "currents": {name: I}}
+
+Branches: ``coil``, ``resistor``, ``inductor``, ``capacitor``, ``voltage_source``, ``current_source`` (fixed kinds,
+values changed with ``set_source``) and ``source`` (switches between the steps: ``set_voltage``, ``set_current``).
 Coils in series or in parallel are branches of the same circuit.
-
-A ``source`` switches between the steps: a voltage source (``set_voltage``) or a current source (``set_current``, its
-current fixed: the coil's current when it is in series with one coil). Its current is the one it delivers, out of
-node a into the circuit:
-
-.. code-block:: python
-
-   circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(23, (1, 0))
-   circuit.attach(model)
-   ...
-   circuit.set_current("supply", 100.0)         # step 1: current driven
-   system.solve()
-   circuit.set_voltage("supply", 1e4)           # step 2: voltage driven
-   system.solve()
-   coil = system.coil(23)                       # coil.current, coil.voltage, coil.emf
 
 Cuts (T-phi)
 ------------
 
-In the T-phi formulations H = T - grad(PHI) outside the conductors has no circulation: a loop around a multiply
-connected conductor (a ring) could not see its current. A *cut* carries it: a layer of ``CUT_LAYER`` elements spanning
-the hole, where T = ICUT grad(zeta), zeta from 0 to 1 across the layer, ICUT the net current of the loop - a scalar
-unknown of the layer's material. ``model.add_cut(material, side)`` gives the layer its side, boundary elements (whole
-attributes), a boundary attribute set or attributes where zeta = 1: the current is positive across the layer towards
-it.
+In T-phi, H = T - grad PHI outside the conductors has no circulation: a loop around a multiply connected conductor (a
+ring) could not see its current. A *cut layer* carries it: a layer of elements spanning the hole, of a
+:class:`~pytec3d.CutLayer` material, where T = ICUT grad zeta (zeta 1 on its ``side``, 0 elsewhere), ICUT the net
+current of the loop. ``side`` names a boundary attribute set on one face of the layer: the current is positive across
+the layer towards it.
 
 .. code-block:: python
 
-   faces = model.generate_boundary(30, around=model.elements.attribute(3), other=1)   # the layer's faces on the air
-   side = faces.where(lambda p: np.isclose(p[:, 2], 0.25, atol=1e-6))                  # its top face
-   model.set_attribute(31, on=side)
-   model.add_cut(3, side)
+   faces = model.generate_boundary(30, model.select(attribute=LAYER), other=AIR)    # the layer's faces on the air
+   model.set_attribute(faces & model.select(where=lambda p: p[:, 2] > 0.25 - 1e-6, kind="boundary"), 31)
+   model.add_set("cut side", [31], boundary=True)
+   model.materials[LAYER] = CutLayer(properties={"mur": np.eye(3)}, side="cut side")
 
-Its current is induced (free), imposed (``system.fix("ICUT", I, instance=3)``) or driven by a voltage around the loop
-(``system.point_load("VLTG", V, instance=3)``). Two layers of one material are one cut current: conductors
-in series. One free cut per hole; cuts do not cross. In 2D a conductor with a net current has a cut strip from its
-surface to the boundary (:doc:`../examples/wire_2D_tphi`).
-
-The gauges of T-phi in a conductor: ``n x T = 0`` on its surface toward the air (a boundary condition on boundary
-elements generated around it; not on a symmetry axis), ``PHI = 0`` at its interior vertices
-(``system.fix("PHI", 0.0, on=conductor.vertices() - surface.vertices())``).
+Its current is induced (free), imposed (``boundary_condition(Field.ICUT, "layer", I)`` on an attribute set of the
+layer) or driven by the voltage around the loop (``vertex_load(Field.VLTG, layer_elements, U)``). Layers of one
+material are one current (conductors in series); one free cut per hole. In 2D a conductor with a net current has a
+cut strip from its surface to the boundary (the example wire_2D_tphi).

@@ -1,46 +1,73 @@
-Formulations in Python
-======================
+Formulations of your own
+========================
 
-The formulations of pyTEC3D (:doc:`element_library`) are written with :class:`pytec3d.weakform.WeakForm`, the weak
-form builder (``src/pytec3d/formulations/_av.py``, ``_tphi.py``, ``_reduced_phi.py``); the same builder writes a
-formulation of one's own - a new one, or a shipped one changed - and the systems take it like a shipped one. A weak
-form declares constants, material parameters, element loads, expressions, DOF fields, kernels by form, output fields,
-fluxes, point loads and the nonlinear laws it accepts; :meth:`~pytec3d.weakform.WeakForm.element_type` builds and
-checks it (unknown symbols, ranks, operands that do not fit the field's space, the laws' coefficients).
-
-A kernel is ``int test . coeff . trial`` (``int test . coeff`` for the right-hand side ``F``) of operands: a field, or
-:func:`~pytec3d.weakform.grad`, :func:`~pytec3d.weakform.curl`, :func:`~pytec3d.weakform.div` of one. The forms are
-``K`` (stiffness), ``C`` (the first time derivative), ``M`` (the second), ``F`` and the tangents ``K_t``, ``C_t``,
-``M_t`` of Newton's method (by default the secant form). Coefficients are NumPy expressions of the symbols.
+A formulation is data (:class:`~pytec3d.Formulation`, ``src/pytec3d/formulation.py``): its DOF fields, the MFEM
+integrators of its forms, their coefficients and its outputs. :class:`~pytec3d.AV`, :class:`~pytec3d.TPhi` and
+:class:`~pytec3d.ReducedPhi` set them in their constructors; a formulation of your own derives
+:class:`~pytec3d.Formulation`, sets them in ``__init__`` and is given to a system like the shipped ones:
 
 .. code-block:: python
 
-   from pytec3d.domains import Domain
-   from pytec3d.weakform import WeakForm, grad
+   import mfem.par as mfem
+   import numpy as np
+   from pytec3d import Domain, DofField, Field, Formulation, Integrator, LinearSystem, Term
 
-   es = WeakForm("Electrostatics", geometry="3D", time_order=0, domains=[Domain.NON_CONDUCTING])
-   es.constant("eps0", "8.854e-12").parameter("eps_r", default=1.0).expression("eps", "eps0 * eps_r")
-   V = es.field("V", "H1")
-   es.add("K", test=grad(V), trial=grad(V), coeff="eps")     # int eps grad V . grad v
-   es.output("E", "-grad(V)")
 
-   system = LinearSystem(es, order=2)
-   system.load_model(model)
-   system.fix("V", 1.0, on=5)
-   system.fix("V", 0.0, on=3)
-   system.step(1.0, Static())
+   class Electrostatics(Formulation):
+       """3D electrostatics: the potential V (H1), -div(eps grad V) = 0."""
 
-A shipped formulation as a starting point (``weak_form()`` gives a new copy):
+       def __init__(self, order: int = 1) -> None:
+           super().__init__(order)
+           self.time_order, self.geometry, self.axisymmetric = 0, 3, False
+           self.domains = [Domain.NON_CONDUCTING]
+           self.constants["eps0"] = 8.854e-12
+           self.dof_fields = {Field.V: DofField(mfem.H1_FECollection)}
+           self.coefficients["eps"] = lambda p: p["eps0"] * np.asarray(p["eps_r"])
+           self.integrators = [Integrator("K", mfem.DiffusionIntegrator, Field.V, Field.V, "eps")]
+           self.outputs[Field.E] = {None: [Term(-1.0, "grad", Field.V)]}
 
-.. code-block:: python
 
-   wf = AV(dim=3).weak_form().copy("AVWithAirMass")
-   wf.add("K", test="A", trial="A", coeff="1e-9", domains=[Domain.NON_CONDUCTING])
-   system = LinearSystem(wf, order=1)
+   model.materials = {1: Material(Domain.NON_CONDUCTING, {"eps_r": 2.0 * np.eye(3)})}
+   system = LinearSystem(model, Electrostatics(order=2))
+   system.boundary_condition(Field.V, "bottom", 0.0)
+   system.boundary_condition(Field.V, "top", 1.0)
+   system.step(1.0, static=True)
 
-The DOF fields, element loads and output fields are physical fields (:class:`pytec3d.domains.Field`; ``rank=`` for a
-field of one's own), the domains those of :class:`pytec3d.domains.Domain`. A copy keeps the laws of the formulation;
-``wf.law(BH_CURVE)`` adds one (:mod:`pytec3d.formulations.laws`: a law replaces its coefficients - ``nu`` and the
-tangent ``nu_t`` of ``BH_CURVE`` - and reads output fields). Redefining an expression replaces it;
-``wf.remove("K_t")`` drops the kernels of a form. Output fields are written as text, ``coefficient @ operand`` sums
-(``dt(A)``: a time derivative).
+The attributes
+--------------
+
+.. list-table::
+   :widths: 25 75
+
+   * - ``order``, ``time_order``
+     - the finite element order; 0 static, 1 (the form ``C``), 2 (``M`` and ``C``)
+   * - ``geometry``, ``axisymmetric``
+     - 2 or 3; 2D axisymmetric: x = r, y the axis, z = -phi
+   * - ``domains``
+     - the domains it supports (a material of another domain: ModelError)
+   * - ``constants``
+     - by name (``mu0`` is there)
+   * - ``dof_fields``
+     - by field, a :class:`~pytec3d.DofField`: the MFEM collection class (None: a scalar, one unknown per material),
+       the active components (an H1 field of a vector quantity: ``["z"]``), the domains where it is active, a scalar's
+       ``carrier`` (ICUT on T)
+   * - ``coefficients``
+     - by name, functions of ``p``: the constants, the material's properties, the coil direction ``T``, the points
+       ``x``, ``lz`` and the coefficients before it (evaluated in order); constant per material, or with a leading
+       axis of points when they read the points or a property given as a function of them
+   * - ``integrators``
+     - :class:`~pytec3d.Integrator`: the form (``K``, ``C``, ``M``, ``F``), the MFEM integrator class, the test and
+       trial fields, the coefficient and its tangent (Newton), the domains, ``transpose``. With a scalar field: a
+       linear form integrator (its row or column)
+   * - ``body_loads``, ``boundary_fluxes``, ``vertex_loads``
+     - by the load's field: the DOF field it loads, and its integrator (body loads) or sign
+   * - ``optional``
+     - by domain, the properties a material there may omit and their value then
+   * - ``outputs``
+     - by field, by domain (None: the others), a sum of :class:`~pytec3d.Term`: ``coefficient @ operator(field)``
+       (``"value"``, ``"grad"``, ``"curl"``; ``dt=True``: of its rate)
+
+The fields and domains may be the members of :class:`~pytec3d.Field` and :class:`~pytec3d.Domain` or of enums of your
+own. A nonlinear law replaces a coefficient ``c`` and its tangent ``c_t`` (:doc:`nonlinear`): give a coefficient a
+tangent for it to accept laws. A shipped formulation can be changed in place before the system is built (an
+integrator added to ``AV(dim=3).integrators``, a coefficient replaced).
