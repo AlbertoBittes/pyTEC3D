@@ -3,10 +3,10 @@
 Domains
 -------
 
-Every element of a model belongs to one **domain**, the ``domain`` of its material in the model data
+Every element of a model belongs to one **domain**, the ``domain`` of its material
 (:doc:`../user_manual/model`). The domain says which physics the cell carries: whether a current can flow in it
-and how it is determined, and whether it can be magnetized. The element type then gives the unknowns and the terms of
-that physics. pyTEC3D has eight domains (pytec3d.domains.Domain):
+and how it is determined, and whether it can be magnetized. The formulation then gives the unknowns and the terms of
+that physics. pyTEC3D has eight domains (pytec3d.domain.Domain):
 
 .. figure:: ../_static/field_domains.svg
    :alt: Domains of an eddy-current model: air, magnetic materials, conductors with imposed or computed current.
@@ -31,7 +31,7 @@ that physics. pyTEC3D has eight domains (pytec3d.domains.Domain):
    * - 1
      - ``SOFT_MAGNETIC``
      - none
-     - linear or saturating (``bh_curve`` law), not magnetized (iron, steel without currents)
+     - linear or saturating (a law of ``nu`` or ``mu``), not magnetized (iron, steel without currents)
    * - 2
      - ``HARD_MAGNETIC``
      - none
@@ -79,14 +79,14 @@ electric field, :math:`\mathbf{J}=\sigma\mathbf{E}`, :math:`\mathbf{E}=-\partial
   in an infinitely long conductor whose ends are connected at infinity (planar). There is **no electric unknown**.
 * In **3D** charge conservation :math:`\nabla\cdot\mathbf{J}=0` is an equation of the model: the electric potential
   :math:`V` is an unknown of every solid conductor. Currents can be injected at its vertices (point load ``AMPS``), and
-  :math:`V` must be fixed at one vertex of every conductor not connected to a fixed potential (``set_dof_value``).
+  :math:`V` must be fixed at one vertex of every conductor not connected to a fixed potential (``vertex_constraint``).
 
 **Circuit-coupled conductor (2D).** A massive conductor with a **terminal**: in 2D a voltage :math:`V` applied across
 the out-of-plane length of the conductor (the ends of a planar bar, the gap of an axisymmetric ring). :math:`V` is a
 scalar unknown of the conductor's material (one value per conductor, :doc:`../user_manual/circuits_and_cuts`), and the
 conductor is driven by its total current (the point load ``AMPS``) or by its voltage (``V`` fixed). In 3D the
 potential exists in every solid conductor, so the two domains coincide: ``CIRCUIT_COUPLED_CONDUCTOR`` is not a domain
-of the 3D element types, and a 3D massive conductor is a ``SOLID_CONDUCTOR`` (its terminals: the point loads ``AMPS``
+of the 3D formulations, and a 3D massive conductor is a ``SOLID_CONDUCTOR`` (its terminals: the point loads ``AMPS``
 and fixed values of ``V`` at vertices, or the boundary flux ``J_in``).
 
 **Stranded coil.** A winding of many thin insulated turns: the current density is uniform over its cross-section,
@@ -120,7 +120,7 @@ Unknowns of each domain
      - :math:`A_z`, ``ICOIL``, load ``U``
      - :math:`\mathbf{A}`, ``ICOIL``, load ``U``
 
-The scalar-potential element types (:ref:`theory-potentials`) take a subset of the domains:
+The scalar-potential formulations (:ref:`theory-potentials`) take a subset of the domains:
 
 .. list-table::
    :header-rows: 1
@@ -144,7 +144,7 @@ The scalar-potential element types (:ref:`theory-potentials`) take a subset of t
 
 ``CIRCUIT_COUPLED_CONDUCTOR`` and ``STRANDED_COIL`` are not domains of these types.
 
-In the time-integrated element types (``time_integrated=True``) the electric unknowns :math:`V` and ``ICOIL`` are replaced
+In the time-integrated formulations (``time_integrated=True``) the electric unknowns :math:`V` and ``ICOIL`` are replaced
 by their time integrals (:ref:`theory-timint`). Each formulation lists the domains it accepts (the ``domains`` of
-its weak form); a model with a material whose domain the element type does not have is rejected when it
+its weak form); a model with a material whose domain the formulation does not have is rejected when it
 is loaded.

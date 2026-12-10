@@ -3,7 +3,7 @@
 2D formulation: ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)``
 ----------------------------------------------------------------
 
-The 2D element type ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)`` (:doc:`../user_manual/element_library`) models bodies that are invariant along a direction: **planar**
+The 2D formulation ``AV(dim=2)`` / ``AV(dim=2, axisymmetric=True)`` (:doc:`../user_manual/element_library`) models bodies that are invariant along a direction: **planar**
 (prismatic, invariant along :math:`z`: ``AV(dim=2)``) or **axisymmetric** (invariant around the :math:`y` axis, with
 :math:`x = r`: ``AV(dim=2, axisymmetric=True)``; pyTEC3D's :math:`z` is then :math:`-\phi`). The currents flow out of plane and the field lies in the plane.
 
@@ -18,7 +18,7 @@ A 2D cell stands for a 3D body of out-of-plane length
    \qquad
    L = 2\pi r\, t \ \ (\text{axisymmetric}),
 
-with :math:`t` the system's ``out_of_plane_length`` (default 1: a 1 m slice, or the full :math:`360^\circ` ring;
+with :math:`t` the system's ``lz`` (default 1: a 1 m slice, or the full :math:`360^\circ` ring;
 another value models a fraction of the ring). Every volume integral of the weak form is computed as
 :math:`\int_{\Omega^\text{3D}}f\,dV=\int_\Omega f\,L\,dS`: the quadrature weights of the 2D cells are multiplied by
 :math:`L`, so loads and results (currents, energies, forces) refer to the 3D body.
@@ -34,7 +34,7 @@ Unknowns
    \qquad
    \mathbf{A} = A_\theta(r,z,t)\,\mathbf{e}_\theta\ \ (\text{axisymmetric}),
 
-stored as component 2 of the point array ``A``. The flux density is in plane:
+the field ``A`` (``system.solution[Field.A]``). The flux density is in plane:
 
 .. math::
 
@@ -146,7 +146,7 @@ cross-section and the :math:`V` row becomes
    \int_S \sigma\Big(\frac{V}{L}-\partial_tA_z\Big)\,dS = \int_S J_z\,dS = I,
 
 the total current through the cross-section equals the load ``AMPS``. The conductor is therefore **current driven**
-(``AMPS``, :math:`V` computed), **voltage driven** (:math:`V` fixed by ``set_dof_value``, the current is the
+(``AMPS``, :math:`V` computed), **voltage driven** (:math:`V` fixed: ``boundary_condition(Field.V, conductor, value)``, the current is the
 reaction) or **shorted** (:math:`V = 0`: the same as a solid conductor); in a circuit, :math:`V` is the terminal
 voltage of its branch (:doc:`circuits`). See :ref:`theory-solid-2d`.
 
@@ -168,7 +168,7 @@ Notes
 ~~~~~
 
 * No gauge is needed: the out-of-plane potential has no gradient freedom (:ref:`theory-gauge`).
-* Element fields: ``B``, ``H`` (nodal and element) and ``Jt`` (element, the table above). The constant part of
+* Output fields: ``B``, ``H`` and ``Jt`` (the table above), L2 element by element. The constant part of
   ``Jt`` (``Js`` of a stranded conductor) is evaluated at every output from the current loads.
 * The time-integrated variant ``AV(dim=2, time_integrated=True)`` / ``AV(dim=2, axisymmetric=True, time_integrated=True)`` uses :math:`v=\int V dt` for the circuit-coupled conductors and
   the time integral of ICOIL (the charge) for the coils (:ref:`theory-timint`).

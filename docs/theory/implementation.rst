@@ -3,72 +3,68 @@
 Implementation
 --------------
 
-How the element types of the library become the discrete system that MFEM [Anderson2021]_ assembles and solves.
+How a formulation becomes the discrete system that MFEM [Anderson2021]_ assembles and solves (``pytec3d.system``).
 
-Kernels and forms
-~~~~~~~~~~~~~~~~~
+Formulations, integrators and forms
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-An element type writes each form - K (stiffness), C (first time derivative), M (second), F (right-hand side) and the
-tangents K_t, C_t, M_t of a nonlinear analysis - as a sum of kernels
+A formulation (``pytec3d.formulation``: :class:`~pytec3d.AV`, :class:`~pytec3d.TPhi`, :class:`~pytec3d.ReducedPhi`,
+... or the user's own) is plain data: its DOF fields (an MFEM collection, the domains where each is active), its
+coefficients (functions of the material's properties, the points, the coil direction) and its integrators - an MFEM
+integrator class on a form (K stiffness, C first time derivative, M second, F right-hand side), between a test and a
+trial field, with a coefficient, on some domains:
 
 .. math::
 
    \int_\Omega \mathcal{T}(\mathbf{w})\cdot P\,\mathcal{L}(\mathbf{u}),
 
-a test quantity :math:`\mathcal{T}` and a trial quantity :math:`\mathcal{L}` (the value, gradient, curl or
-divergence of a field, or a scalar unknown) and a coefficient :math:`P` (an expression of material properties,
-element loads, coordinates). The library's parser expands the axisymmetric operators into these terms.
-``_forms.py`` lowers each kernel to an MFEM integrator by its pair of quantities - a mass, a diffusion, a curl-curl, a
-mixed gradient or dot-product integrator - on a ``ParBilinearForm`` (one space) or a ``ParMixedBilinearForm`` (two)
-per pair of blocks, restricted to the attributes of its domains. The kernels whose coefficients change (the laws) form
-the dynamic part, assembled again at every update; the others are assembled once.
+:math:`\mathcal{T}`, :math:`\mathcal{L}` the value, gradient, curl or divergence of a field (by the integrator: a
+mass, diffusion, curl-curl, mixed gradient or vector FE mass integrator) and :math:`P` the coefficient. The 2D
+operators (:math:`\nabla\times(u\,\mathbf{e}_z) = \mathsf{R}\nabla u`, the axisymmetric terms) are written as these
+integrators times the out-of-plane measure :math:`L`. The system adds every integrator to a ``ParBilinearForm`` (one
+space), a ``ParMixedBilinearForm`` (two) or a ``ParLinearForm``, restricted to the attributes of its domains; with a
+scalar unknown (ICOIL, V of a 2D conductor, ICUT) a linear form per instance (its row or column), with two the
+integral of the coefficient. A NonlinearSystem also builds the tangent forms (K_t, C_t, M_t), their coefficients the
+laws' tangents.
 
 Coefficients
 ~~~~~~~~~~~~
 
-``_coefficients.py`` evaluates the expressions of the element types on the regions (one per material): a value per
-region when it is uniform there (MFEM's piecewise-constant coefficients), else a value per quadrature point
-(``QuadratureFunction`` coefficients) computed by numba-compiled code - coordinates, rotated tensors of curvilinear
-frames, element loads, and the secants and tangents of the nonlinear laws (point overrides, re-evaluated at each
-Newton iterate). Every element is integrated with the rule of its own geometry (a native wrapper of the integrators:
-MFEM takes one rule per integrator), so meshes may mix tetrahedra, hexahedra, wedges and pyramids.
+A coefficient that depends on the material only is MFEM's piecewise-constant coefficient (scalar, vector or matrix,
+one value per attribute: attribute = material). A coefficient that varies by point - a law's secant or tangent, a
+property given as a function of the points :math:`f(\mathbf{x})`, the coordinates, the coil direction - is a
+``QuadratureFunction`` coefficient, its values set by NumPy at the quadrature points (a property :math:`f(\mathbf{x})`
+once, the laws at every assembly from the fields there). Every element is integrated with the rule of its own geometry
+(a native wrapper of the integrators: MFEM takes one rule per integrator), so meshes may mix tetrahedra, hexahedra,
+wedges and pyramids. The loads given as Python functions :math:`f(\mathbf{x}, t)` are compiled by numba (PyMFEM's
+``mfem.jit``) and take the time of the end of the step.
 
-Spaces and blocks
-~~~~~~~~~~~~~~~~~
+Spaces and unknowns
+~~~~~~~~~~~~~~~~~~~
 
-The fields use MFEM's exact sequence at the model order :math:`p`: H1 :math:`_p` (scalar potentials, the 2D out-of-plane
-potential), ND :math:`_p` (edge fields: A, T, Hs), RT :math:`_{p-1}`, L2 :math:`_{p-1}`; one parallel space per
-collection, shared by the fields on it. ``_blocks.py`` lays out the unknowns: one block per field (per component of an
-H1 vector field), sized by its unknowns on each rank. A field exists on the regions whose domain has it; the DOFs no
-element of these regions touches are inactive.
+The fields use MFEM's exact sequence at the formulation's order :math:`p`: H1 :math:`_p` (scalar potentials, the 2D
+out-of-plane potential), ND :math:`_p` (edge fields: A, T, Hs), RT :math:`_{p-1}`, L2 :math:`_{p-1}`; one parallel
+space per field. The unknowns are the true DOFs of the fields, one block each, then a dense block on the first rank:
+the scalar unknowns (one per instance, a material of their domain) and the circuit's node potentials and branch
+currents. A field exists on the attributes whose domain has it: the true DOFs no element of these attributes touches
+are inactive, fixed to zero (the space is kept whole: hypre's AMS and ADS build their auxiliary spaces from it).
 
-* **Fields on some regions** (V on the conductors): an H1 or L2 field keeps its active DOFs only as unknowns, its
-  space's true DOFs :math:`x = \mathsf{P}\,y` with :math:`\mathsf{P}` the 0 / 1 prolongation of the active ones (the
-  blocks :math:`\mathsf{P}^T A\,\mathsf{P}`, the right-hand side :math:`\mathsf{P}^T b`; loads and essential DOFs
-  given on the space are restricted to the unknowns). The system then carries no unknown outside the field's regions
-  (V of the 3D A-V formulations: a few percent of its space). An ND or RT field keeps its whole space - hypre's AMS and
-  ADS build their auxiliary spaces from it - with its inactive DOFs fixed to zero.
-
-* **Scalar unknowns** (a coil's ICOIL, a 2D conductor's V, a cut's ICUT): one unknown per instance, a material. Their
-  kernels are assembled on the L2 space of order 0 (one value per element) and reduced by the prolongation
-  :math:`\mathsf{P}` (element -> its material's unknown): the blocks :math:`\mathsf{P}^T A\,\mathsf{P}`, the
-  right-hand side :math:`\mathsf{P}^T b`. The unknowns live on the first rank.
 * **Cuts** (T-phi): ICUT is carried by T, :math:`\mathbf{T} = \mathbf{T}' + \mathsf{P}_\text{cut}\,I` with
-  :math:`\mathsf{P}_\text{cut} = \mathsf{G}\zeta` (MFEM's discrete gradient of :math:`\zeta`, 1 on the cut's side)
-  restricted to the layer's closure; the forms move T's contributions to ICUT (:math:`\mathsf{P}^T A\,\mathsf{P}`) and
-  the outputs read :math:`\mathbf{T}' + \mathsf{P}I` back (:doc:`formulations_potentials`). An equivalent formulation
-  with explicit cut terms in the element library was tried and kept aside (``docs/design_pymfem_api.md``).
-* **Circuits**: one more block, the node potentials and branch currents, on the first rank, with the circuit's stamps
-  in K and C (:doc:`circuits`).
+  :math:`\mathsf{P}_\text{cut} = \mathsf{G}\zeta` (MFEM's discrete gradient of :math:`\zeta`, 1 on the vertices of
+  the layer's side) restricted to the DOFs of the layer's elements; after assembly the rows and columns of T are folded
+  onto ICUT (:math:`\mathsf{P}^T\mathsf{A}`, :math:`\mathsf{A}\mathsf{P}`, :math:`\mathsf{P}^T\mathsf{A}\mathsf{P}`)
+  and the solution stores :math:`\mathbf{T}' + \mathsf{P}I` (:doc:`formulations_potentials`).
+* **Circuits**: the circuit's stamps in K and C of the dense block (:doc:`circuits`).
 
 Constraints
 ~~~~~~~~~~~
 
-The essential DOFs are those of the boundary conditions (``GetEssentialTrueDofs`` of the attributes; values projected
-on the boundary by MFEM's ``ProjectBdrCoefficient`` / tangential / normal projections), the DOF values (vertices,
-element closures, instances) and the inactive DOFs of the ND / RT fields. They are eliminated from the step matrix (rows and columns, the
-diagonal kept), their values moved to the right-hand side. Periodicity is topological (MFEM's periodic mesh): the
-identified DOFs are one DOF, no constraint.
+The essential DOFs are those of the boundary conditions (``GetEssentialTrueDofs`` of the boundary attributes; values
+by MFEM's ``ProjectBdrCoefficient`` and its tangential and normal variants), of the vertex constraints, of the element
+constraints (the DOFs of the elements' closure), of the circuit's current sources and the inactive DOFs; a later
+condition on a DOF wins. They are eliminated from the step matrix (rows and columns, the diagonal kept), their values
+moved to the right-hand side. Periodicity is topological (MFEM's periodic mesh): the identified DOFs are one DOF, no
+constraint.
 
 Time scheme
 ~~~~~~~~~~~
@@ -76,39 +72,55 @@ Time scheme
 First-order formulations use the theta method (backward Euler at :math:`\theta = 1`, Crank-Nicolson
 [CrankNicolson1947]_ at 0.5): :math:`\dot{\mathbf{u}}^{n+1} = c_v\mathbf{u}^{n+1} + \mathbf{h}_v`,
 :math:`c_v = 1/(\theta\Delta t)`, and each step solves :math:`(\mathbf{K} + c_v\mathbf{C})\,\mathbf{u}^{n+1} =
-\mathbf{F} - \mathbf{C}\mathbf{h}_v` (+ the theta-weighted terms of the previous step); second-order ones Newmark [Newmark1959]_ (:math:`\beta`,
-:math:`\gamma`) [Hughes2000]_. A static step drops C and M. The step matrix is reused while the time step, the
-essential DOFs and the forms do not change. A transient step may start from the extrapolated state.
+\mathbf{F} - \mathbf{C}\mathbf{h}_v`; second-order ones Newmark [Newmark1959]_ (:math:`\beta`, :math:`\gamma`)
+[Hughes2000]_. A static step drops C and M. The loads, conditions and circuit sources take their values at the end of
+the step. A LinearSystem keeps its step matrix and preconditioner while the scheme's weights and the essential DOFs do
+not change; a transient step starts from the extrapolated state. A step whose solve fails may be halved
+(``max_bisections``). The time-harmonic solve (``harmonic``) solves :math:`(\mathbf{K}-\omega^2\mathbf{M}+j\omega
+\mathbf{C})\,\mathbf{U}=\mathbf{F}` in its real form :math:`\begin{bmatrix}\mathbf{K}' & -\omega\mathbf{C}\\
+\omega\mathbf{C} & \mathbf{K}'\end{bmatrix}` (:math:`\mathbf{K}' = \mathbf{K}-\omega^2\mathbf{M}`) by FGMRES with a
+block-diagonal preconditioner.
 
 Linear solvers
 ~~~~~~~~~~~~~~
 
-The step matrix is a block system. A single field is solved by CG or GMRES [SaadSchultz1986]_ with hypre's [Falgout2002]_ preconditioner
-of its space: BoomerAMG (H1), AMS (ND: the auxiliary-space AMG of the curl-curl operator and its gradient kernel)
-[HiptmairXu2007]_ [KolevVassilevski2009]_, ADS (RT); several fields by FGMRES with a block preconditioner (the field split), the scalar
-unknowns and the circuit one dense block. A singular edge system (a curl-curl in non-conducting regions, no gauge) has
-its right-hand side made orthogonal to the discrete gradients of its kernel, and its solution is defined up to them:
-the fields (B, E, J) are not.
+The step matrix is one ``HypreParMatrix`` of the blocks (MFEM's ``HypreParMatrixFromBlocks``). A single field is
+solved by CG with hypre's [Falgout2002]_ preconditioner of its space: BoomerAMG (H1; the systems options for a vector
+H1 field), AMS (ND: the auxiliary-space AMG of the curl-curl operator and its gradient kernel) [HiptmairXu2007]_
+[KolevVassilevski2009]_, ADS (RT in 3D; AMS in 2D). Several fields, or a dense block, are solved by FGMRES
+[SaadSchultz1986]_ with the block-diagonal preconditioner of those, the dense block inverted exactly. A singular edge
+system (a curl-curl in non-conducting regions, no gauge) has its right-hand side made orthogonal to the discrete
+gradients of its kernel, and its solution is defined up to them: the fields (B, E, J) are not.
 
 Newton's method
 ~~~~~~~~~~~~~~~
 
-A nonlinear analysis solves each step with MFEM's ``NewtonSolver``: the residual from the forms at the iterate (the
-laws evaluated at its fields), the tangent from the tangent forms, its linear steps by the solvers above. A native
-subclass adds the backtracking line search (``newton_line_search``: the step halved until the residual norm decreases)
-through MFEM's ``ComputeScalingFactor`` hook.
+A NonlinearSystem solves each step by its own Newton's method (:doc:`nonlinear`): the residual from the forms at the
+iterate (the laws evaluated at its fields), the tangent from the tangent forms, each linear step by the solvers above
+down to a tenth of Newton's target at the latest (inexact Newton), the backtracking line search (``line_search``: the
+most halvings of a step, halved until the residual norm decreases, the last halving kept). A step starts from the
+extrapolated state if its residual is below that of the previous solution.
 
 Outputs
 ~~~~~~~
 
-The output fields of an element type (B, H, E, Jt, ...) are expressions of the fields and coefficients at the
-quadrature points; they are written L2-projected element by element on a discontinuous space of the model order
-(no averaging), with the DOF fields in their own spaces and the scalar unknowns as one value per element, in MFEM's
-ParaView [Ahrens2005]_ or VisIt data collections.
+The output fields of a formulation (B, H, E, Jt, ...) are sums of terms - a coefficient times the value, gradient or
+curl of a field - at the quadrature points, L2-projected element by element on a discontinuous space of the
+formulation's order (no averaging); in the stranded conductors of A-V, Jt is the source current density Js.
+``write`` adds them to MFEM's ParaView [Ahrens2005]_ data collection, a cycle per call.
+
+Adaptivity
+~~~~~~~~~~
+
+``adapt`` estimates the error of an output field by Zienkiewicz-Zhu (per element, the distance of the field from its
+L2 projection on continuous H1), refines the elements whose estimate exceeds a fraction of the largest (MFEM's
+refinement; hexahedra and quadrilaterals on a non-conforming mesh) and makes the system again on the refined model;
+the selections follow the refined mesh, the loads and conditions are applied again by the user.
 
 Parallelism
 ~~~~~~~~~~~
 
-A serial model is distributed when it is loaded (MFEM's METIS partitioning [KarypisKumar1998]_ of the mesh): every
-rank holds its elements, the blocks their true DOFs, the scalar unknowns and the circuit the first rank. Every
-function of the API that assembles, solves or reads the solution is collective.
+A serial model is distributed when its system is made (MFEM's METIS partitioning [KarypisKumar1998]_ of the mesh):
+every rank holds its elements, the blocks their true DOFs, the scalar unknowns and the circuit the first rank. The
+selections follow the model (their rules evaluated again on the distributed mesh). Every function of the API that
+assembles, solves or reads the solution over the ranks is collective.

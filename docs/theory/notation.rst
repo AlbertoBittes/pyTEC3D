@@ -1,8 +1,8 @@
 Notation
 --------
 
-The symbols of the theory, with the names they have in the code: the DOF fields and output fields (pytec3d.domains.Field),
-the material properties of the model data and the element loads.
+The symbols of the theory, with the names they have in the code: the DOF fields and output fields (pytec3d.field.Field),
+the material properties and the element loads.
 
 Regions
 ~~~~~~~
@@ -38,16 +38,16 @@ Fields
    * - :math:`v=\int_0^tV\,dt`
      - ``V`` (time-integrated types)
      - V s
-     - Time-integrated potential of the time-integrated element types (``time_integrated=True``).
+     - Time-integrated potential of the time-integrated formulations (``time_integrated=True``).
    * - :math:`i`
      - ``ICOIL``
      - A (A s in the time-integrated types)
      - Current of a stranded coil, the unknown of its material; its EMF and flux linkage are outputs
-       (``emf_density``, ``psi_density``, ``System.coil``).
+       (``emf_density``, ``psi_density``: ``system.integrate`` over the coil).
    * - :math:`\mathbf{B}`, :math:`\mathbf{H}`
      - ``B``, ``H``
      - T, A/m
-     - Flux density and magnetic field (output fields, nodal and element).
+     - Flux density and magnetic field (output fields, L2 element by element).
    * - :math:`\mathbf{J}`
      - ``Jt``
      - A/m\ :sup:`2`
@@ -67,8 +67,9 @@ Fields
      - Terminal voltage of a stranded coil, load of its voltage equation :math:`R\,i+\mathrm{EMF}=U` (a point load
        of its instance).
 
-Dirichlet values are set on boundary attributes (``set_boundary_condition``) or on DOFs (``set_dof_value``: vertices,
-elements, or the instance of a scalar unknown); ``None`` frees them.
+Dirichlet values are set on boundary elements (``system.boundary_condition``, also a scalar unknown at the materials of
+a selection), at vertices (``vertex_constraint``) or on elements (``element_constraint``); removed from the system's
+lists (``boundary_conditions``, ...), they are free again.
 
 Material and element data
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -90,9 +91,9 @@ Material and element data
      - ``M``
      - Magnetization [A/m]: :math:`\mathbf{B}=\mu_0\mu_r(\mathbf{H}+\mathbf{M})`.
    * - :math:`t`
-     - ``out_of_plane_length``
+     - ``lz``
      - Out-of-plane length of a planar 2D model, or the fraction of the revolution of an axisymmetric one (default 1;
-       ``LinearSystem(..., out_of_plane_length=)``).
+       ``LinearSystem(..., lz=)``).
    * - :math:`L`
      - (derived)
      - Out-of-plane length of a 2D element (``dl`` in the element library): :math:`L=t` (planar), :math:`L=2\pi r\,t` (axisymmetric).
@@ -104,8 +105,8 @@ Material and element data
      - ``volume`` (3D), :math:`2\pi\,\mathrm{radius}\,S\,t` (2D)
      - Volume of the whole coil.
    * - :math:`\mathsf{R}`
-     - the element frame (the material's orientation)
-     - Rotation of the element coordinate system of a cell, in which its vector and tensor parameters are given.
+     - (a property given as a function of the points)
+     - Rotation from local to global axes of an anisotropic material whose axes turn (:ref:`theory-element-cs`).
 
 Discretization
 ~~~~~~~~~~~~~~

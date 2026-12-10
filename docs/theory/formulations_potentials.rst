@@ -7,7 +7,7 @@ Besides the A, V-A formulation (:doc:`formulation_2d`, :doc:`formulation_3d`), t
 the magnetic scalar potential: for magnetostatics with source currents (``ReducedPhi()``), and T-phi for eddy currents,
 common in applied superconductivity (``TPhi(dim=3)``). The names follow the usual convention of the literature: the comma groups the potentials of the
 conductors and the dash separates them from those of the non-conducting regions. "A, V-A" is one formulation, with A and
-V in the conductors and A outside them (``AV(dim=3)`` is A, V-A). This page derives its weak form; the element types are listed in
+V in the conductors and A outside them (``AV(dim=3)`` is A, V-A). This page derives its weak form; the formulations are listed in
 :doc:`../user_manual/element_library`. The notation is that of :doc:`notation`: :math:`\nu = \mu^{-1}` the reluctivity,
 :math:`\rho = \sigma^{-1}` the resistivity, and the material law :math:`\mathbf{B} = \mu(\mathbf{H} + \mathbf{M})`
 (with a B-H curve :math:`\mathbf{B} = \mathbf{B}_\text{curve}(\mathbf{H}) + \mathbf{B}_r`, :math:`\mathbf{B}_r =
@@ -31,7 +31,7 @@ of the conductors, the dash separates them from those outside [Kuczmann2009]_:
      - Outside: A (vector potential)
      - Outside: :math:`\phi` (scalar potential)
    * - A and V
-     - **A, V-A** (``AVA*``)
+     - **A, V-A** (``AV(dim=3)``)
      - A, V-:math:`\phi` (not implemented)
    * - T (and :math:`\phi`), or H
      - T-A family: T-A, h-a, A, T-A (not implemented)
@@ -45,7 +45,7 @@ of the conductors, the dash separates them from those outside [Kuczmann2009]_:
   potential or by H: the T-A formulation is "basically an h(-:math:`\phi`)-a-formulation with a slab approximation"
   [Geuzaine2024]_.
 
-Two element types use the scalar potential: ``ReducedPhi()`` for magnetostatics with source currents, ``TPhi(dim=3)``
+Two formulations use the scalar potential: ``ReducedPhi()`` for magnetostatics with source currents, ``TPhi(dim=3)``
 for eddy currents in conductors and superconductors, without source currents.
 
 The source field: ``ReducedPhi()``
@@ -88,7 +88,7 @@ boundary is a flux wall (:math:`\mathbf{n}\cdot\mathbf{B} = 0`); a fixed :math:`
   size), independent of :math:`\mu_r`.
 * **Hs given.** The circulations of a known field with the right curl on every edge (e.g. a Biot-Savart field of the
   coils) remove the Hs rows. Their discrete curl is the flux of the current through each face (Stokes), so the source
-  stays exactly in the edge space: no cancellation error either (``closed_core``, ``Elem13_fixed``).
+  stays exactly in the edge space: no cancellation error either (``closed_core``, Hs fixed by an element constraint).
 * **Cost.** Hs adds one unknown per edge of the whole mesh, air included. Static, the solve is one factorization; a
   source computed in a separate session would need its own factorization of a system as large, and the transfer of its
   edge values.
@@ -130,8 +130,9 @@ form:
 * a **static step** solves magnetostatics (no eddy currents at rest: T = 0 on the conductors' elements - DOF values
   on elements - and :math:`\phi` free inside them, :math:`\mathbf{H}=-\nabla\phi` there too), and a transient may
   start from it;
-* **permanent magnets** are a constant ``M``, a load on :math:`\phi` at every step;
-* **B-H law** (``bh_curve_h``, :math:`\mu(H)` with the tangent :math:`dB/dH`): an ordinary secant and tangent in the
+* **permanent magnets** and magnetized conductors are a constant ``M`` (:math:`\mu_0\mathbf{M}`), a load on
+  :math:`\phi` at every step;
+* **B-H law** (``("mu", [Field.H])``, :math:`\mu(H)` with the tangent :math:`dB/dH`): an ordinary secant and tangent in the
   :math:`\phi` equation; the rate of B, by the time scheme on B (backward Euler :math:`(B(H)-B(H^n))/\Delta t`), only
   where the iron conducts (any theta, :ref:`theory-nonlinear-elements`);
 * the matrix is **not symmetric**: the coupling of T and :math:`\phi` is in C in the conductor equation and in K in
@@ -165,7 +166,7 @@ the interior vertices.
 * **Topology.** A conductor carrying a net current makes :math:`\phi` multivalued around it: cuts (thick or thin,
   [Arsenault2021b]_) or cohomology basis functions [Lahtinen2015]_ are needed. pyTEC3D has the cut functions of
   [Geuzaine2024]_: a layer of ``CUT_LAYER`` elements spanning the hole carries :math:`\mathbf{T} = I\,\nabla\zeta`,
-  :math:`\zeta` from 0 to 1 across it (1 on its side, ``set_cut``), :math:`I` = ICUT the net current, a scalar unknown
+  :math:`\zeta` from 0 to 1 across it (1 on its side, ``CutLayer(side=...)``), :math:`I` = ICUT the net current, a scalar unknown
   of the layer's material. Discretely the cut field is :math:`\mathsf{G}\zeta` (MFEM's discrete gradient, exact at any
   order) restricted to the layer's closure - at order 1, :math:`\pm 1` on the edges crossing the layer; T carries it,
   :math:`\mathbf{T} = \mathbf{T}' + \mathsf{P}\,I` with :math:`\mathsf{P} = \mathsf{G}\zeta`, and the forms become
@@ -173,10 +174,10 @@ the interior vertices.
   around the loop (``VLTG``); two layers of one material are conductors in series. Without a cut, the hole can
   be filled with a weak conductor (:math:`\rho` 10⁴-10⁶ times the ring's), which makes the conductor simply connected
   ([Kuczmann2009]_, §2.3.3; benchmark ``ring``); A, V-A needs neither.
-* **Nonlinear resistivity.** ``power_law`` replaces :math:`\rho` by :math:`E(J)/J` of a tabulated E-J curve (e.g. the
+* **Nonlinear resistivity.** ``("rho", [Field.JT])`` replaces :math:`\rho` by :math:`E(J)/J` of a tabulated E-J curve (e.g. the
   power law :math:`E = \rho_0 J + E_c (J/J_c)^n` with a normal-state floor), with the tangent from :math:`dE/dJ`.
-  ``power_law_b`` adds a critical current depending on the field, :math:`E=E_0(J/s(|B|))`, :math:`s=J_c(B)/J_c(0)`
-  a second curve; its tangent is at fixed B (no cross-coupling block). The settings that make Newton reliable at
+  A curve of two inputs adds a critical current depending on the field, :math:`E=E_0(J/s(|B|))`, :math:`s=J_c(B)/J_c(0)`
+  in the curve; its tangent is at fixed B (no cross-coupling block). The settings that make Newton reliable at
   high n: an absolute residual tolerance, the Newton line search, a normal-state end of the E-J curve
   (:doc:`../user_manual/system`, :doc:`../examples/wire_2D_tphi`).
 * **2D** (``TPhi(dim=2)`` / ``TPhi(dim=2, axisymmetric=True)``). The same equations on 2D cells: T and H in the plane (in-plane Nedelec), J and E out of
@@ -204,7 +205,7 @@ the A, V-A types on the same mesh, and, where MAPDL has the formulation, against
 * eddy currents: a conducting ball in a field switched on (3D and axisymmetric), with a static step first; a ring
   with a cut (induced, imposed current, imposed voltage) or a filled hole; a fixed-T solenoid around a conducting
   core, linear and iron (against A, V-A);
-* superconductors: power-law slabs against a 1D reference (n = 20, Kim model Jc(B) with ``power_law_b``), the AC loss
+* superconductors: power-law slabs against a 1D reference (n = 20, Kim model Jc(B), a curve of two inputs), the AC loss
   of a slab and of a round wire with a transport current through a cut against Bean's and Norris's critical state.
 
 The examples ``core_3D_phi``, ``ring_3D_tphi``, ``coil_core_3D_tphi``, ``wire_2D_tphi`` and ``bulk_2D_tphi_axisym``

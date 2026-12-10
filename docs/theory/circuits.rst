@@ -37,7 +37,7 @@ Unknown and weak form
 
 The coil has **one** unknown, its current ``ICOIL`` (:math:`i`), a scalar unknown of the coil's material
 (:doc:`../user_manual/circuits_and_cuts`): its test function :math:`q` is 1 on the coil. With the coefficients of the
-element types
+formulations
 
 .. math::
 
@@ -67,12 +67,12 @@ with the point load ``U`` of the coil (sign -1) on the right-hand side of its ro
 the modelled volume :math:`V_c/s`, the ICOIL row is :math:`\mathrm{EMF} + R\,i = U`, the circuit equation of the whole
 coil, and the coupling term of the A row is the source current density :math:`(N/S)\,i\,\mathbf{T}`.
 
-The coil is driven by its **current** (``ICOIL`` fixed: ``system.fix("ICOIL", i, instance=material)``, the row
+The coil is driven by its **current** (``ICOIL`` fixed: ``system.boundary_condition(Field.ICOIL, model.select(attribute=coil), i)``, the row
 eliminated), by its **terminal voltage** (the point load ``U``), or it is a branch of a circuit
 (:ref:`theory-circuits-mna`) - a switchable source on its terminals drives either; the excitation can change from one
 step to the next. The flux linkage and the EMF are outputs: the element fields ``psi_density`` :math:`=s\,n\,
 \mathbf{T}\cdot\mathbf{A}` and ``emf_density`` :math:`=s\,n\,\mathbf{T}\cdot\partial_t\mathbf{A}`, whose integrals
-over the coil are :math:`\Psi` and EMF (``System.coil``).
+over the coil are :math:`\Psi` and EMF (``system.integrate(Field.EMF_DENSITY, coil)``; in a circuit, ``circuit.values``).
 
 Block form
 ~~~~~~~~~~
@@ -92,7 +92,7 @@ With the coil unknowns :math:`(\mathbf{a}, i)`:
    (K_{AI})_{j} = -\int n\,\boldsymbol\phi_j\cdot\mathbf{T}.
 
 The coupling is in K in the A rows and in C in the coil row: the system is not symmetric. In the time-integrated
-element types the unknown is the time integral of the current (the charge through the coil), every coupling term
+formulations the unknown is the time integral of the current (the charge through the coil), every coupling term
 multiplies a time derivative, the whole coil block moves to C and becomes symmetric for :math:`s = 1`
 (:ref:`theory-timint`).
 
@@ -160,8 +160,8 @@ of the point load ``AMPS`` (at the selected vertices),
    \int_{\Omega_c}\nabla q\cdot\sigma\,(\partial_t\mathbf{A}+\nabla V)\,d\Omega = \sum_k I_k\, q(\mathbf{x}_k),
 
 makes ``AMPS`` a current source at the vertex: :math:`I_k>0` enters the conductor there. A net current through a
-conductor is better imposed on its terminal faces: the boundary flux ``J_in`` (a current density, or a total current
-spread uniformly: ``set_boundary_flux(..., total=True)``) on one terminal and :math:`V` fixed on the other (a boundary
+conductor is better imposed on its terminal faces: the boundary flux ``J_in`` (a current density: a total current divided by the terminal's
+area) on one terminal and :math:`V` fixed on the other (a boundary
 condition: an equipotential electrode). The potential of a conductor without fixed :math:`V` is defined up to a
 constant: fix it at one vertex.
 
@@ -170,7 +170,7 @@ constant: fix it at one vertex.
 Time-integrated electric unknowns
 ---------------------------------
 
-The time-integrated element types replace every electric unknown :math:`U` (the potential :math:`V` of the conductors, the
+The time-integrated formulations replace every electric unknown :math:`U` (the potential :math:`V` of the conductors, the
 current ICOIL of the coils) by its time integral :math:`u=\int_0^tU\,dt`, so that :math:`U=\partial_tu`. Every term
 that couples :math:`\mathbf{A}` with an electric unknown, and every term of the electric rows, then multiplies a time
 derivative and moves to C:

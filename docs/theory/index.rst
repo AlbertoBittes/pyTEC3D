@@ -1,8 +1,8 @@
 Theory
 ======
 
-The equations pyTEC3D solves, from Maxwell's equations to the discrete system. Every term of an element type in
-:doc:`../user_manual/element_library` (``src/pytec3d/formulations``) is derived here.
+The equations pyTEC3D solves, from Maxwell's equations to the discrete system. Every term of a formulation in
+:doc:`../user_manual/element_library` (``src/pytec3d/formulation.py``) is derived here.
 
 **Foundations.**
 
@@ -11,7 +11,7 @@ The equations pyTEC3D solves, from Maxwell's equations to the discrete system. E
 * :doc:`notation`: the symbols, with the names of the fields, properties and loads of the code.
 * :doc:`maxwell`: the magneto-quasi-static (eddy-current) approximation, the A, V-A potentials, the gauge and the
   boundary conditions.
-* :doc:`constitutive`: reluctivity, conductivity, magnetization and the B-H law, in the element frames.
+* :doc:`constitutive`: reluctivity, conductivity, magnetization and the B-H law, uniform or functions of the points.
 
 **Formulations.**
 
@@ -23,7 +23,7 @@ The equations pyTEC3D solves, from Maxwell's equations to the discrete system. E
 * :doc:`formulations_potentials`: the scalar potential (``ReducedPhi()``) and T-phi (``TPhi(dim=3)``, ``TPhi(dim=2)`` / ``TPhi(dim=2, axisymmetric=True)``): cuts, coils as
   fixed T.
 
-**The code.** :doc:`implementation`: kernels, coefficients, spaces and blocks, constraints, time scheme, solvers.
+**The code.** :doc:`implementation`: integrators and forms, coefficients, spaces and unknowns, constraints, time scheme, solvers, Newton, outputs.
 
 :doc:`references`.
 

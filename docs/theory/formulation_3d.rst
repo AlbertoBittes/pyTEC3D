@@ -3,7 +3,7 @@
 3D formulations: ``AV(dim=3)`` and ``AV(dim=3, time_integrated=True)``
 ----------------------------------------------------------------------
 
-The 3D A-V element types solve the A, V-A formulation of :doc:`maxwell` on volume meshes, the vector potential in
+The 3D A-V formulations solve the A, V-A formulation of :doc:`maxwell` on volume meshes, the vector potential in
 Nedelec edge elements: ``AV(dim=3)``, and ``AV(dim=3, time_integrated=True)`` with the time-integrated electric unknowns (:ref:`theory-timint`;
 :doc:`../user_manual/element_library`). The scalar potential is a Lagrange field, the coil unknowns one scalar per
 coil.
@@ -32,7 +32,7 @@ Unknowns and currents
 
 In 3D a massive conductor always has the potential :math:`V`: charge conservation is part of the problem, and a
 conductor with terminals is a solid conductor where currents are injected (``AMPS``, ``J_in``) or potentials fixed.
-``CIRCUIT_COUPLED_CONDUCTOR``, which in 2D adds the terminal voltage, is therefore not a domain of the 3D element types
+``CIRCUIT_COUPLED_CONDUCTOR``, which in 2D adds the terminal voltage, is therefore not a domain of the 3D formulations
 (:doc:`domains`).
 
 Weak form
@@ -71,7 +71,7 @@ has no such type.) There is no gauge term and no tree: the solver handles the gr
 The shape functions on a cell are those of the reference cell mapped by the geometric Jacobian :math:`J_e` (the
 covariant map :math:`\mathbf{W}=J_e^{-T}\hat{\mathbf{W}}` for edge functions, with
 :math:`\nabla\times\mathbf{W}=J_e\hat\nabla\times\hat{\mathbf{W}}/\det J_e`); this geometric mapping is independent of
-the rotation of the element coordinate system, which only rotates the coefficients (:ref:`theory-element-cs`).
+the coefficients, which may vary by point (:ref:`theory-element-cs`).
 
 Element matrices
 ~~~~~~~~~~~~~~~~
@@ -132,5 +132,5 @@ Notes
 * Cyclic symmetry makes the mesh periodic: A and V continuous through the cut - the edge circulations are scalars,
   identified as they are under the rotation, and nothing is fixed on the axis
   (:doc:`../user_manual/frames_and_periodicity`).
-* ``Js`` is a load of the cell, given in global components or in the element coordinate system of the cell; the
+* ``Js`` is a load of the cell, given in global components (a vector or a function :math:`f(\mathbf{x}, t)`); the
   output ``Jt`` evaluates it at every output, so it follows the current loads.

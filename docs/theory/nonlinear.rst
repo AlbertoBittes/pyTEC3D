@@ -3,7 +3,7 @@
 Nonlinear materials and Newton-Raphson
 --------------------------------------
 
-With a saturating material (the law ``bh_curve``, :doc:`constitutive`) the reluctivity depends on the solution and
+With a saturating material (the law ``("nu", [Field.B])``, :doc:`constitutive`) the reluctivity depends on the solution and
 each time step is a nonlinear problem, solved with Newton's method. This page gives the residual and the Jacobian of
 the A, V-A formulations in block form; the conduction and circuit terms stay linear.
 
@@ -60,9 +60,9 @@ Iteration
    \qquad
    \mathbf{u}^{k+1} = \mathbf{u}^k - \lambda\,\delta\mathbf{u},
 
-starting from the solution of the previous step (MFEM's NewtonSolver). With ``newton_line_search`` > 0,
-:math:`\lambda` is halved from 1 until the residual norm decreases (a backtracking line search, at most that many
-halvings; else the step of the least norm) [DennisSchnabel1996]_; :math:`\lambda = 1` otherwise. The linear system of
+starting from the extrapolated state or the solution of the previous step, whichever has the lower residual
+(pyTEC3D's own Newton, ``NonlinearSystem``). With ``line_search`` > 0, :math:`\lambda` is halved from 1 until the
+residual norm decreases (a backtracking line search, at most that many halvings, the last one kept) [DennisSchnabel1996]_; :math:`\lambda = 1` otherwise. The linear system of
 each iteration is solved with the linear solver settings; the iterations stop when the residual is small enough,
 relative to the largest residual or absolute (``newton_rel_tol``, ``newton_abs_tol``: :doc:`../user_manual/system`).
 The Dirichlet values are applied to every iterate.
@@ -74,9 +74,9 @@ On a static step :math:`c_v=0`: the conduction terms disappear and Newton solves
 What the law contributes, in general
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The element types are written as kernels (:doc:`implementation`), and a law can replace any of their coefficients.
-For a kernel :math:`\int\mathcal{T}(\boldsymbol\phi_i)^T P\,\mathcal{L}(\partial_t^d\mathbf{u})` whose coefficient
-:math:`P` is replaced by a law with input :math:`\mathbf{x}` (for ``bh_curve``, :math:`\mathbf{x}=\mathbf{B}`), the law
+The formulations are written as integrators (:doc:`implementation`), and a law can replace any of their coefficients.
+For an integrator :math:`\int\mathcal{T}(\boldsymbol\phi_i)^T P\,\mathcal{L}(\partial_t^d\mathbf{u})` whose coefficient
+:math:`P` is replaced by a law with input :math:`\mathbf{x}` (for ``nu``, :math:`\mathbf{x}=\mathbf{B}`), the law
 gives a secant :math:`S(\mathbf{x})` and, optionally, a tangent :math:`\mathbf{T}(\mathbf{x})=\partial(S\mathbf{x})
 /\partial\mathbf{x}`, and
 
@@ -113,9 +113,10 @@ DOF rates. Any theta (backward Euler: :math:`(B(H_{n+1})-B(H_n))/\Delta t`) and 
 times the rate of the input instead is wrong (the secant overestimates the flux change in saturation) or not
 solvable (the tangent at the end of the step makes the step equation non-monotone).
 
-**Laws with more inputs.** A law may read further fields at the quadrature point (``inputs`` of
-the law, pytec3d.formulations.laws, values only) and further named curves (``curves``): ``power_law_b``,
-:math:`\rho(\mathbf{J},\mathbf{B})` with :math:`E=E_0(J/s(|B|))`. The Jacobian holds the tangent with respect to the
+**Laws with several inputs.** A curve of several inputs reads the magnitudes of the further input fields at the
+quadrature point (``Curve`` with one axis per input, or a function of as many arguments): ``("rho", [Field.JT,
+Field.B])``, :math:`\rho(\mathbf{J},\mathbf{B})` with
+:math:`E=E(|J|, |B|)`, e.g. :math:`E_0(J/s(|B|))`. The Jacobian holds the tangent with respect to the
 law's own input at fixed extra inputs: the blocks :math:`\partial\rho/\partial\mathbf{B}\cdot\mathbf{J}` (the rows of
 :math:`\mathbf{T}` on the columns of :math:`\mathbf{T}` and :math:`\phi` through :math:`\mathbf{B}`) are missing. The
 residual is exact, so Newton converges to the solution, linearly where those blocks matter.

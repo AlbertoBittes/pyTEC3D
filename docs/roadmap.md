@@ -390,6 +390,238 @@ Python objects the formulations list, the domains and fields are enums.
 - Open (step 3): expression objects instead of NumPy strings, for derived tangents (dH/dB of the curve) and output
   fields as operand objects.
 
+## Minimal API, step 1: materials (branch api-minimal, 2026-12-09)
+
+User, 2026-12-09: restart from pymfem-api (3e1b10c4); minimal, almost public API; few consolidated classes, no small
+helpers; MFEM objects where possible; step by step, breaking changes allowed. The class-based weak forms of step 13
+(branch weakform-classes) are abandoned.
+
+`pytec3d.materials`: `Material(domain, properties, laws)`, plain dataclass with public attributes, nothing checked;
+`Coil(Material)` adds `direction`, one vector or one per element of the coil (shape (elements, 3), global
+coordinates); `coil_direction(model, coil, entry=, exit= | cut=)` computes it (the electrokinetic solve of
+_coil_direction.py, now a function).
+
+### Decisions (2026-12-09, taken autonomously; to review)
+
+- `laws` is keyed by the law object (`{BH_CURVE: {"H": h, "B": b}}`): a typo fails at once; the per-formulation choice
+  of the old `BHCurve` (both bh_curve and bh_curve_h) is gone: the user gives `BH_CURVE` (AV) or `BH_CURVE_H` (T-phi,
+  reduced phi).
+- The model data is gone: `Model(mesh, materials=ids)`, `model.assign({id: material})` keeps the objects (not copied,
+  read when the model is loaded), `model.material(id)` returns one or None. Materials are not in the model files
+  (old files with a data section: ignored). `check_data`, `DATA_SECTIONS`, `data` removed.
+- Removed: `Orientation`, `Rotation`, `Cylindrical`, `Azimuthal`, `ComputedDirection`, `Law`, `BHCurve`, the
+  per-domain classes (`MagneticMaterial`, `Magnet`, `Winding`, `Conductor`, `TerminalConductor`, `CutLayer`), material
+  validation. Element frames stay only through `selection.set_coordinate_system`.
+- The old classes' defaults moved to the formulations: `mur` = identity (AV, T-phi, reduced phi), coil `symmetry` = 1.
+- A per-element direction is copied at loading into a private order-0 L2 grid function (`Model._direction_field`) on
+  the serial mesh, so MFEM's distribution and refinement carry it; rows: the coil's elements in mesh order (the local
+  ones of a model made on a ParMesh). A (3,) direction stays the parameter `T` (rotated by element frames).
+- `coil_direction` on a serial model solves on a ParMesh over COMM_SELF (every rank the whole coil, same result);
+  on a loaded model, on its ParMesh (local rows). Electrodes are no longer passed to the solenoidal projection: psi = 0
+  on the boundary faces the direction crosses covers electrodes on the mesh boundary.
+- MFEM is imported inside `coil_direction` (importing pytec3d still does not import MFEM).
+- Tests keep their old-style dicts through the test helper `fem_models.materials_of` / `model_of`.
+
+### Open points
+
+- Examples coil_3D_avoltemf(_ferr) build the toroidal direction from `model.elements.positions` (vertex averages);
+  the old Azimuthal frame used the image of the reference centre (`Model._spaces.element_centres`), up to 2.8 mm
+  apart on that mesh. Same results (6 digits), but coil_3D_avoltemf_ferr step 1 takes 523 linear iterations instead
+  of 151 (151 again with the reference centres). Which centre the public API should give is open.
+- An open coil whose electrodes are inside the mesh (not on its boundary) gets no psi = 0 there any more.
+
+## Minimal API, step 2: the formulation as data (2026-12-09)
+
+User: a formulation object with time_order, geometry (2/3), axisymmetric, domains, constants, boundary fluxes and point
+loads (load field -> DOF field, sign), DOF fields (MFEM collection, active components, domains, scalar flag), all the
+integrators with their coefficients and domains, the nonlinear laws and the output fields. No tests yet: fixed later.
+
+`pytec3d/_formulation.py` (private): `Formulation`, abstract (never instantiated: abstract `__init__`), and its
+subclasses `AV(dim, axisymmetric, time_integrated)`, `TPhi(dim, axisymmetric)`, `ReducedPhi()`, which set the
+attributes in their constructors; records `DofField`, `Integrator`, `Term`. Integrators are MFEM classes (CurlCurl,
+VectorFEMass, MixedVectorGradient, Diffusion, Mass, MixedDirectionalDerivative, the LF integrators), coefficients
+functions of one dict `p`. No helper functions. The old JSON library is not restored: its parser and expressions are
+more code than the Python classes (user: "do whatever requires less code").
+
+Target flow (user, 2026-12-09; next step): the System is built on a model and a formulation; its constructor
+distributes the mesh (today's load_model), reads the mesh (attributes = materials -> domains) and `model` materials
+(dict id -> Material), and builds the MFEM coefficients and integrators; the formulation only gives the block
+structure.
+
+### Decisions (2026-12-09, taken autonomously; to review)
+
+- `constants` is a dict by name (not a list): the coefficients read them by name.
+- No `name`: the class and its arguments.
+- Material tensor properties are 3 x 3 (the user's job; defaults `np.eye(3)`): no number -> tensor conversion. The
+  examples and tests giving numbers (``"mur": 1000.0``) are to fix.
+- Coefficients: `coefficients[name] = f(p)`, evaluated in order, each result added to `p` (constants, raw material
+  properties, element loads, coil direction `T`, points `x`, `lz`, the earlier coefficients). Defaults and shapes live
+  in the functions (`p.get("mur", 1.0)`, a number / diagonal / 3x3 tensor): no parameter declarations. A law replaces
+  `c` and `c_t` at the points; the later coefficients are evaluated again.
+- `Integrator(form, integrator, test, trial, coefficient, tangent, domains, transpose)`: the tangent coefficient on
+  the same integrator (no separate K_t lists); `transpose` = MFEM's TransposeIntegrator. With a scalar field: a linear
+  form integrator (row or column); scalar x scalar: the integral of the coefficient (`DomainLFIntegrator` against 1).
+- Negative terms are named coefficients (`minus_mu`, `coil_column`, ...): no text, no parsing.
+- 2D A_z: the curl written out - diffusion with R^T nu R, axisymmetric directional derivative and its transpose with
+  R^T nu b0, b0 = (0, -1/r), mass with b0^T nu b0 -, all times `dl`.
+- Outputs: by field, by domain (None: the others; absent: undefined there), lists of `Term(coefficient, operator,
+  field, dt)`; the operators (value, grad, curl) are semantic: the system evaluates them (2D axisymmetric curl with its
+  u / r term).
+- `Field` gets the load names: K_s, J_in, B_in (fluxes), AMPS, U, VLTG (point loads).
+- The new module sits next to the old pipeline (formulations/__init__, weakform.py, _library.py, _expressions.py,
+  _native kernels), which the solver still runs on; they go when the system assembles with these integrators.
+
+### Open points
+
+- The system does not use `Formulation` yet (next: assembly with the MFEM integrators, the coefficients at regions /
+  points, the scalar rows and columns).
+- Element loads (Js) are not declared: inferred from the coefficients that read them, or an attribute to add.
+- Laws: still text expressions (numba); the magnets' law input B - mu0 M (old `law_input`) is not represented.
+- The cut layer's ICUT is carried by T on its layer: implicit (no carrier attribute).
+- Axisymmetric A_z: one directional-derivative coefficient for both directions assumes a symmetric nu.
+- Nothing is checked or tested yet (signs of the 2D circuit-coupled V terms, time-integrated couplings).
+- Naming: `pytec3d._formulation` (new, private) next to `pytec3d.formulations` (old public classes, the laws).
+
+## Minimal API, step 3: the System (2026-12-09)
+
+`System(model, formulation, order=1, lz=1.0, comm=None)` (src/pytec3d/system.py; renamed `LinearSystem` in step 4): the
+constructor distributes a serial model and builds everything - `spaces`, `inactive` (true DOFs off a field's domains),
+`instances` (per scalar field, its materials), the coefficients and `forms`; `assemble()` fills `operators`.
+
+### Decisions (2026-12-09, taken autonomously; to review)
+
+- **The coefficients live in the integrators**: no coefficient objects of our own. A coefficient constant by material is
+  an MFEM PW{Const,Vector,Matrix}Coefficient by attribute; any other (it reads the point `x`, element arrays, a coil
+  direction per element) is a Python point coefficient (Py*CoefficientBase.Eval), its shape taken from one element.
+- **Deleted** (the old pipeline, superseded by _formulation.py + system.py): _coefficients.py, _forms.py, _library.py
+  (and the library json), weakform.py, _expressions.py, _native.py/_native.cpp, _jit.py, _quadrature.py,
+  formulations/_av.py, _tphi.py, _reduced_phi.py. formulations/ keeps only laws.py.
+- Model: no `_load`/`_layout`/`_region_parameters`/BC and load dicts; `Loaded(formulation, order, out_of_plane_length)`.
+- `import pytec3d` now imports MFEM (System at top level).
+- Material tensors (rho, mur, ...) are 3x3: user's responsibility, no conversion of scalars.
+- PyMFEM pitfalls found: `T.Transform(ip, x)` leaves `x` unchanged (use `x = T.Transform(ip)`); integrators may pass
+  an unsized Vector/DenseMatrix to Eval (`SetSize` first); an exception in Eval aborts the process (SWIG director).
+
+### Open points
+
+- Broken until rebuilt on the new System: _laws, _outputs, _newton, _gradient_kernel, _output, _fieldsplit, _blocks,
+  _solenoidal (used _native), _run_log, selection (used _library), _boundary_conditions, _boundary_loads, _dof_loads,
+  circuit, transient, _harmonic, _time_scheme, _report; tests and examples.
+- Still to build: block operator + BCs (inactive, Dirichlet, fluxes, point loads), solve/steps, laws (tangent forms
+  are built but the law evaluation is not wired), outputs, the solenoidal projection of T, the cut (ICUT) carrier.
+- Python point coefficients are slow (~12 us per point): vectorize per element or numba later if they dominate.
+- Only a smoke build was run (8 formulation variants, 1 and 2 ranks, assemble); no numerical check against v0.6.0.
+
+## Minimal API, step 4: nonlinear laws, LinearSystem / NonlinearSystem, Model without Region and Loaded (2026-12-09)
+
+User: a law has only its type and a Curve (analytical, or points in N-D NumPy arrays by the number of inputs); the
+NonlinearSystem, seeing the laws of a material, makes the MFEM coefficients instead of the linear ones. Model: no
+Region (attribute = material id = material, the domain is the material's), no `loaded`.
+
+### Decisions (2026-12-09, taken autonomously; to review)
+
+- `NonlinearLaw(type, curve)`, `Curve(function=None, axes=(), values=None)` in materials.py (Curve.__call__:
+  the function, or multilinear interpolation on the grid of the axes, linear extrapolation - no SciPy in the env);
+  `LawType` in domains.py: BH_CURVE (|H|(|B|) -> nu), HB_CURVE (|B|(|H|) -> mu), POWER_LAW (|E|(|J|[, |B|]) -> rho),
+  POWER_LAW_E (|J|(|E|[, |B|]) -> sigma). The old POWER_LAW_B / POWER_LAW_JB are a POWER_LAW of a 2-input curve.
+  `Material.laws` is a list. All exported at top level.
+- Formulation.laws: {LawType: (output field it reads, coefficient it replaces)}. Every law is isotropic: secant
+  y/s I, tangent + (dy/ds - y/s)/s^2 v v^T; dy/ds by a forward difference (h = 1e-6 s; at s = 0 the secant is the
+  slope). The second input of a 2-input curve is |B| (the formulation's B output).
+- `LinearSystem` (was System) uses the properties only; `NonlinearSystem(LinearSystem)` overrides `_find_laws` (its
+  `solution` / `rate` grid functions per mesh field, set by the caller) and adds `_law_values`, `_output`: the
+  replaced coefficient and the ones after it become point coefficients; the tangent forms are built.
+- assemble() reassembles: bilinear forms `Update()`, `Assemble(0)`, `Finalize(0)` (MFEM adds to an assembled matrix,
+  and the default skip_zeros drops entries a later solution fills).
+- Deleted: formulations/ (laws.py), _laws.py (the text/numba law compiler).
+- Model: `Region`, `Loaded`, `loaded`, `formulation`/`order`/`lz` properties, `_require_loaded`, `_unloaded`,
+  `_build_regions`, `_n_attributes` removed; `_set_materials` sets the attributes; nothing is checked after
+  distribution (user's responsibility). The system holds the formulation, order, lz.
+- Checked (smoke only): a linear curve gives K and K_t equal to the LinearSystem's (1e-11); K_t d matches the finite
+  difference of K(x) x to O(eps) for saturating curves (AV 3D, AV 2D axisymmetric table, ReducedPhi), 1 and 2 ranks.
+
+### Open points
+
+- Output terms of scalar unknowns (ICOIL in Jt of a coil) are left out of the law inputs; dt terms read `rate`.
+- A law input reading the coefficient a law replaces (T-PHI B = mu H with an HB law) fails at the point (KeyError).
+- Anisotropic base tensors are replaced, not scaled, by the law; laminations / anisotropic laws not covered.
+- Point coefficients per integration point in Python (curve calls per point): slow; vectorize later.
+- selection, circuit, _newton, _run_log, _outputs, ... still use Region / `_unloaded` / `loaded`: rebuilt later.
+
+## Minimal API, step 5: Model and Selection (2026-12-09)
+
+User: coordinate systems dropped; mesh and materials public; no MATERIAL array, no element arrays, no set_materials
+(attribute ids only); no elements / boundary / vertices attributes (selections are independent objects); attribute and attribute-set methods on the
+model; Selection is only the selection object, its class methods make selections, any number of them; loads /
+conditions / fluxes on the system, taking a Selection; no _Sets. Later: circuit and cuts belong to the system (like
+loads and conditions), not to the model.
+
+### Decisions (2026-12-09, taken autonomously; to review)
+
+- `Selection(model, kind, mask)` dataclass (selection.py; replaces entities.Entities and the APDL-style functions):
+  class methods `all`, `attribute` (values, range, list, or an attribute set name), `where` (predicate of positions),
+  `nearest`; operators `| & - ~`; `vertices()`, `elements()`, `boundary()`; `indices`, `positions`, `attributes`,
+  `count()`. Dropped: modes s/a/r/u, select_position (use `where`), `lowest`, `^`, unique_attributes, Readings /
+  get_selection_values / get_values_at / integrate (outputs rebuilt on the system later), BoundaryGenerator, _Sets.
+  Positions straight from MFEM, nothing cached (user: "isn't MFEM simply providing the vertex positions and element
+  centroids?"): vertices = `GetVertexArray`, elements / boundary elements = vertex averages (vectorized from MFEM's
+  vertex-to-element and face tables; the exact volume centroids by linear forms dropped - not needed to select; a
+  curved mesh's vertex array may lag its nodes). Kept: the vertex mask made consistent over ranks (an H1 order-1
+  prolongation: MFEM has no direct call) and the boundary-element vertices from the face tables (MFEM has only a
+  per-element GetBdrElementVertices; no Python loops over entities).
+- `Model(mesh, materials=None)`: public `mesh`, `materials` (dict by attribute), `comm`; no stored selections (user:
+  selections are independent objects given to the model's and the system's methods; MFEM's mesh gives all entities). Methods: `read`, `write`, `distributed`,
+  `set_attribute(selection, value)`, `add_set(name, selection | attributes, boundary=False)`, `sets(boundary)`,
+  `generate_boundary(attribute, selection, other, outward_from)` (elements: around; vertices: on), `make_periodic`,
+  `refine`. Removed: assign, material(), set_materials, the MATERIAL array, add_array / array / has_array, frames,
+  add_cut, the circuit and cut attributes, add_boundary_set and remove_set (MFEM's `mesh.attribute_sets` directly).
+- Deleted: entities.py, coordinate_system.py, periodic.PeriodicBoundary (the coordinate-system shift).
+- Deleted _blocks.py and tests/test_blocks.py (user: no longer used): the LinearSystem lays out its blocks itself
+  (spaces, inactive, instances).
+- Coil -> `StrandedCoil` (user), no `direction`: the system solves the 3D coils' current directions when it is built
+  (the first point the operators need them; a NumPy array (local elements, 3), not a grid function); after a
+  refinement a new system solves them again. Decision (to review): the electrodes / cut of that solve are fields of
+  StrandedCoil (`entry`, `exit`, `cut`); user: they are the names of boundary attribute sets of boundary elements
+  the user generates (Model.generate_boundary, add_set); 2D coils: e_z. coil_direction is internal
+  (_coil_direction.coil_direction(mesh, attribute, entry, exit, cut) on the ParMesh). The model holds no grid
+  function: `mesh`, `materials`, `comm` (a property); _setup / _set_directions / the direction field removed.
+- Deleted _solenoidal.py and _gradient_kernel.py (and their tests; built on the old quadrature arrays / layout).
+  Plan (user agreed): ONE private method of the system, written with the solve, projecting every source vector of an
+  edge field off the gradient kernel of the step matrix: P = I - M G_k L^-1 G_k^T, L = G_k^T M G_k (M the unit edge
+  mass, G MFEM's discrete gradient: ParDiscreteLinearOperator + GradientInterpolator, H1 -> ND of the order; L by
+  PCG + BoomerAMG), applied to F (and boundary fluxes), to each coil column (P c) and row (P^T r). Replaces both:
+  the coil direction need not be solenoidal (a direction 1e-5 off stalled GMRES). Knowledge kept from
+  _gradient_kernel (git 3e1b10c4): the kernel columns G e_i found from A^T itself (||A^T G e_i|| <= 1e-12 ||D G e_i||,
+  D = |diag A|: no essential edge, no mass term); A-V: coupled left-kernel vectors (G e_i, beta e_i) with V of the
+  same H1 space (||A^T G e_i + beta A^T S_V e_i|| <= 1e-6 ||A^T G e_i||: different forms, different rules), the A-V
+  matrices are not symmetric; built once per step matrix, nothing when there is no kernel.
+- Deleted _spaces.py (the Spaces cache) and tests/test_spaces.py; _mfem.py keeps the imports, CSR (MFEM tables as
+  NumPy), attribute_marker and true_dofs (the true DOFs of some elements over the ranks: element DOF table + the
+  prolongation's transpose, replacing Synchronize + the local-to-true map); MfemHelpers (hypre_csr, injection,
+  int_array) removed (mfem.intArray(list) directly). The model makes its one L2 grid function (coil directions)
+  itself; the system its L2 space for scalar x scalar; coil_direction its spaces on its ParMesh.
+- Deleted _fieldsplit.py and its test (block diagonal preconditioner extracting the field blocks from one monolithic
+  matrix): the solve will use MFEM's BlockOperator / BlockDiagonalPreconditioner on the system's per-form operators.
+  Knowledge to keep (see git history, 3e1b10c4): FGMRES right-preconditioned; AMS on ND blocks with a mass term on part
+  of the domain needs the diagonal scaled by 1 + 1e-4 (FieldSplit.AMS_REGULARIZATION); ADS for RT in 3D; BoomerAMG
+  (systems) for H1; the scalar / circuit unknowns together in one small dense block solved exactly (their rows alone
+  are singular); SetOperator rebuilds it for each Newton Jacobian.
+- Deleted _dof_loads.py and its test (point loads, scalar DOF values; old layout): rebuilt in the system later.
+- Deleted _boundary_conditions.py, _boundary_loads.py and their tests (built on the old layout): conditions and fluxes
+  will be a few lines of the system on Selections (GetEssentialTrueDofs + a boundary projection; a boundary
+  integrator on a linear form).
+- Deleted geometry.py (user: "all this is pure extra work"): predicates are plain NumPy in the scripts; periodic.py
+  inlines the axis normalisation and the rotation matrix it needs.
+- The model files carry no arrays any more (read ignores stored ones).
+
+### Open points
+
+- The system's setters (boundary conditions, fluxes, point loads, element loads Js, circuit, cuts) on Selections: to
+  build; the formulations' element load Js is now a load, not a model array.
+- coil_direction still takes boundary attributes (entry / exit / cut), not Selections.
+- Modules still on the old API: _boundary_conditions, _dof_loads, circuit, _outputs, _run_log, transient,
+  locate (selection.get_values_at), convert (arrays), tests, examples, docs.
+
 ## 11. More of MFEM (adaptivity done; the rest open)
 
 Error estimators with `ThresholdRefiner` (adaptive refinement; `Model.refine` exists), curved high-order geometry,
@@ -423,3 +655,305 @@ partial assembly for large ND problems.
 * Curvilinear orientations and computed coil directions are evaluated at the element centres (as the old frames):
   at the quadrature points would be exact for the analytic ones.
 * The ITER suite still names AVA3D_nodal (not run on this branch).
+
+## Minimal API, step 6: loads (body loads first)
+
+- Js is not a material property: the formulations' Js integrators (AV 3D/2D, ReducedPhi) are gone, so is the
+  coefficient ``js``.
+- A body load, like a point load, belongs to a DOF field: ``Formulation.body_loads`` maps the load field (``Field.JS``)
+  to (DOF field, MFEM linear form integrator): AV 3D ``A``/VectorFEDomainLFIntegrator, AV 2D ``A``/DomainLFIntegrator
+  (value: the out-of-plane component, times ``dl``: lz, axisymmetric 2 pi lz r), ReducedPhi ``Hs``/
+  VectorFEDomainLFCurlIntegrator.
+- ``LinearSystem.body_load(field, on: Selection, value) -> BodyLoad`` (pytec3d.loads, a plain dataclass, kept in
+  ``system.loads``): adds the integrator to the F form on the attributes of the selection's elements (over the ranks),
+  F assembled again. Value: number/vector, ``f(x)``/``f(x, t)`` compiled by ``mfem.jit``, or an MFEM coefficient.
+- Speed (measured, 90k hex, ND1, 1 core, us/element): standard assembly constant 1.3-1.5, numba 1.8-2.6, Python
+  coefficient 101.5. MFEM's fast LF assembly (``UseFastAssembly(True)``, called AFTER adding the integrators: it builds
+  its extension then; called before, it segfaults / "y wrong length"): constant 0.33, numba 1.17 (one call per point),
+  a VectorQuadratureFunctionCoefficient filled by one vectorized NumPy f(X, t) on the quadrature points (MFEM's
+  GeometricFactors COORDINATES, the rule IntRules.Get(geom, 2 order) the fast kernel uses; MFEM takes the QF by
+  reference) 0.55 = 0.17 NumPy + 0.38 assembly, same |b|. No C++ needed. Caveat: MFEM's fast LF kernels are for
+  tensor elements (hex/quad) of one geometry. Not built in yet (open).
+- Open: the output Jt in stranded conductors (was ``Term("Js")``) must read the body loads; SetTime of the loads'
+  coefficients by the time stepping; a selection made on the serial model is invalid after the system distributes it
+  (selections for loads and BCs are made after the system: decided).
+- BoundaryCondition / BoundaryFlux / PointLoad done the same way: ``boundary_condition(field, on, value)`` (true DOFs:
+  GetEssentialTrueDofs of the selection's boundary attributes; values: ProjectBdrCoefficient / ...Tangent, private
+  ``_boundary_values``), ``boundary_flux`` (BoundaryLFIntegrator / VectorFEDomainLFIntegrator as a boundary integrator
+  of F, sign, 2D times dl), ``point_load`` (number at the selection's vertices: true DOFs by the restriction matrix;
+  ``Formulation.point_loads`` sign). Scalar unknowns (ICOIL, 2D V, ICUT): ``on`` an element selection, the instances
+  are its attributes. All restricted to whole (boundary) attributes. Kept in ``system.loads``; the solve applies
+  BCs and point loads (open).
+
+## Minimal API, step 7: the steps (linear, transient, Newton, circuit)
+
+- Public: ``LinearSystem.step(to, static=False, theta=1.0)``; the state ``solution`` / ``rate`` (per mesh field a
+  ParGridFunction, per scalar field one value per instance, ``"CIRCUIT"`` the circuit's unknowns; initial conditions:
+  set them before the first step) and ``time``; ``LinearSystem(..., circuit=Circuit)``; plain class attributes
+  ``rel_tol``, ``max_iter`` (linear), ``newton_rel_tol``, ``newton_abs_tol``, ``newton_max_iter``, ``line_search``
+  (halvings; the backtracking line search lost with the C++ module is back, in Python). Nothing else public.
+- Deleted: transient.py (schemes -> ``theta``/``static``; histories -> f(x, t) coefficients (SetTime by the step) and
+  g(t) callables for point loads, scalar boundary conditions, circuit sources), _time_scheme.py (Newmark dropped: no
+  second order formulation), _newton.py (Newton in the system, own loop). ``march`` dropped: a Python loop.
+- One block matrix: mesh fields' HypreParMatrix blocks (ParAdd per form, structural zero diagonals) + one dense block on
+  rank 0 (scalars' instances + circuit), its couplings via PyMFEM's ToHypreParCSR (row blocks: transposes of column
+  blocks), merged by HypreParMatrixFromBlocks. Preconditioner diagonal blocks = the field blocks eliminated separately.
+- Gradient kernel (the noted single projection): detected on the mesh-only eliminated matrix (old criteria), cached
+  per (forms, essential DOFs); P = I - M G_k L^-1 G_k^T applied to the right-hand side / Newton residual and to the
+  scalars' rows and columns (the 3D coil direction need not be solenoidal).
+- Newton: own loop; R = K x + C v - F with v = c_v x + h; with laws of state inputs only (no ``dt`` term in the law's
+  output) the C term is the rate of Q(x) = C(x) x (dB/dt), Q, Q' kept; tangent K_t + c_v C_t (K_t now holds every
+  integrator, tangent coefficient where it differs). Convergence: ||R|| <= newton_rel_tol * largest residual of the
+  analysis, or newton_abs_tol.
+- Smoke-checked on 1 and 2 ranks (scratchpad solve1-7, no pytest): 2D Poisson exact; 3D edge B exact at element
+  centres; 2D diffusion vs series (BE, CN); 3D stranded coil in a circuit I = U / (R + Rc) exact, BE switch-on
+  geometric to 8 digits; time-integrated AV identical; A-V eddy (coupled kernel), T-phi (coupled kernel) and reduced
+  phi converge; Newton vs analytic BH strip (1e-4, discretization); linear-curve laws reproduce LinearSystem (H, J;
+  dA/dt 5e-11); saturating T-phi rank-independent.
+- Open: TPhi cut layers (ICUT) still have no carrier; time-harmonic (_harmonic.py) and outputs to rebuild; laws are
+  Python point coefficients (slow: 8 s for 6^3 T-phi, 3 steps) - the quadrature-array coefficients next; removing a
+  body load / flux (they are integrators); tests and examples; ToHypreParCSR uses COMM_WORLD (a sub-communicator
+  system is not supported).
+
+## Minimal API, step 8: element order, point coefficients, outputs, model files (2026-12-09)
+
+### Decisions (2026-12-09, user + taken autonomously; to review)
+
+- **Order in the formulation**: ``AV(..., order=1)``, ``TPhi(..., order=1)``, ``ReducedPhi(order=1)``; any order
+  (MFEM's collections); the system reads ``formulation.order``.
+- **Point coefficients as in the old native.cpp** (restored, trimmed: _native.cpp / _native.py - geometry-rule
+  integrators, checked quadrature-function coefficients, compiled on first use, cached in ``$PYTEC3D_CACHE_DIR`` or
+  ~/.cache/pytec3d): a coefficient that varies inside a material is an MFEM QuadratureFunction coefficient on a
+  QuadratureSpace of order 2 order + mesh order, its integrators on that rule; values by NumPy per attribute (laws
+  vectorized: secant and tangent), field values at the points by MFEM's ``Coefficient.Project(QuadratureFunction)``.
+  Saturating T-phi 6^3, 3 steps: 4.3 s -> 0.8 s.
+- **Outputs** (user): per output field of the formulation an L2 ParGridFunction of the formulation's order (vdim 3; 1
+  for the densities), set after each step: the domain's terms at the quadrature points, L2-projected element by
+  element (block-diagonal inverse mass). Zero where the formulation has no term: Jt of the stranded conductors is not
+  made from the body load (user: removed on purpose). ``write(name, directory)``: a ParaView data collection, a cycle
+  per call, the outputs only. Deleted: _output.py, _outputs.py.
+- **Model files** (user): ``Model.write(path)`` saves the mesh in MFEM's format only (``.mesh``; attributes, boundary
+  elements, attribute sets; distributed: gathered on rank 0); ``Model.read(path)`` = ``mfem.Mesh`` (+ nonconforming).
+  No model data JSON, no element arrays: materials, circuit, loads are analysis data. Deleted: _storage.py.
+  ``convert.to_mfem``: reads with MFEM, saves the ``.mesh`` (VTU cell data other than ``material`` dropped);
+  ``cdb_to_vtu`` kept.
+- **Loads** (user): ``boundary_conditions``, ``boundary_fluxes``, ``vertex_loads``, ``vertex_constraints``,
+  ``body_loads`` lists (no single ``loads``). New ``VertexConstraint`` / ``vertex_constraint(field, on, value)``: an H1
+  field fixed (Dirichlet) at the vertex DOFs of a selection, a number or g(t); essential DOFs after the boundary
+  conditions (they win).
+- **Floating potentials are grounded by the user** (vertex_constraint at one vertex, as examples/coil_3D_avoltemf did):
+  a floating conductor's V constant is an extra null vector whose left counterpart depends on the matrix (not a
+  per-node gradient vector: the kernel detection cannot find it; dense SVD of a 6^3 case: 126 null vs 125 detected);
+  the M-orthogonal projection leaks into it and Newton's inner solve stalls. No automatic grounding.
+- **Bug fixed**: the output fields read the solution through a cache cleared only on assembly: a LinearSystem (no
+  reassembly per step) kept the first step's B, E, H. Cleared per step now.
+- Deleted as unused by the new API: _run_log.py, _report.py (the run log of the old System), locate.py (probes on the
+  old ``gridfunction``; GSLIB is usable from PyMFEM directly); their tests and test_output / test_outputs /
+  test_storage. _harmonic.py kept as reference for the time-harmonic step.
+- Smoke-checked (1 and 2 ranks): 3D bar B, H exact at element centres; A-V linear-curve power law = LinearSystem to
+  3e-11 (grounded); model write/read round trip.
+- Open: time-harmonic; TPhi cut layers (ICUT); tests and examples (old API); test_convert to update.
+
+## Minimal API, step 9: module split, plain enums, private periodic machinery (2026-12-09, user)
+
+- "Vertex" everywhere, as MFEM names it: VertexLoad / vertex_load / vertex_loads, VertexConstraint /
+  vertex_constraint / vertex_constraints, ``formulation.vertex_loads`` (the quadrature-point machinery keeps "point").
+- Modules: domain.py (Domain only), field.py (Field only), LawType in materials.py with the rest of the nonlinear
+  laws, loads.py -> loads_boundary_conditions.py; domains.py deleted.
+- Domain, Field, LawType: plain ``Enum`` (no StrEnum: names are not accepted for members); ``Domain.of``,
+  ``Field.of``, ``Field.rank`` removed (unused). Output files use ``field.value`` as the name.
+- periodic.py: the user only makes ``PeriodicBoundary(kind, vector, angle=0, origin=(0, 0, 0))`` (exported); the
+  images, the vertex matching and the identification are private (``_images``, ``_match``, ``_identify``), called by
+  ``Model.make_periodic(boundary, on, tolerance)``. ``Periodic.translation`` / ``rotation`` removed.
+
+## Minimal API, step 10: custom formulations, Newmark, cuts, time-harmonic, examples, performance (2026-12-10)
+
+### Decisions (2026-12-10, user + taken autonomously; to review)
+
+- **Formulation public** (user): formulation.py (was _formulation.py) exports Formulation, DofField, Integrator, Term
+  and the built-in AV, TPhi, ReducedPhi; a user derives a Formulation (time order 0, 1 or 2) and gives it to the
+  system. ``scalar_outputs``: its output fields of one component (AV: the coil densities).
+- **Newmark** (user): time order 2, ``step(to, beta=1/4, gamma=1/2)``; state ``acceleration``; the M forms
+  (``M``, ``M_t``) in the step matrix and the residual.
+- **integrate(field, on, dl=True)** (user): the integral of an output field over a selection (2D: times dl unless
+  ``dl=False``). Selection results (energy, force, torque, ...) are the user's post-processing (user).
+- **ElementConstraint** (user): ``element_constraint(field, on, value)``: every DOF of the selected elements fixed to
+  a value projected on the space (a number, a vector, f(x) or f(x, t)); essential DOFs after the boundary conditions.
+- **Cuts** (T-phi multiply connected conductors): ``CutLayer(side=...)`` material (the side: a boundary attribute set,
+  as StrandedCoil.cut); ``DofField.carrier``: ICUT carried by T, T = T' + P ICUT with P = G zeta on the DOFs of the
+  layer's elements (those on the conductors too: with n x T' = 0 there the conductors carry the current; P kept off
+  the other conductor edges, or a cancelling gradient appears). T's own DOFs: the conductors only. The T blocks
+  folded after assembly (rows P^T A, columns A P, P^T A P); the state holds the whole T. ICUT driven by a boundary
+  condition on the scalar (a current) or a vertex load VLTG (a voltage); one unknown per CutLayer material (series:
+  one material).
+- **Time-harmonic** (user: adapt): ``LinearSystem.harmonic(frequency, phase=0)``: the phasors of
+  (K - w^2 M + jwC) U = F in real form, FGMRES with diag(P, P), P the system's preconditioner of K - w^2 M + wC
+  (as _harmonic.py, deleted); the state (solution, rate, acceleration) at the phase angle, outputs included; the
+  phasors kept per frequency (another phase: no solve). A phasor of a result: q(0) - j q(pi/2).
+- **Bug fixes** found by the examples: (1) a law's coefficients made from replaced ones (TPhi ``rho_k``) were
+  evaluated once from the material's property: the law never reached the forms (TPhi power law diverged); now the
+  replaced names are dropped first, the derived coefficients become point coefficients. (2) A law of two inputs on
+  TPhi reads B = mu (T - grad PHI): the coefficients the inputs need are evaluated before the laws. (3) MFEM's
+  gradient projection crashes on the ranks holding one geometry of a mixed mesh too: the generic projection when the
+  mesh is mixed on any rank. (4) Mixed-mesh quadrature (Native.project) for gradients.
+- **Newton as before the rewrite**: the start is the extrapolated guess only if its residual is finite and lower than
+  at the previous solution, which enters the reference of the test either way; the inner Krylov solves stop at a
+  tenth of Newton's target at the latest (inexact Newton) and keep an iterate that stalls below its right-hand side.
+  (coil_3D_avoltemf_ferr: 12 Newton its and a 2000-iteration stall -> 7 + 2, 20.5 s -> 6.0 s.)
+- **Performance**: an edge field on part of the mesh (T-phi's T) is preconditioned by AMS on its active DOFs only
+  (P^T B P, the discrete gradient P^T G Q on the vertices of those edges, their coordinates), the eliminated rows the
+  identity: ring_3D_tphi 3.6 -> 0.4 ms per preconditioner application. ParaView files written at zlib level 1
+  (a third faster, hardly larger).
+- **Examples** rebuilt in the new API, all 14, results as the old ones (printed values to their digits): the
+  ``.mesh`` files replace the VisIt collections (deleted); Newton iteration counts no longer printed. bulk_2D_tphi_axisym:
+  the solution equals the old one (PHI to 11 digits, max |J|), the old probe of B read a different value (0.03 T off
+  near the bulk); the new reading is -mu0 dPHI/dz exactly.
+
+- **Preconditioners by space** (user): ND AMS (on the active DOFs if the field is on part of the mesh), RT ADS in 3D
+  and AMS in 2D, H1/L2 BoomerAMG (vector fields: systems options, byVDIM). Multi-component H1 fields stay possible in
+  a custom formulation (DofField components).
+- **Logging as on main** (user: debuggable): pytec3d.system logs the system (fields, DOFs, inactive, dense unknowns,
+  set-up time), each step (scheme, linear and Newton iterations, final ||R||, time) and the time-harmonic solves at
+  INFO; each Newton iteration, each Krylov solve (iterations, residual, target), the preconditioners and the step
+  matrix set-ups at DEBUG (PYTEC3D_LOG_LEVEL=DEBUG).
+- **Time-step halving** (user: the loads are evaluated at each part's end by SetTime, so no new Newton solver):
+  ``max_bisections`` (plain class attribute, default 0): a transient step whose solve fails (Newton not converged, a
+  non-finite residual, a linear solve) is restored and halved, recursively, at most that many times in a row.
+- Material databases: plain Python scripts of Material objects (user: no model JSON).
+- **Adaptivity** (user): ``LinearSystem.adapt(fraction=0.5, tolerance=0, field=B) -> error``: Zienkiewicz-Zhu
+  estimate of an output field (its distance from its global L2 projection on continuous H1, per element, at the
+  quadrature points; the global value relative to ||F||); above the tolerance, the elements over ``fraction`` of the
+  largest indicator are refined and the system is made again in place (formulation, circuit, lz, settings kept); the
+  loads, boundary conditions and state are not ported: the user's loop applies them again (Selections made again on
+  the new mesh). Below the tolerance nothing changes (the last solution kept). Hexahedra/quadrilaterals: a
+  non-conforming mesh. tests/test_adaptivity.py rewritten for it (serial = 2 ranks).
+- **Properties as functions of the points** (user): a property may be ``f(x)``, x (n, 3), one value per point: a
+  material in a local frame is a few NumPy lines in the user's function (no frame / orientation classes). Evaluated
+  once per material at its quadrature points and cached; every coefficient made from it becomes a point coefficient
+  (as with the laws). Plain NumPy: no numba needed (user).
+
+### Open points
+
+- docs/user_manual on the new API (not done: the user asked for the theory manual only).
+- The benchmark suite (benchkit) on the new API: step 11.
+- The old reference worktree in the scratchpad to remove.
+
+## Minimal API, step 11: selections that follow the model, tests, theory manual, conda test (2026-12-10)
+
+### Decisions (2026-12-10, user + taken autonomously; to review)
+
+- **Selections belong to the model and follow it** (user). ``model.select(attribute=, where=, nearest=, kind=)`` is
+  the one factory (the class methods Selection.all / attribute / where / nearest removed: user); without arguments,
+  all the entities of the kind; ``kind`` defaults to ``"vertices"`` with ``nearest``, else ``"elements"``. No
+  public constructor from a raw mask (user). A Selection stores its rule (model -> mask) and the kinds of entities
+  it depends on; its ``mask`` is evaluated again when the model's version of one of those kinds changed, else
+  cached. ``Model._version`` is per kind (elements, boundary, vertices): distribution, refinement and periodicity
+  bump all of them, ``generate_boundary`` the boundary only; ``set_attribute`` and ``add_set`` bump nothing (the
+  entities are the same: a selection made before keeps its entities - the coil_3D pattern ``below`` selected by
+  position, then given an attribute, then used). Operators (| & - ~) and conversions (vertices, elements,
+  boundary) compose rules, their kinds the union. The meaning may shift after a refinement (a rule ``attribute=2``
+  selects the children; ``where`` is evaluated on the new mesh): accepted (user). ``generate_boundary`` returns the
+  selection of the generated attribute. ``adapt`` marks by a rule of the marked elements.
+- **Bug fixes** found by the rewritten tests: (1) a NonlinearSystem without laws had no tangent forms (hypre setup
+  error): the tangent is then the forms. (2) Newton stalled at 1e-4: the inner floor is in Newton's 2-norm, CG
+  tests its preconditioned norm: the floor converted. (3) 2D RT boundary condition aborted (tangential projection of
+  a 2-vector): RT fields use the normal projection. (4) Jt = Js in the stranded conductors (a regression of step 10:
+  Jt was zero there).
+- **Examples flat** (user): a plain sequence of standard API calls, very basic Python, one statement per line, no
+  helper functions (a GUI will one day write such scripts by tracing the user's operations); only the load
+  functions given to the API are ``def`` (numba-compiled).
+- **Tests rewritten** on the new API (76, serial and 2 ranks): the old ones of removed modules deleted (expressions,
+  jit, library, weakform, forms, coefficients, entities, functionals, analysis); tests/points.py (FindPoints
+  probes) is the only helper. T-phi without a gauge: compared by its outputs (H, Jt).
+- **Theory manual** on the new API (implementation.rst rewritten: integrators, coefficients, unknowns, constraints,
+  schemes, solvers, own Newton, outputs, adaptivity; the old names in the other pages). The user manual: not yet.
+- **Cuts unified** (user: "unify what makes sense in the same code ... minimal API"): one function builds the cut
+  function zeta (H1 of order 1, 1 at the vertices of a boundary attribute set, from model.select) for both cuts -
+  the stranded coil's current-direction solve (its source chi grad zeta) and T-phi's cut layer (P = G zeta on the
+  layer); the coil solve takes the model (its sets and selections, no own markers / true-DOF code).
+  ``generate_boundary(outward_from=)`` takes a selection of elements as well as attributes: the coil cut no longer
+  needs a temporary attribute (examples coil_3D_*: ``outward_from=below``; results identical). What stays apart: the
+  side of the coil's cut comes from the faces' normals (one material), the cut layer's from its own elements.
+- **Bug fixes** found by the benchmarks: (5) a 2D stranded coil's ``T`` property was overwritten by (0, 0, 1): now
+  the default only (axisymmetric MAPDL twins need T = -z: z is -phi). (6) ``write`` aborted on meshes with pyramids
+  (MFEM's VTK has no Lagrange pyramid): high-order output only without pyramids, else refined linear cells.
+- **Benchmarks, simple suite** (pyTEC3D_APDL_benchmarks, branch api-minimal): flat macros reading the run's
+  model_data.json / time_history.json; the models ``<case>.mesh`` (tools/to_mfem.py); benchmark_case.py removed.
+  The macros write ParaView (``system.write``) and ``globals.json`` (V, VOLT, EMF per step); the extractor takes the
+  cell means of the output fields to the MAPDL mesh (Simpson weights on quadratic quadrilaterals: MAPDL's ETABLE
+  values are integration-point means). A_z of the 2D cases no longer compared (write saves the output fields; B and
+  Jt are compared); the comparison takes its fields from cases.json. The 3D stranded coils' direction solved through
+  a cut (as the examples). 26 / 26 cases within tolerance (prisms skipped as before).
+- **conda/tests/test_install.py** flat on the new API (AV 2D, stranded, a body load g(t), the integral of A_z).
+- **Benchmarks, formulations suite** (2026-12-10; user: "do not add anything to the API, just add post processing
+  stuff to the tests macros"): common/pytec3d_driver.py (the old selection-module API) removed; one flat macro per
+  case, variants one after the other: the mesh of the settings (ogrid / patch -> mfem_mesh), Model, materials, system,
+  conditions on model.select, steps; boundary values numba functions of x (and t: np.interp over the step values).
+  Each macro does its own post-processing with MFEM objects (cell means: the integral of the output field over each
+  element by an order-0 L2 linear form with a Gauss rule of order 8 - the default rule of an order-0 test space is one
+  point -, divided by the volume; serial run: the mesh order) and writes results.npz with the old keys. Results: 26 /
+  28 cases within tolerance; the patch tests exact to round-off on every shape and order (the non-affine hexahedron
+  excepted, as before). Choices: the Kim law (old power_law_b, power_law_jb) is a two-input curve E(|J|, |B|) on a
+  grid (``jc_curve``: the closed form on the J of the E-J table and |B| in 0..1 T); bean_slab with line_search = 16
+  (n = 100 diverged without it); coil_core / closed_core: the cells where T is fixed are SOLID_CONDUCTOR (CUT_LAYER now
+  means a cut); closed_core's magnetization variants: a HARD_MAGNETIC material per cell value of T0 (see open point
+  2); newton_iterations no longer saved (the log has them). The ITER suite is not portable: the plasma algorithm
+  (main: python/src/pytec3d/algorithm.py) was removed from the MFEM branches in 6a289b06 and never ported.
+
+### Open points found by the formulations suite (2026-12-10; to decide with the user)
+
+1. **Magnets with a law in A read B, not B - mu0 M** (the user's convention of 2026-11-24, ``law_inputs``, lost with the
+   JSON element library in 3e1b10c4): magnet_bh AVA3D_edge B_mean 3.26e-2 > 3e-2. Fixed with ``law_inputs``, then
+   **replaced** (user, 2026-12-10): laws are generic, the curve includes the magnetization (user side, nothing
+   checked). **Problem found:** in A the law is H = nu_s(|B|) (B - mu0 M), so the curve including M is
+   h(b) = b nu_rev(|Br - b|); nu_rev grows with saturation, so h decreases for b near Br (magnet_bh: 0.80 < b < 1.26 T):
+   the tangent is indefinite, CG breaks down (NaN). **Fixed 2026-12-10** (user): a law has ``inputs`` (output fields
+   and properties by name: B and M) and ``variables`` (a function of the inputs: B - mu0 M), the curve of the
+   variables' magnitudes; a magnet in A reads its reversible curve. Test: test_magnetization (a law of B - mu0 M).
+2. **A property given as a function of the points does not enter F** (``M = f(x)``: no source; closed_core gave B = 0).
+   **Fixed 2026-12-10** (user): no defaults (mur on every attribute, air included; symmetry; the 2D coil T): a
+   coefficient that misses a property is a point coefficient, a missing one a ModelError naming it; M optional (0) in
+   the conductors only (``Formulation.optional``). Test: test_property_function (M = f(x)).
+3. **Exceptions in numba load functions are swallowed** (ZeroDivisionError printed as "Exception ignored", wrong
+   boundary values silently): should raise.
+4. **norris_wire Q / Norris 1.28 / 1.19** (pymfem-api 2026-11-26: 1.22 / 1.11; the wire_2D_tphi example 1.247): not the
+   cut (a DC test within 0.6 % of mu0 I / 2 pi r), not the tolerances, not the loss integral; bean_slab (3D power
+   law) unchanged. To bisect pymfem-api -> api-minimal.
+5. **A boundary condition acts on the attributes of its selection**, not the selection (``box & off_axis`` became all
+   of attribute 1). **Fixed 2026-12-10** (user): boundary conditions given on attribute sets only, by name; taken
+   autonomously: boundary fluxes and body loads too (the same whole-attribute behaviour); a name that is not a set
+   (of the right kind) is a ModelError.
+6. **3D AV of order 2 with V converges slowly** (eddy_sphere: up to 1323 Krylov iterations, 200 s per step for 87k A
+   DOFs): the A-V block preconditioner.
+8. **Body loads and boundary fluxes cannot be removed** (user): ``body_load`` / ``boundary_flux`` add their integrator to
+   the load form of the DOF field and assemble it; removing the record from ``system.body_loads`` /
+   ``system.boundary_fluxes`` leaves the integrator in the form, so the load keeps acting (found with the simple
+   suite: step-varying loads had to become time functions f(x, t)). The lists suggest removal works, as it does for
+   ``boundary_conditions``, ``vertex_loads``, ``vertex_constraints`` and ``element_constraints`` (read at every step).
+   To decide: rebuild the load forms from the lists when they changed, or document that these loads are permanent.
+7. Manual: PyMFEM lifetimes (an inline FE collection is freed: segfault), the one-point default rule of order-0 test
+   spaces, GetElementAverages scalar only; the user manual still on the old API. User guide (user, 2026-12-10): a coil
+   given as a fixed T is a SOLID_CONDUCTOR with an element constraint of T (CUT_LAYER is a cut); an analysis starts from
+   a proper initial state (a static step: magnets and magnetized conductors switch on in the first step otherwise);
+   what a law's curve maps in each formulation (a magnet's curve includes its magnetization).
+
+### Decisions (2026-12-10, user)
+
+* **Generic nonlinear laws**: ``NonlinearLaw(coefficient, inputs, curve, variables)`` - the coefficient it replaces
+  (secant, and its ``_t`` tangent), its inputs (output fields, material properties by name), its variables (a NumPy
+  function of the inputs; None: the inputs), the curve of the variables' magnitudes by points (N-D) or a function;
+  LawType and the formulations' law tables removed; a law the formulation cannot apply is a ModelError.
+* **M is the remanent magnetization**: B = mu0 mur H + mu0 M (main and the theory manual had mu0 mur M, the code mu0
+  M; the macros of phi3d_magnet / closed_core convert the benchmarks' coercive field: M = mur Hc). M in HARD_MAGNETIC
+  (required) and the conductors of every formulation (optional, 0). Test: test_magnetization (mur 3, every
+  formulation, conducting magnets).
+* **Parallel fix**: the solution's values at the points are projected on every rank before the per-attribute loops
+  (``_prefetch``: MFEM's projection is collective; a rank without points of a conductor hung).
+* **Main aligned** (libMesh, uncommitted): nonlinear_laws.json generic (inputs, variables, curve {x, y, args},
+  coefficients; secant and tangent written by the generator); bh_curve reads B - mu0 M; an expression of a replaced
+  coefficient follows the law with its secant (nu_br = nu b_r: the magnet's load nu(|B - mu0 M|) mu0 M, as here);
+  b_r = mu0 M in every domain of the A types (M 0 by default); M in the T-phi SOLID_CONDUCTOR and PHI3D_nodal
+  STRANDED_CONDUCTOR; Model.set_bh_curve / set_power_law and power_law_b removed (set_nonlinear_law; Kim = a
+  power_law_jb table); a law selected on cells of a type it does not apply to is a validation error. Consequence:
+  closed_core's nonlinear AVA3D_edge cannot have the coil as M = T0 in the iron (no M gives H = H(B) - T0 with the
+  law of B - mu0 M): it has the coil current Js, as here; linear, M = mur T0 in the iron.

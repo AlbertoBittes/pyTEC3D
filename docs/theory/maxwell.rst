@@ -55,7 +55,7 @@ Weak form
 ~~~~~~~~~
 
 Multiplying by a test function :math:`\mathbf{w}` and integrating by parts over :math:`\Omega` gives the equation the
-element types discretize:
+formulations discretize:
 
 .. math::
 
@@ -82,7 +82,7 @@ Boundary and interface conditions
 The weak form imposes the continuity of the tangential :math:`\mathbf{H}` and of the normal :math:`\mathbf{B}` between
 cells. On the external boundary:
 
-* **Dirichlet** :math:`\mathbf{n}\times\mathbf{A}=0` (``set_boundary_condition(..., "A", 0.0, boundary=...)``): :math:`\mathbf{B}\cdot
+* **Dirichlet** :math:`\mathbf{n}\times\mathbf{A}=0` (``system.boundary_condition(Field.A, boundary, 0.0)``): :math:`\mathbf{B}\cdot
   \mathbf{n}=0`, the flux is parallel to the boundary. Used on far boundaries (the field of the sources decays) and on
   symmetry planes to which the currents are normal.
 * **Natural** (no condition): :math:`\mathbf{n}\times\mathbf{H}=0`, the flux is normal to the boundary. A symmetry
@@ -93,7 +93,7 @@ cells. On the external boundary:
   (:doc:`../user_manual/frames_and_periodicity`).
 
 The scalar potential :math:`V` of a conductor is defined up to a constant: it must be fixed at one vertex of every
-conductor (``set_dof_value(..., "V", 0.0, location="vertex")``), unless the conductor touches a symmetry plane where :math:`V` is fixed, or has a terminal at a
+conductor (``system.vertex_constraint(Field.V, model.select(nearest=point), 0.0)``), unless the conductor touches a symmetry plane where :math:`V` is fixed, or has a terminal at a
 fixed potential.
 
 .. _theory-gauge:
@@ -105,7 +105,7 @@ The vector potential is defined up to a gradient: :math:`\mathbf{A}+\nabla\phi` 
 the conductors the term :math:`\sigma\partial_t\mathbf{A}` fixes this freedom (together with :math:`V`); in the regions
 without conductivity the discrete curl-curl operator is singular.
 
-* The 3D element types (edge A) have **no gauge**: the singular curl-curl system is solved as it is, its right-hand
+* The 3D formulations (edge A) have **no gauge**: the singular curl-curl system is solved as it is, its right-hand
   side made consistent (orthogonal to the discrete gradients of the non-conducting region) and the preconditioner
   hypre's AMS, built for the gradient kernel of the edge space; the gradient part of :math:`\mathbf{A}` is then
   arbitrary, :math:`\mathbf{B}` and the currents are not (a tree-cotree gauge [AlbaneseRubinacci1988]_
