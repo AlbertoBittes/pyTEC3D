@@ -1,65 +1,56 @@
-"""Error estimates and adaptive refinement (System.error_estimate, System.adapt); serial and parallel."""
+"""Adaptive refinement (LinearSystem.adapt): the error estimate, the refinement, the system made again (the loads
+applied again by the user)."""
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model
 
+from pytec3d import Domain, Field, LinearSystem, Material, Model, TPhi
 from pytec3d._mfem import mfem
-from pytec3d.formulations import AV
-from pytec3d.materials import Material, Winding
-from pytec3d.model import Model
-from pytec3d.system import LinearSystem
-from pytec3d.transient import Static
 
-pytest.importorskip("numba")
+MAGNET, BOX = 2, (1, 6)   # (BOX: the faces of MFEM's Cartesian box, a range)
 
 
-def _square(n=4):
-    """The unit square in triangles, air (material 1); boundary attributes 1 y = 0, 2 x = 1, 3 y = 1, 4 x = 0."""
-    mesh = mfem.Mesh.MakeCartesian2D(n, n, mfem.Element.TRIANGLE, True, 1.0, 1.0)
-    return Model(mesh, {"materials": {"1": {"domain": "NON_CONDUCTING"}}}, materials=np.ones(mesh.GetNE(), dtype=int))
+def magnet_system():
+    """A cube magnet (0.25 < x, y, z < 0.75, M = 1e6 A/m along z) in a unit box of air, PHI = 0 on the box: the
+    static T-phi field (PHI alone); a non-conforming hexahedral mesh (local refinement)."""
+    mesh = mfem.Mesh.MakeCartesian3D(4, 4, 4, mfem.Element.HEXAHEDRON, 1.0, 1.0, 1.0)
+    mesh.EnsureNCMesh()
+    model = Model(mesh)
+    model.set_attribute(model.select(where=lambda p: np.all((p > 0.25) & (p < 0.75), axis=1)), MAGNET)
+    model.materials = {1: Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)}),
+                       MAGNET: Material(Domain.HARD_MAGNETIC, {"mur": np.eye(3), "M": np.array([0.0, 0.0, 1e6])})}
+    model.add_set("box", list(range(BOX[0], BOX[1] + 1)), boundary=True)
+    return LinearSystem(model, TPhi(dim=3))
 
 
-def _solve(system):
-    system.fix("A", 0.0, on=4)
-    system.fix("A", lambda p: p[:, 1], on=2)   # (A = y on x = 1, natural on y = 0, 1: corner singularities there)
-    system.step(1.0, Static())
+def apply_loads(system):
+    system.boundary_condition(Field.PHI, "box", 0.0)
 
 
-def test_adaptive_loop():
-    """A_z = 0 on x = 0, y on x = 1: each adapt refines the elements of the largest indicators (at the corners of
-    x = 1), carries the boundary conditions (the model's), and the global estimate decreases."""
-    model = _square()
-    model.assign({1: Material()})
-    system = LinearSystem(AV(dim=2), order=1, log_file=False)
-    system.load_model(model)
-    comm = system.comm
-    _solve(system)
-    estimates, sizes = [], []
+def test_the_adaptive_loop_refines_and_lowers_the_error():
+    system = magnet_system()
+    errors, elements = [], []
     for _ in range(3):
-        errors = system.error_estimate()
-        assert errors.shape == (system.model.mesh.GetNE(),) and np.all(errors >= 0.0)
-        estimates.append(np.sqrt(comm.allreduce(float(np.sum(errors ** 2)))))
-        sizes.append(comm.allreduce(system.model.mesh.GetNE()))
-        system = system.adapt(fraction=0.3)
-        system.step(1.0, Static())
-        assert np.isclose(np.ravel(system.probe("A", np.array([[1.0, 0.5]])))[-1], 0.5, atol=1e-6)
-    assert sizes == sorted(sizes) and sizes[-1] > sizes[0]
-    assert estimates[-1] < 0.8 * estimates[0]
-    system.close()
+        apply_loads(system)
+        system.step(1.0, static=True)
+        elements.append(system.model.comm.allreduce(system.model.mesh.GetNE()))
+        errors.append(system.adapt(fraction=0.5))
+    assert elements[0] < elements[1] < elements[2]
+    assert errors[2] < errors[0]
+    assert not system.boundary_conditions   # (the loads are the user's to apply again)
 
 
-def test_edge_field_estimate():
-    model = cartesian_model(3, domains=("NON_CONDUCTING", "STRANDED_CONDUCTOR"), n=3)
-    model.assign({1: Material(), 2: Winding()})
-    system = LinearSystem(AV(dim=3), order=1, log_file=False)
-    system.load_model(model)
-    system.fix("A", 0.0, on=[1, 2, 3, 4, 5, 6])
-    system.load("Js", [0.0, 0.0, 1e6], on=2)
-    system.step(1.0, Static())
-    errors = system.error_estimate()
-    assert errors.shape == (system.model.mesh.GetNE(),)
-    assert system.comm.allreduce(float(errors.sum())) > 0.0
-    with pytest.raises(ValueError, match="fraction"):
-        system.adapt(fraction=0.0)
-    system.close()
+def test_no_refinement_below_the_tolerance():
+    system = magnet_system()
+    apply_loads(system)
+    system.step(1.0, static=True)
+    before = system.model.mesh.GetNE()
+    error = system.adapt(fraction=0.5, tolerance=10.0)
+    assert 0.0 < error <= 10.0
+    assert system.model.mesh.GetNE() == before
+    assert system.boundary_conditions   # (the system and its solution kept)
+    assert np.abs(np.asarray(system.solution[Field.PHI].GetDataArray())).max() > 0.0
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

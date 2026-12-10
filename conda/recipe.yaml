@@ -202,8 +202,8 @@ outputs:
         - python
         - numpy >=2
         - mpi4py >=4,<5
+        # (PyMFEM's mfem.jit: the loads given as Python functions)
         - numba
-        # numba's np.linalg in compiled code (the laws) calls SciPy's LAPACK bindings
         - scipy
         - ${{ pin_subpackage('pytec3d-pymfem', exact=True) }}
       run_constraints:

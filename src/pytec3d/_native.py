@@ -6,9 +6,6 @@ native/CMakeLists.txt), else compiled on first use and cached, like the numba co
   integrator for the elements of several geometries.
 * ``Native.checked(qf)``: a QuadratureFunction coefficient (scalar, or vector) evaluated off its quadrature points by an
   integrator gives NaN and records the error, instead of reading wrong values.
-* ``Native.backtracking_newton(mesh, trial, halvings)``: MFEM's NewtonSolver with a backtracking line search (the
-  hook ComputeScalingFactor, not reachable from Python: no director on NewtonSolver).
-* ``Native.quadrature_weights(space)``: the physical weights of a QuadratureSpace of any element geometries.
 * ``Native.assembling()``: raises the error recorded during the assemblies inside it (no C++ exception may cross
   MFEM and PyMFEM).
 
@@ -16,7 +13,7 @@ The source is compiled with the compiler and the flags MFEM was built with (its 
 PyMFEM, found from the loaded ``libmfem``, else ``$PYTEC3D_MFEM_DIR``), after SWIG's runtime header is generated next
 to it (``swig -python -external-runtime``, by the SWIG PyMFEM was built with: the ``swig`` package, or
 ``$PYTEC3D_SWIG``), into a directory of the cache named by the hash of the source, of MFEM's build and of Python's
-version: ``<cache>/native/<hash>`` (the cache of _jit.py: ``$PYTEC3D_CACHE_DIR`` or ``~/.cache/pytec3d/jit``). Once
+version: ``<cache>/native/<hash>`` (``$PYTEC3D_CACHE_DIR``, else ``~/.cache/pytec3d``). Once
 per machine and MFEM build (a few seconds); later runs load it. The processes (MPI ranks) compiling at once wait for
 the first one (a file lock); the module is renamed into place (atomic). When the cache cannot be written, it is
 compiled into a temporary directory (every run compiles it again).
@@ -41,7 +38,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, ClassVar
 
-from ._jit import JitCache
 from ._logging import Log
 from ._mfem import MPI, mfem
 from .errors import BuildError, SolveError
@@ -100,35 +96,10 @@ class Native:
         return out
 
     @classmethod
-    def backtracking_newton(cls, mesh: Any, trial: Any, halvings: int) -> Any:
-        """MFEM's NewtonSolver with a backtracking line search: the full step, halved until the residual norm
-        decreases (at most @p halvings times; none decreases it: the step of the smallest residual tried).
-
-        Args:
-            mesh: The ParMesh (its communicator: the norms over the ranks).
-            trial: The operator of the trial residuals (an mfem.Operator: F(x); kept alive by the result).
-            halvings: The most halvings of a step.
-
-        Returns:
-            The solver (an mfem.NewtonSolver).
-        """
-        out = cls.module().backtracking_newton(mesh, trial, int(halvings))
-        out._trial = trial
-        return out
-
-    @classmethod
-    def quadrature_weights(cls, space: Any) -> Any:
-        """The physical weight of every point of a QuadratureSpace (rule weight times |J|), any element geometries.
-
-        Args:
-            space: The mfem.QuadratureSpace.
-
-        Returns:
-            An mfem.Vector, one entry per point.
-        """
-        out = mfem.Vector(space.GetSize())
-        cls.module().quadrature_weights(space, out)
-        return out
+    def project(cls, coefficient: Any, qf: Any) -> None:
+        """A vector coefficient at the points of a QuadratureFunction, point by point (MFEM's generic
+        VectorCoefficient::Project: any element geometries)."""
+        cls.module().project(coefficient, qf)
 
     @classmethod
     @contextlib.contextmanager
@@ -188,7 +159,8 @@ class Native:
         stat = lib.stat()
         digest.update(f"{lib}|{stat.st_size}|{stat.st_mtime_ns}|{sys.version}".encode())
         name = cls.MODULE + (sysconfig.get_config_var("EXT_SUFFIX") or ".so")
-        directory = JitCache.cache_dir() / "native" / digest.hexdigest()[:16]
+        cache = os.environ.get("PYTEC3D_CACHE_DIR") or Path.home() / ".cache" / "pytec3d"
+        directory = Path(cache) / "native" / digest.hexdigest()[:16]
         target = directory / name
         if target.exists():
             return target

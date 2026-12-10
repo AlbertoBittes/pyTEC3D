@@ -17,8 +17,8 @@ dependencies = [
   "numpy",
   "mpi4py>=4",
   # The point coefficients and the nonlinear laws (compiled expressions).
+  # (PyMFEM's mfem.jit: the loads given as Python functions)
   "numba",
-  # numba's np.linalg in compiled code calls SciPy's LAPACK bindings
   "scipy",
 ]
 

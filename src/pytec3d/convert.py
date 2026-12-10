@@ -1,20 +1,18 @@
 """Mesh format conversion to the MFEM format of the API: serial, independent of the rest of the package.
 
-The API reads its model files only (Model.read: an MFEM data collection - mesh, arrays, model data). This module
-makes them from other formats, taking the mesh, the materials and the components only:
+The API reads meshes MFEM reads (Model.read); this module makes an MFEM ``.mesh`` file from other formats, taking the
+mesh and the materials only:
 
 * ``MeshConverter.cdb_to_vtu``: an ANSYS ``.cdb`` mesh (``ansys-mapdl-reader``, pyvista) to a linear VTU file: the
   cells by their corner nodes (quadratic cells become the linear cells of their shape, the points no cell uses are
   dropped: the higher order DOFs are the spaces' business), the material ids (``ansys_material_type``) as the cell data
   ``material`` (MFEM's VTU reader takes it as the element attribute), the ANSYS components (CMBLOCK) as cell / point
   data named after them: +1 on their elements / nodes, -1 elsewhere (selected by > 0). Nothing else.
-* ``MeshConverter.to_mfem``: a mesh MFEM reads (VTU, Gmsh ``.msh``, ...) saved as the model files (an MFEM data
-  collection; attribute = material: VTU ``material``, Gmsh physical group) with the cell data of a VTU (the element
-  components) as element arrays (order-0 L2, one value per element, in the cell order); point data (node components)
-  are dropped: the model has element arrays only. No model data: the analysis gives it.
+* ``MeshConverter.to_mfem``: a mesh MFEM reads (VTU, Gmsh ``.msh``, ...) saved in MFEM's format (attribute =
+  material: VTU ``material``, Gmsh physical group). Nothing else: the analysis gives the rest.
 
-Command line: ``python -m pytec3d.convert mesh.cdb`` (-> ``mesh.vtu``, then the collection ``mesh``),
-``... mesh.vtu``, ``... mesh.msh``.
+Command line: ``python -m pytec3d.convert mesh.cdb`` (-> ``mesh.vtu``, then ``mesh.mesh``), ``... mesh.vtu``,
+``... mesh.msh``.
 """
 
 from __future__ import annotations
@@ -38,7 +36,7 @@ LOGGER = Log.get("pytec3d.convert")
 
 
 class MeshConverter:
-    """Conversion of meshes to the model files: never instantiated, its methods are class methods."""
+    """Conversion of meshes to MFEM's format: never instantiated, its methods are class methods."""
 
     #: VTK cell type -> (its linear cell type, the number of corners): quadratic and Lagrange cells by their corners
     #: (linear; quadratic 21-29, 32; VTK Lagrange 68-74 of any order).
@@ -99,46 +97,23 @@ class MeshConverter:
         return vtu
 
     @classmethod
-    def to_mfem(cls, source: str | Path, stem: str | Path | None = None) -> Path:
-        """Save a mesh MFEM reads (VTU, Gmsh, ...) as the model files, without model data.
-
-        The cell data of a VTU become element arrays (see the module documentation); its point data are dropped.
+    def to_mfem(cls, source: str | Path, target: str | Path | None = None) -> Path:
+        """Save a mesh MFEM reads (VTU, Gmsh, ...) in MFEM's format.
 
         Args:
             source: The mesh file.
-            stem: The stem of the model files; default: the source path without its suffix.
+            target: The MFEM mesh file; default: the source path with ``.mesh``.
 
         Returns:
-            The root file.
-
-        Raises:
-            ValueError: If a VTU has another number of cells than MFEM's elements.
+            The MFEM mesh file.
         """
-        from ._storage import ModelFiles
         source = Path(source)
-        stem = source.with_suffix("") if stem is None else Path(stem)
+        target = source.with_suffix(".mesh") if target is None else Path(target)
         mesh = mfem.Mesh(str(source), 1, 1)
-        arrays: dict[str, Any] = {}
-        kept: list = []
-        if source.suffix.lower() == ".vtu":
-            import pyvista as pv
-            grid = pv.read(str(source))
-            dim = mesh.Dimension()
-            if grid.n_cells != mesh.GetNE():
-                raise ValueError(f"{source}: {grid.n_cells} cells, {mesh.GetNE()} MFEM elements")
-            l2 = mfem.L2_FECollection(0, dim)
-            kept.append(l2)
-            for name in grid.cell_data:
-                if name != "material":
-                    arrays[name] = cls._gridfunction(mesh, l2, np.asarray(grid.cell_data[name]), kept)
-            if grid.point_data:
-                LOGGER.info("Point data of '%s' dropped (element arrays only): %s.", source,
-                            ", ".join(grid.point_data))
-        root = ModelFiles.write(stem, mesh, {}, arrays)
-        LOGGER.info("Converted '%s' to the model files '%s': %dD, %s elements, %s vertices, arrays %s.", source, root,
-                    mesh.Dimension(), f"{mesh.GetNE():,}", f"{mesh.GetNV():,}",
-                    ", ".join(arrays) or "-")
-        return root
+        mesh.Save(str(target))
+        LOGGER.info("Converted '%s' to '%s': %dD, %s elements, %s vertices.", source, target, mesh.Dimension(),
+                    f"{mesh.GetNE():,}", f"{mesh.GetNV():,}")
+        return target
 
     @classmethod
     def linear_grid(cls, grid: Any) -> tuple[Any, np.ndarray]:
@@ -170,19 +145,10 @@ class MeshConverter:
         cells = np.insert(renumbered.reshape(-1).astype(np.int64), np.cumsum(corners) - corners, corners)
         return pv.UnstructuredGrid(cells, linear, np.asarray(grid.points)[used]), used
 
-    @staticmethod
-    def _gridfunction(mesh: Any, fec: Any, values: np.ndarray, kept: list) -> Any:
-        """A scalar grid function of values on the space of a collection (the space kept alive in ``kept``)."""
-        fes = mfem.FiniteElementSpace(mesh, fec)
-        gf = mfem.GridFunction(fes)
-        gf.GetDataArray()[:] = np.asarray(values, dtype=float)
-        kept.append(fes)
-        return gf
-
 
 def main(argv: list[str] | None = None) -> int:
-    """The command line: ``python -m pytec3d.convert FILE [-o STEM]`` (.cdb -> .vtu -> MFEM; .vtu / .msh / ... ->
-    MFEM).
+    """The command line: ``python -m pytec3d.convert FILE [-o MESH]`` (.cdb -> .vtu -> .mesh; .vtu / .msh / ... ->
+    .mesh).
 
     Args:
         argv: The arguments; default: sys.argv.
@@ -192,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(description="Convert a mesh to the MFEM format of pyTEC3D.")
     parser.add_argument("source", help="an ANSYS .cdb, a VTU or a mesh MFEM reads (Gmsh .msh, ...)")
-    parser.add_argument("-o", "--output", help="the stem of the MFEM files (default: the source without suffix)")
+    parser.add_argument("-o", "--output", help="the MFEM mesh file (default: the source with .mesh)")
     args = parser.parse_args(argv)
     source = Path(args.source)
     if source.suffix.lower() == ".cdb":

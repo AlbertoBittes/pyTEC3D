@@ -1,62 +1,44 @@
-"""The formulations (pytec3d.formulations): their element types, names, laws, validation, the systems built from
-them."""
+"""The formulations (pytec3d.formulation): every shipped one builds a system on a small model; a formulation is plain
+data (its attributes), the base class abstract."""
 
+import numpy as np
 import pytest
 
-from pytec3d import _library
-from pytec3d.domains import Domain, Field
-from pytec3d.formulations import AV, LAWS, Formulation, ReducedPhi, TPhi
+from pytec3d import AV, Domain, Formulation, LinearSystem, Material, Model, ReducedPhi, TPhi
+from pytec3d._mfem import mfem
+from pytec3d.errors import ModelError
+
+SHIPPED = [AV(dim=2), AV(dim=2, axisymmetric=True), AV(dim=2, time_integrated=True), AV(dim=3),
+           AV(dim=3, time_integrated=True), TPhi(dim=2), TPhi(dim=2, axisymmetric=True), TPhi(dim=3), ReducedPhi()]
 
 
-def test_every_shipped_formulation_builds():
-    names = set()
-    for formulation in Formulation.shipped():
-        etype = _library.Library.element_type(formulation)
-        assert etype is formulation.element_type   # (built once)
-        assert etype.name == str(formulation) and Formulation.of(etype) == formulation
-        assert etype.dimension == formulation.dim
-        assert etype.axisymmetric == getattr(formulation, "axisymmetric", False)
-        assert set(formulation.laws) <= set(LAWS.values()) and formulation.laws
-        names.add(etype.name)
-    assert len(names) == 10
-    assert str(AV(dim=2, axisymmetric=True)) == "AV(dim=2, axisymmetric=True)" and str(ReducedPhi()) == "ReducedPhi()"
-    assert _library.Library.element_type(ReducedPhi()).time_order == 0
-    assert {AV(), AV(dim=3)} == {AV()}   # (values: hashable, equal by their fields)
+@pytest.mark.parametrize("formulation", SHIPPED, ids=lambda f: f"{type(f).__name__}{f.geometry}"
+                         f"{'a' if f.axisymmetric else ''}{f.time_order}")
+def test_every_shipped_formulation_builds(formulation):
+    if formulation.geometry == 3:
+        mesh = mfem.Mesh.MakeCartesian3D(2, 2, 2, mfem.Element.HEXAHEDRON, 1.0, 1.0, 1.0)
+    else:
+        mesh = mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0)
+        mesh.Transform(mfem.jit.vector(shape=(2,))(lambda x: np.array([x[0] + 1.0, x[1]])))   # (r > 0: axisymmetric)
+    model = Model(mesh)
+    model.materials = {1: Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})}
+    system = LinearSystem(model, formulation)
+    assert system.formulation is formulation and system.spaces and formulation.integrators
+    assert set(formulation.outputs) == set(system.outputs)
 
 
-def test_weak_form_is_a_copy():
-    wf = AV(dim=3).weak_form()
-    wf.add("K", test="A", trial="A", coeff="1e-9", domains=[Domain.NON_CONDUCTING])
-    assert len(wf.element_type().terms) > len(AV(dim=3).element_type.terms)
-    assert wf.element_type().formulation is None
+def test_a_missing_property_is_an_error():
+    """No default: a property a coefficient reads (mur) must be given."""
+    model = Model(mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))
+    model.materials = {1: Material(Domain.NON_CONDUCTING)}
+    with pytest.raises(ModelError, match="needs 'mur'"):
+        LinearSystem(model, AV(dim=2))
 
 
-def test_vocabulary():
-    assert Domain.of(1) is Domain.SOFT_MAGNETIC and Domain.of("CUT_LAYER") is Domain.CUT_LAYER
-    assert Domain.SOLID_CONDUCTOR == "SOLID_CONDUCTOR"
-    assert Field.of("Jt").rank == 1 and Field.PHI.rank == 0
-    with pytest.raises(ValueError, match="unknown domain"):
-        Domain.of("NOPE")
-    with pytest.raises(ValueError, match="index"):
-        Domain.of(99)
+def test_the_base_is_abstract():
+    with pytest.raises(TypeError):
+        Formulation()
 
 
-def test_formulation_errors():
-    with pytest.raises(ValueError, match="2D"):
-        AV(dim=3, axisymmetric=True)
-    with pytest.raises(ValueError, match="dim"):
-        TPhi(dim=1)
-    with pytest.raises(ValueError, match="3D"):
-        ReducedPhi(dim=2)
-    with pytest.raises(NotImplementedError):
-        _ = Formulation().element_type   # (the base: no physics)
-
-
-def test_a_system_takes_a_formulation():
-    pytest.importorskip("numba")
-    from pytec3d.system import LinearSystem
-    system = LinearSystem(TPhi(dim=2, axisymmetric=True), order=1, log_file=False)
-    assert system.element_type.name == "TPhi(dim=2, axisymmetric=True)"
-    assert system.formulation == TPhi(dim=2, axisymmetric=True)
-    assert LinearSystem(AV(dim=3), log_file=False).formulation == AV(dim=3)
-    system.close()
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

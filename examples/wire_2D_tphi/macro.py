@@ -12,11 +12,11 @@
 #     normal-state segment above E = 1e2 Ec (current sharing): the curve goes on along its last segment, where a pure
 #     power law extrapolated by a Newton iterate reaches tangents of 1e30;
 #   * the nonlinear settings for high n: an ABSOLUTE residual tolerance scaled to the problem (a T row is about
-#     Ec curl(w) A, here 1e-9) with the relative one off, and the Newton line search (newton_line_search: a step is
+#     Ec curl(w) A, here 1e-9) with the relative one off, and the Newton line search (line_search: a step is
 #     halved until the residual decreases - the transport current changes at the cut at every step);
 #   * the CUT of a 2D conductor with a net current: a one-cell strip of CUT_LAYER elements from the wire to the box
-#     along the ray y = 0+, x > R. Its current ICUT is FIXED to I(t) (system.fix(..., instance=) of the cut's
-#     material): the transport current. Its side: the faces of the strip off the ray;
+#     along the ray y = 0+, x > R. Its current ICUT is FIXED to I(t) (a boundary condition on the scalar unknown,
+#     at the cut's elements): the transport current. Its side (CutLayer.side): the faces of the strip off the ray;
 #   * the box carries the exact potential outside the wire, PHI = -I theta / (2 pi); PHI jumps by I across the cut,
 #     but it is one nodal field: the jump is across the strip (T carries it there), so the vertices on the ray take
 #     theta = 2 pi and those just above it theta about 0;
@@ -27,120 +27,125 @@
 # Model data: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR (its rho replaced by the law); 3 CUT_LAYER (all mur = 1).
 #   Nonlinear law of 2: power_law, Jc = 1e4 A/m^2, Ec = 1e-4 V/m, n = 30, rho0 = 1e-14 Ohm m, normal state above
 #   100 Ec (rho_n = 1e-6 Ohm m).
-# Formulation: TPhi(dim=2) (2D planar T-PHI), order 1, nonlinear; the results per metre
-# (out_of_plane_length = 1).
+# Formulation: TPhi(dim=2) (2D planar T-PHI), order 1, nonlinear; the results per metre (lz = 1).
 #
 # Boundary conditions: PHI = -I(t) theta / (2 pi) on the box; n x T = 0 on the wire surface, PHI = 0 inside the wire.
 # Time history: backward Euler, period 40 s (E about Ec), 80 steps per cycle, 1.25 cycles (the loss from the first
 #   peak to the next).
-# Results: output/wire_2D_tphi (ParaView), wire_2D_tphi.log; printed: the net current of the wire against the imposed
-#   one, the Newton iterations, the loss per cycle against Norris's: ratio about 1.25 - the power law at n = 30 against
-#   the critical state (n -> infinity: 1.22 on the circle), and the straight-sided polygon of the mesh, whose section is
-#   a little smaller than pi R^2 (the same current loads it more).
+# Results: output/wire_2D_tphi (ParaView); printed: the net current of the wire against the imposed one, the loss per
+#   cycle against Norris's: ratio about 1.25 - the power law at n = 30 against the critical state (n -> infinity: 1.22
+#   on the circle), and the straight-sided polygon of the mesh, whose section is a little smaller than pi R^2 (the same
+#   current loads it more).
 #
 # How to run:  cd examples/wire_2D_tphi && python macro.py        (in parallel: mpiexec -n 4 python macro.py)
 # =====================================================================================================================
+
 
 import os
 
 import numpy as np
 
-from pytec3d.formulations import TPhi
-from pytec3d.materials import Conductor, CutLayer, Law, Material
-from pytec3d.model import Model
-from pytec3d.system import NonlinearSystem
-from pytec3d.transient import BackwardEuler, TimeFunction
+from pytec3d import Curve, CutLayer, Domain, Field, Material, Model, NonlinearLaw, NonlinearSystem, TPhi
+from pytec3d._mfem import mfem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AIR, WIRE, CUT = 1, 2, 3
-BOX, STRIP_FACES, SIDE, WIRE_SURFACE = 1, 30, 31, 40       # boundary attributes
+AIR = 1
+WIRE = 2
+CUT = 3
+BOX = 1                # boundary attributes
+STRIP_FACES = 30
+SIDE = 31
+WIRE_SURFACE = 40
 MU0 = 4e-7 * np.pi
-RADIUS, JC, EC, N, RHO0 = 1.0, 1e4, 1e-4, 30.0, 1e-14
-E_MAX, RHO_N = 1e2 * EC, 1e-6
+RADIUS = 1.0
+JC = 1e4
+EC = 1e-4
+N = 30.0
+RHO0 = 1e-14
+E_MAX = 1e2 * EC
+RHO_N = 1e-6
 IC = JC * np.pi * RADIUS**2
-F, PERIOD, PER_CYCLE = 0.5, 40.0, 80
+F = 0.5                # the current amplitude / Ic
+PERIOD = 40.0
+PER_CYCLE = 80
 
+# 1. The power law E = rho0 J + Ec (J / Jc)^n by points: J = 0, then log-spaced from 1e-4 Jc up to E = E_MAX, then the
+#    normal state - the last segment of slope RHO_N, which the law continues
+j = np.concatenate(([0.0], JC * np.geomspace(1e-4, 10.0, 2001)))
+e = RHO0 * j + EC * (j / JC) ** N
+keep = e < E_MAX
+j_max = JC * (E_MAX / EC) ** (1.0 / N)
+j = np.concatenate((j[keep], [j_max, 10.0 * j_max]))
+e = np.concatenate((e[keep], [E_MAX, E_MAX + RHO_N * 9.0 * j_max]))
 
-def power_law_table() -> tuple[np.ndarray, np.ndarray]:
-    """J, E of the power law E = rho0 J + Ec (J / Jc)^n: J = 0, then log-spaced from 1e-4 Jc up to E = E_MAX, then the
-    normal state - the last segment of slope RHO_N, which the law continues."""
-    j = np.concatenate(([0.0], JC * np.geomspace(1e-4, 10.0, 2001)))
-    e = RHO0 * j + EC * (j / JC) ** N
-    keep = e < E_MAX
-    j_max = JC * (E_MAX / EC) ** (1.0 / N)
-    return (np.concatenate((j[keep], [j_max, 10.0 * j_max])),
-            np.concatenate((e[keep], [E_MAX, E_MAX + RHO_N * 9.0 * j_max])))
+# 2. The model, its materials; the cut: boundary elements on the faces of the strip, its side the faces whose vertices
+#    are all off the ray (y > 0: not its ends on the wire and on the box); the surface of the wire (n x T = 0)
+model = Model.read(os.path.join(HERE, "wire_2D_tphi.mesh"))
+wire_material = Material(Domain.SOLID_CONDUCTOR)
+wire_material.properties = {"mur": np.eye(3), "rho": np.eye(3)}
+wire_material.laws = [NonlinearLaw("rho", [Field.JT], Curve(axes=(j,), values=e))]
+air = Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
+model.materials = {AIR: air, WIRE: wire_material, CUT: CutLayer(properties={"mur": np.eye(3)}, side="cut side")}
+strip = model.generate_boundary(STRIP_FACES, model.select(attribute=CUT))
+model.set_attribute(strip & model.select(where=lambda p: p[:, 1] > 1e-9, kind="vertices").boundary(), SIDE)
+model.add_set("cut side", [SIDE], boundary=True)
+model.generate_boundary(WIRE_SURFACE, model.select(attribute=WIRE))
 
-
-def current(t: float) -> float:
-    return F * IC * np.sin(2.0 * np.pi * t / PERIOD)
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# 1. The model, its materials and the power law of the wire
-# ---------------------------------------------------------------------------------------------------------------------
-model = Model.read(os.path.join(HERE, "wire_2D_tphi_000000.mfem_root"))
-j_table, e_table = power_law_table()
-model.assign({AIR: Material(), WIRE: Conductor(rho=1.0, law=Law("power_law", {"J": j_table, "E": e_table})),
-              CUT: CutLayer()})
-
-# ---------------------------------------------------------------------------------------------------------------------
-# 2. The cut: boundary elements on the faces of the strip; its side, the faces whose vertices are all off the ray
-#    (y > 0: not its ends on the wire and on the box, which have a vertex on the ray)
-# ---------------------------------------------------------------------------------------------------------------------
-strip = model.generate_boundary(STRIP_FACES, around=model.elements.attribute(CUT))
-side = strip & model.vertices.where(lambda p: p[:, 1] > 1e-9).boundary()
-model.set_attribute(SIDE, on=side)
-model.add_set("cut side", on=side)
-model.add_cut(CUT, "cut side")
-
-# the surface of the wire (n x T = 0)
-model.generate_boundary(WIRE_SURFACE, around=model.elements.attribute(WIRE))
-
-# ---------------------------------------------------------------------------------------------------------------------
 # 3. The system: Newton with an absolute tolerance (the relative one off) and the line search
-# ---------------------------------------------------------------------------------------------------------------------
-system = NonlinearSystem(TPhi(dim=2), order=1, newton_abs_tol=1e-9, newton_rel_tol=1e-30, newton_max_iter=100,
-                newton_line_search=16)
-system.load_model(model)
-comm = system.model.comm
+system = NonlinearSystem(model, TPhi(dim=2))
+system.newton_abs_tol = 1e-9
+system.newton_rel_tol = 1e-30
+system.newton_max_iter = 100
+system.line_search = 16
 
-# ---------------------------------------------------------------------------------------------------------------------
 # 4. The gauges of the wire: n x T = 0 on its surface, PHI = 0 at its interior vertices
-# ---------------------------------------------------------------------------------------------------------------------
-system.fix("T", 0.0, on=WIRE_SURFACE)
-interior = system.elements.attribute(WIRE).vertices() - system.boundary.attribute(WIRE_SURFACE).vertices()
-system.fix("PHI", 0.0, on=interior)
+wire = model.select(attribute=WIRE)
+surface = model.select(attribute=WIRE_SURFACE, kind="boundary")
+model.add_set("surface", [WIRE_SURFACE], boundary=True)
+system.boundary_condition(Field.T, "surface", [0.0, 0.0])   # (2D: T in the plane)
+system.vertex_constraint(Field.PHI, wire.vertices() - surface.vertices(), 0.0)
+
+# 5. The transport current ICUT = I(t) = F Ic sin(2 pi t / PERIOD) and the box potential -I(t) theta / (2 pi), theta
+#    in [0, 2 pi) (2 pi on the ray y = 0, x > 0: the cut's side of the jump), at the end of every step (functions of
+#    t, and of x and t compiled by numba)
+model.add_set("cut", [CUT])
+system.boundary_condition(Field.ICUT, "cut", lambda t: F * IC * np.sin(2.0 * np.pi * t / PERIOD))
 
 
-def theta(p: np.ndarray) -> np.ndarray:
-    """The angle of the positions in [0, 2 pi), 2 pi on the ray y = 0, x > 0 (the cut's side of the jump)."""
-    out = np.mod(np.arctan2(p[:, 1], p[:, 0]), 2.0 * np.pi)
-    return np.where(np.isclose(p[:, 1], 0.0) & (p[:, 0] > 0), 2.0 * np.pi, out)
+def phi_box(x, t):
+    theta = np.arctan2(x[1], x[0]) % (2.0 * np.pi)
+    if abs(x[1]) < 1e-8 and x[0] > 0.0:
+        theta = 2.0 * np.pi
+    return -F * IC * np.sin(2.0 * np.pi * t / PERIOD) * theta / (2.0 * np.pi)
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# 5. The time history: the transport current ICUT = I(t) and the box potential -I(t) theta / (2 pi) are time
-#    histories (pytec3d.transient: the system evaluates them at the end of every step); march: the steps, backward
-#    Euler; the loss E . J integrated over the model
-# ---------------------------------------------------------------------------------------------------------------------
-I_t = TimeFunction(current)
-system.fix("ICUT", I_t, instance=CUT)
-system.fix("PHI", I_t * (lambda p: -theta(p) / (2.0 * np.pi)), on=BOX)
-dt, steps = PERIOD / PER_CYCLE, PER_CYCLE + PER_CYCLE // 4
-loss = []
-for n, t in enumerate(system.march(dt * np.arange(1, steps + 1), BackwardEuler()), start=1):
-    i_t = current(t)
+model.add_set("box", [BOX], boundary=True)
+system.boundary_condition(Field.PHI, "box", phi_box)
+
+# 6. Backward Euler, 1.25 cycles; the loss: the integral of E . Jt over the model per unit length (E is zero off the
+#    conductors; on L2 of order 0, the sum of the form's entries), summed from the first peak over one cycle
+e_out = mfem.VectorGridFunctionCoefficient(system.outputs[Field.E])
+j_out = mfem.VectorGridFunctionCoefficient(system.outputs[Field.JT])
+density = mfem.InnerProductCoefficient(e_out, j_out)
+order0 = mfem.L2_FECollection(0, 2)
+space = mfem.ParFiniteElementSpace(model.mesh, order0)
+dt = PERIOD / PER_CYCLE
+q = 0.0
+for n in range(1, PER_CYCLE + PER_CYCLE // 4 + 1):
+    t = n * dt
+    system.step(t)
+    form = mfem.ParLinearForm(space)
+    form.AddDomainIntegrator(mfem.DomainLFIntegrator(density, 0, 4))   # (exact for the product of two Q1 fields)
+    form.Assemble()
+    power = model.comm.allreduce(float(np.sum(form.GetDataArray())))
+    if n > PER_CYCLE // 4:
+        q = q + power * dt
     if n % 10 == 0:
-        system.write_output(os.path.join("output", "wire_2D_tphi"))
-    loss.append(system.joule_loss() * dt)
-    net = system.current(on=WIRE)                                 # (the net current through the section)
-    iterations = system.newton_info.iterations
-    if comm.rank == 0 and n % 10 == 0:
-        print(f"step {n:3d}, t = {t:5.1f} s: I = {net:10.2f} A (imposed {i_t:10.2f}), {iterations} Newton iterations")
-
-q = float(np.sum(loss[PER_CYCLE // 4:PER_CYCLE // 4 + PER_CYCLE]))
+        system.write("wire_2D_tphi")
+        net = system.integrate(Field.JT, wire)[2]   # (the net current through the section)
+        if model.comm.rank == 0:
+            print(f"step {n:3d}, t = {t:5.1f} s: I = {net:10.2f} A "
+                  f"(imposed {F * IC * np.sin(2.0 * np.pi * t / PERIOD):10.2f})")
 norris = MU0 * IC**2 / np.pi * ((1 - F) * np.log(1 - F) + (2 - F) * F / 2)
-if comm.rank == 0:
+if model.comm.rank == 0:
     print(f"loss per cycle {q:.4g} J/m, Norris {norris:.4g} J/m: ratio {q / norris:.3f}")
-system.close()

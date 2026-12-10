@@ -1,108 +1,92 @@
-"""The model (pytec3d.model): regions and ids, arrays, parameters, rotations, block constraints; the MFEM helpers
-of pytec3d._mfem."""
+"""The model (pytec3d.model): attributes, attribute sets, generated boundary elements (around elements, on vertices),
+the model file, refinement, the domains a formulation lacks."""
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model
 
-from pytec3d._mfem import MPI, MfemHelpers, mfem
+from pytec3d import AV, Domain, LinearSystem, Material, Model
+from pytec3d._mfem import MPI, mfem
 from pytec3d.errors import ModelError
-from pytec3d.formulations import AV
-from pytec3d.model import Model
 
 
-def test_mfem_helpers():
-    a = MfemHelpers.int_array([3, 1, 2])   # (kept: GetDataArray is a view of the array)
-    assert a.GetDataArray().tolist() == [3, 1, 2] and MfemHelpers.int_array([]).Size() == 0
-    marker = MfemHelpers.attribute_marker([2, 4, 9], 4)
-    assert marker.GetDataArray().tolist() == [0, 1, 0, 1]
+def cube(n=4):
+    """n^3 hexahedra of the unit cube; attribute 2 on x < 0.5. Boundary attributes 1 z = 0, 2 y = 0, 3 x = 1, 4 y = 1,
+    5 x = 0, 6 z = 1."""
+    model = Model(mfem.Mesh.MakeCartesian3D(n, n, n, mfem.Element.HEXAHEDRON, 1.0, 1.0, 1.0))
+    model.set_attribute(model.select(where=lambda p: p[:, 0] < 0.5), 2)
+    return model
 
 
-def test_materials_are_the_attributes_and_arrays():
-    data = {"materials": {"1": {"mur": 1.0}, "2": {"mur": 2.0}}}
-    model = cartesian_model(2, data=data)
-    assert model.loaded is None
-    with pytest.raises(ModelError, match="not loaded"):
-        _ = model._layout
-    assert [(r.attribute, r.material, r.domain) for r in model._regions] == [(1, 1, "NON_CONDUCTING"),
-                                                                            (2, 2, "SOLID_CONDUCTOR")]
-    materials = model.materials
-    assert np.array_equal(materials, model._attributes)
-    marker = model._marker([model._regions[1]])
-    assert marker.GetDataArray().tolist() == [0, 1]
-    view = model.add_array("w", ncomp=3)
-    view[:] = 1.5
-    assert model.array("w").shape == (model.mesh.GetNE(), 3) and (model._arrays["w"].GetDataArray() == 1.5).all()
-    with pytest.raises(ModelError, match="no array"):
-        model.array("missing")
-    # new material ids before loading: the attributes follow (attribute = material)
-    model.data["materials"]["7"] = {"mur": 3.0, "domain": "SOLID_CONDUCTOR"}
-    model.set_materials(np.where(materials == 2, 7, 1))
-    assert [(r.attribute, r.material) for r in model._regions] == [(1, 1), (7, 7)]
-    assert np.array_equal(np.asarray(model.mesh.GetAttributeArray()).reshape(-1), model.materials)
-    model._load(AV(dim=2), order=2, out_of_plane_length=2.5)
-    assert model.order == 2 and model.lz == 2.5 and model.element_type.name == "AV(dim=2)"
-    assert MPI.COMM_WORLD.allreduce(model._layout.size) > 0
-    # loaded: materials and their properties are fixed
-    with pytest.raises(ModelError, match="fixed once the model is loaded"):
-        model.set_materials(model.materials)
-    with pytest.raises(TypeError):
-        model.data["materials"]["1"]["mur"] = 5.0
-    with pytest.raises(ModelError, match="already loaded"):
-        model._load(AV(dim=2))
+def test_attributes_and_sets():
+    model = cube()
+    assert model.mesh.attributes.ToList() == [1, 2]
+    values = np.where(model.select(attribute=2).positions[:, 1] < 0.5, 3, 4)
+    model.set_attribute(model.select(attribute=2), values)   # (one value per entity)
+    assert model.mesh.attributes.ToList() == [1, 3, 4]
+    model.add_set("left", model.select(attribute=(3, 4)))
+    model.add_set("sides", [3, 5], boundary=True)
+    assert np.array_equal(model.sets()["left"], [3, 4]) and np.array_equal(model.sets(boundary=True)["sides"], [3, 5])
 
 
-def test_model_data_sections():
-    with pytest.raises(ModelError, match="unknown sections.*real constants are material properties"):
-        cartesian_model(2, data={"element_types": {}, "constants": {}})
-    with pytest.raises(ModelError, match="unknown domain"):
-        cartesian_model(2, data={"materials": {"1": {"domain": "NOPE"}}})
+@pytest.mark.parametrize("other, faces, added", [(None, 64, 16), ("exterior", 48, 0), ("interior", 16, 16),
+                                                 (1, 16, 16)])
+def test_generate_boundary_around_elements(other, faces, added):
+    """The faces of the elements x < 0.5 (16 on x = 0, 32 on y = 0, 1 and z = 0, 1, 16 on the interface x = 0.5):
+    all, the exterior ones (relabelled), the interior ones (added), those on attribute 1."""
+    model = cube()
+    generated = model.generate_boundary(10, model.select(attribute=2), other=other)
+    assert len(generated) == faces
+    assert model.mesh.GetNBE() == 6 * 16 + added
 
 
-def test_material_parameters():
-    data = {"materials": {"1": {"mur": 2.0}, "2": {"mur": np.diag([1.0, 2.0, 3.0]).tolist(), "rho": 1e-7}}}
-    model = cartesian_model(3, AV(dim=3), data=data)
-    p1, p2 = (model._region_parameters(r) for r in model._regions)
-    assert np.allclose(p1["mur"], 2 * np.eye(3)) and np.allclose(p1["M"], 0.0)      # number: isotropic; default
-    assert "rho" not in p1   # (NON_CONDUCTING: no rho in AV(dim=3))
-    assert np.allclose(p2["mur"], np.diag([1.0, 2.0, 3.0]))
-    assert np.isclose(p2["rho"], 1e-7 * np.eye(3)).all()
-    assert not model._frames.any()   # no frame set: the global system
+def test_generate_boundary_on_vertices():
+    """The faces on the vertices of the plane x = 0.5, oriented outward from attribute 2; from both sides: an error."""
+    model = cube()
+    plane = model.select(where=lambda p: np.isclose(p[:, 0], 0.5), kind="vertices")
+    faces = model.generate_boundary(10, plane, outward_from=[2])
+    assert len(faces) == 16 and np.allclose(faces.positions[:, 0], 0.5)
+    with pytest.raises(ModelError):
+        model.generate_boundary(11, plane, outward_from=[1, 2])
+    model.mesh.EnsureNCMesh()
+    with pytest.raises(ModelError):
+        model.generate_boundary(11, model.select(attribute=2))
 
 
-def test_mixed_geometries_of_a_material():
-    """Triangles and quadrilaterals of one material: one region, its attribute the material (the integrators take the
-    rule of each element's geometry: _native.py)."""
-    text = """MFEM mesh v1.0
+def test_file(tmp_path):
+    """The mesh file keeps the attributes, the boundary elements and the sets (here written from the distributed
+    model)."""
+    tmp_path = type(tmp_path)(MPI.COMM_WORLD.bcast(str(tmp_path)))
+    model = cube()
+    model.generate_boundary(10, model.select(attribute=2), other="interior")
+    model.add_set("left", [2])
+    model.materials = {a: Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)}) for a in (1, 2)}
+    LinearSystem(model, AV(dim=3))   # (distributed)
+    path = model.write(tmp_path / "cube")
+    assert path.suffix == ".mesh"
+    other = Model.read(path)
+    assert other.mesh.GetNE() == 64 and other.mesh.attributes.ToList() == [1, 2]
+    assert len(other.select(attribute=10, kind="boundary")) == 16
+    assert np.array_equal(other.sets()["left"], [2])
+    with pytest.raises(FileNotFoundError):
+        Model.read(tmp_path / "missing.mesh")
 
-dimension
-2
 
-elements
-3
-3 3 0 1 4 3
-5 3 1 2 5 4
-5 2 3 4 6
+def test_refine():
+    """Uniform and local (non-conforming) refinement: attributes inherited."""
+    model = cube(2)
+    model.refine()
+    assert model.mesh.GetNE() == 64 and len(model.select(attribute=2)) == 32
+    model.mesh.EnsureNCMesh()
+    model.refine(model.select(where=lambda p: np.all(p < 0.25, axis=1)))
+    assert model.mesh.GetNE() == 64 + 7 and model.mesh.Nonconforming()
 
-boundary
-0
 
-vertices
-7
-2
-0 0
-1 0
-2 0
-0 1
-1 1
-2 1
-0.5 2
-"""
-    import io
-    serial = mfem.Mesh(io.StringIO(text), 1, 0, True)
-    mesh = mfem.ParMesh(MPI.COMM_WORLD, serial)
-    model = Model(mesh, {"materials": {"3": {"mur": 1.0}, "5": {"mur": 1.0}}})
-    assert [(r.attribute, r.material) for r in model._regions] == [(3, 3), (5, 5)]
-    assert set(model.materials.tolist()) <= {3, 5}
-    assert np.array_equal(model.materials, model._attributes)
-    assert np.array_equal(model._attributes, np.asarray(model.mesh.GetAttributeArray()).reshape(-1))
+def test_a_domain_the_formulation_lacks():
+    model = cube(2)
+    model.materials = {2: Material(Domain.CUT_LAYER)}
+    with pytest.raises(ModelError, match="CUT_LAYER"):
+        LinearSystem(model, AV(dim=3))
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

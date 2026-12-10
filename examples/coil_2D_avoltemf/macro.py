@@ -13,7 +13,7 @@
 # the current of its branch in a circuit (pytec3d.circuit). It shows:
 #   * the properties of a stranded coil (cross_section, turns, radius, resistance, symmetry, T);
 #   * a supply in a circuit, current driven in step 1 and voltage driven in step 2 (its mode switches between steps);
-#   * System.coil: the coil's current, EMF and terminal voltage;
+#   * the coil's current (its unknown), EMF (the integral of the EMF density) and terminal voltage;
 #   * a passive SOLID_CONDUCTOR: a massive ring without terminal (no scalar unknown in 2D), shorted by construction.
 # Read coil_2D_avolt first: the model, the system and the boundary condition are set the same way.
 #
@@ -34,69 +34,64 @@
 # Loads and time history (theta = 0.5, dt = 1e-5 s):
 #   * step 1: the supply drives the coil current 100 A (the voltage needed to drive it is computed);
 #   * step 2: the supply drives 10 kV (the current follows from U = R I + EMF).
-# Results: output/coil_2D_avoltemf (ParaView: A_z, ICOIL, B, H, Jt), coil_2D_avoltemf.log; the coil current, terminal
+# Results: output/coil_2D_avoltemf (ParaView: A_z, ICOIL, B, H, Jt); the coil current, terminal
 # voltage, EMF and the current of the passive ring are printed.
 #
 # How to run:  cd examples/coil_2D_avoltemf && python macro.py        (in parallel: mpiexec -n 2 python macro.py)
 # =====================================================================================================================
 
+
 import os
 
+import numpy as np
+
+from pytec3d import AV, Domain, Field, LinearSystem, Material, Model, StrandedCoil
 from pytec3d.circuit import Circuit
-from pytec3d.formulations import AV
-from pytec3d.materials import Coil, Conductor, Material
-from pytec3d.model import Model
-from pytec3d.system import LinearSystem
-from pytec3d.transient import CrankNicolson
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-COIL, PASSIVE, AIR = 23, 24, 21
+AIR = 21
+COIL = 23
+PASSIVE = 24
 
-# ---------------------------------------------------------------------------------------------------------------------
-# 1. The model and its materials
-# ---------------------------------------------------------------------------------------------------------------------
-model = Model.read(os.path.join(HERE, "coil_2D_avoltemf_000000.mfem_root"))
-model.assign({
-    AIR: Material(),
-    COIL: Coil(turns=1000, cross_section=0.04, resistance=50.0, radius=0.5, direction=(0.0, 0.0, 1.0)),
-    PASSIVE: Conductor(rho=1e-8),
-})
+# 1. The model and its materials (2D: the coil's direction is out of plane)
+model = Model.read(os.path.join(HERE, "coil_2D_avoltemf.mesh"))
+coil = StrandedCoil()
+coil.properties = {"mur": np.eye(3), "turns": 1000, "cross_section": 0.04, "resistance": 50.0, "radius": 0.5,
+                   "symmetry": 1.0, "T": [0.0, 0.0, 1.0]}
+passive = Material(Domain.SOLID_CONDUCTOR)
+passive.properties = {"mur": np.eye(3), "rho": 1e-8 * np.eye(3)}
+air = Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
+model.materials = {AIR: air, COIL: coil, PASSIVE: passive}
 
-# ---------------------------------------------------------------------------------------------------------------------
-# The coil in a circuit: a supply on its terminals, driving its current or its voltage (the mode switches between the
-# steps); the coil's unknown is its current ICOIL, the circuit's branch current
-# ---------------------------------------------------------------------------------------------------------------------
-circuit = Circuit().source((1, 0), current=0.0, name="supply").coil(COIL, (1, 0))
-circuit.attach(model)
+# 2. The coil in a circuit: a supply on its terminals (current or voltage driven: its mode switches between the steps)
+circuit = Circuit()
+circuit.source((1, 0), current=0.0, name="supply")
+circuit.coil(COIL, (1, 0), name="coil")
 
-# ---------------------------------------------------------------------------------------------------------------------
-# 2. The system (AV(dim=2, axisymmetric=True): the coil's ICOIL is created when the model is loaded) and the boundary
-#    condition
-# ---------------------------------------------------------------------------------------------------------------------
-system = LinearSystem(AV(dim=2, axisymmetric=True), order=2, out_of_plane_length=1.0)
-system.load_model(model)
-system.fix("A", 0.0, on=1)
+# 3. The system and the boundary condition
+system = LinearSystem(model, AV(dim=2, axisymmetric=True, order=2), circuit=circuit)
+model.add_set("outer", [1], boundary=True)
+system.boundary_condition(Field.A, "outer", 0.0)
 
-# ---------------------------------------------------------------------------------------------------------------------
-# 3. The time history: current driven, then voltage driven (the supply's mode)
-# ---------------------------------------------------------------------------------------------------------------------
-scheme = CrankNicolson()   # (the theta method, theta = 1/2)
-comm = system.model.comm
+# 4. Crank-Nicolson, dt = 1e-5 s: current driven (100 A), then voltage driven (10 kV). The coil's current (its branch
+#    in the circuit), EMF (the integral of its EMF density: N / S dA/dt . T over its volume) and terminal voltage
+#    U = R I + EMF (the potential of its node 1, the other grounded); the current of the passive ring (z = -phi)
+circuit.set_current("supply", 100.0)
+system.step(1e-5, theta=0.5)
+system.write("coil_2D_avoltemf")
+values = circuit.values(system)
+emf = system.integrate(Field.EMF_DENSITY, model.select(attribute=COIL))
+ring = system.integrate(Field.JT, model.select(attribute=PASSIVE), dl=False)[2]
+if model.comm.rank == 0:
+    print(f"step 1, t = 1e-05 s: coil I = {values['currents']['coil']:.6g} A, U = {values['potentials'][1]:.6g} V, "
+          f"EMF = {emf:.6g} V; passive ring {ring:.6g} A")
 
-
-
-for n, (time, mode, value) in enumerate([(1e-5, "current", 100.0), (2e-5, "voltage", 1e4)], start=1):
-    if mode == "current":
-        circuit.set_current("supply", value)
-    else:
-        circuit.set_voltage("supply", value)
-    system.step(time, scheme)
-    system.write_output(os.path.join("output", "coil_2D_avoltemf"))
-    # the coil's current, terminal voltage U = R I + EMF and EMF (System.coil); the passive ring's current
-    # (System.current: the net current through its cross-section; z = -phi: a current along +phi is negative)
-    coil = system.coil(COIL)   # (collective: on every rank)
-    passive_current = system.current(on=PASSIVE)
-    if comm.rank == 0:
-        print(f"step {n}, t = {time:g} s: coil I = {coil.current:.6g} A, U = {coil.voltage:.6g} V, "
-              f"EMF = {coil.emf:.6g} V; passive ring {passive_current:.6g} A")
-system.close()
+circuit.set_voltage("supply", 1e4)
+system.step(2e-5, theta=0.5)
+system.write("coil_2D_avoltemf")
+values = circuit.values(system)
+emf = system.integrate(Field.EMF_DENSITY, model.select(attribute=COIL))
+ring = system.integrate(Field.JT, model.select(attribute=PASSIVE), dl=False)[2]
+if model.comm.rank == 0:
+    print(f"step 2, t = 2e-05 s: coil I = {values['currents']['coil']:.6g} A, U = {values['potentials'][1]:.6g} V, "
+          f"EMF = {emf:.6g} V; passive ring {ring:.6g} A")

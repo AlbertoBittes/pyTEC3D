@@ -1,18 +1,17 @@
 """Periodic boundaries: a serial model made periodic by a transform of its master vertices.
 
-``model.make_periodic(Periodic.rotation(np.pi / 6, axis=Y), on=cut)`` identifies each master vertex (the set ``cut``,
-on one side) with the vertex at its image - a translation ``Periodic.translation(vector)`` or a rotation
-``Periodic.rotation(angle, axis, origin)`` (radians) - within a tolerance. The legacy ``PeriodicBoundary(model, dx,
-dy, dz, coordinate_system)`` takes the current vertex selection as the masters and a shift in a coordinate system.
+``model.make_periodic(PeriodicBoundary("rotation", (0, 1, 0), np.pi / 6), on=cut)`` identifies each master vertex (the
+selection ``cut``, on one side) with the vertex at its image - a translation by ``vector``, or a rotation by ``angle``
+(radians, right-handed) about the axis ``vector`` through ``origin`` - within a tolerance.
 
 Each master vertex is identified with the vertex at its image (a position match within the tolerance). MFEM's
 topological periodicity (``Mesh::MakePeriodic``) then joins the elements of both sides: H1 fields are continuous through
 the cut, Nedelec fields have the same circulation on the matched edges (exact at any order for scalars and edge fields
 - the circulations are left as they are by a rotation; H1 vector fields would need their components rotated: none of
-the formulations has one in 3D). On the serial model, before it is loaded (System.load_model); once per model (the
-vertices of one boundary). The element arrays and frames, the attributes, the boundary elements and the attribute sets
-are carried onto the periodic mesh (MFEM's copy); the boundary elements of the two periodic sides stay, on the faces
-that the identification makes interior (two on each: conditions there are the user's choice); the selection is cleared.
+the formulations has one in 3D). On the serial model, before a system distributes it; once per model (the vertices of
+one boundary). The attributes, the boundary elements and the attribute sets are carried onto the periodic mesh (MFEM's
+copy); the boundary elements of the two periodic sides stay, on the faces that the identification makes interior (two
+on each: conditions there are the user's choice); the selections follow the new mesh.
 
 Topological periodicity cannot identify an element with itself: an element with faces on both cuts (a 90 degree
 quadrant meshed with one element around the rotation axis) is invalid. Sector meshes need at least two elements
@@ -22,7 +21,6 @@ two, the identified edges of a column join the same two vertices as an interior 
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,50 +28,43 @@ import numpy as np
 
 from ._logging import Log
 from ._mfem import mfem
-from .coordinate_system import CoordinateSystem
 from .errors import ModelError
 from .model import Model
+from .selection import _positions
 
 #: The log of the periodic boundaries.
 LOGGER = Log.get("pytec3d.periodic")
 
 
+@dataclass(frozen=True)
 class PeriodicBoundary:
-    """A periodic boundary of a serial model: its selected vertices identified with their images."""
+    """A periodicity transform of the master vertices, applied by ``Model.make_periodic``."""
 
-    def __init__(self, model: Model, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0,
-                 coordinate_system: CoordinateSystem | dict | None = None, tolerance: float = 1e-6) -> None:
-        """Make a serial model periodic, before it is loaded.
+    #: "translation" or "rotation".
+    kind: str
+    #: The translation vector, or the rotation axis.
+    vector: Any
+    #: The rotation angle (radians, right-handed about the axis); unused by a translation.
+    angle: float = 0.0
+    #: A point of the rotation axis.
+    origin: Any = (0.0, 0.0, 0.0)
 
-        Args:
-            model: The serial model; its selected vertices (``location="vertex"``) are the masters.
-            dx: The shift of the masters along the first local coordinate.
-            dy: Along the second one (a cylindrical system: an angle in degrees).
-            dz: Along the third one.
-            coordinate_system: The coordinate system of the shift (an object of pytec3d.coordinate_system, or its
-                model data dict); default: the global Cartesian system.
-            tolerance: The distance within which an image matches a vertex.
-
-        Raises:
-            ModelError: If the model is loaded or distributed, the tolerance is not positive, no vertex is selected,
-                or a selected vertex has no vertex at its image.
-        """
-        shift = np.array([dx, dy, dz], dtype=float)
-        cs = (coordinate_system if coordinate_system is None or isinstance(coordinate_system, CoordinateSystem)
-              else CoordinateSystem.from_dict(coordinate_system))
-        from .selection import Selection
-
-        def images(x: np.ndarray) -> np.ndarray:
-            return x + shift if cs is None else cs.to_global(cs.to_local(x) + shift)
-
-        description = f"shift {shift.tolist()}" + ("" if cs is None else f" in {type(cs).__name__}")
-        #: The number of vertices identified with another.
-        self.pairs = identify(model, Selection.of(model).masks["vertex"], images, tolerance, description)
+    def _images(self, points: np.ndarray) -> np.ndarray:
+        """The images of points, shape (n, 3)."""
+        v = np.zeros(3)
+        q = np.asarray(self.vector, dtype=float).reshape(-1)
+        v[: q.size] = q
+        if self.kind == "translation":
+            return points + v
+        if self.kind != "rotation":
+            raise ModelError(f"periodic boundary: kind {self.kind!r} (translation or rotation)")
+        a, o = v / np.linalg.norm(v), np.asarray(self.origin, dtype=float)
+        k = np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+        r = np.eye(3) + np.sin(self.angle) * k + (1.0 - np.cos(self.angle)) * (k @ k)   # (Rodrigues)
+        return (points - o) @ r.T + o
 
 
-
-def identify(model: Model, masters: np.ndarray, images: Callable[[np.ndarray], np.ndarray], tolerance: float,
-             description: str) -> int:
+def _identify(model: Model, masters: np.ndarray, boundary: PeriodicBoundary, tolerance: float) -> int:
     """Identify the master vertices of a serial model (a mask) with the vertices at their images (MakePeriodic).
 
     Returns:
@@ -83,19 +74,17 @@ def identify(model: Model, masters: np.ndarray, images: Callable[[np.ndarray], n
         ModelError: If the model is loaded or distributed, the tolerance is not positive, no master is given, or a
             master has no vertex at its image.
     """
-    if model.loaded is not None or model.distributed:
-        raise ModelError("periodic boundaries are set on the serial model, before it is loaded into a system")
+    if model.distributed:
+        raise ModelError("periodic boundaries are set on the serial model, before a system distributes it")
     if tolerance <= 0:
         raise ModelError(f"the tolerance must be positive, got {tolerance}")
     mesh = model.mesh
-    from .selection import Selection
-    selection = Selection.of(model)
-    x = np.zeros((mesh.GetNV(), 3))   # the vertex positions (as the selection sees them)
-    x[:, : mesh.SpaceDimension()] = selection.positions("vertex")
+    x = np.zeros((mesh.GetNV(), 3))   # the vertex positions (as the selections see them)
+    x[:, : mesh.SpaceDimension()] = _positions(mesh, "vertices")
     masters = np.flatnonzero(masters)
     if not masters.size:
-        raise ModelError("periodic boundary: no master vertex (the legacy PeriodicBoundary: none selected)")
-    slaves = match(x, images(x[masters]), tolerance)
+        raise ModelError("periodic boundary: no master vertex")
+    slaves = _match(x, boundary._images(x[masters]), tolerance)
     if (slaves < 0).any():
         raise ModelError(f"periodic boundary: {int((slaves < 0).sum())} master vertices have no vertex at their image "
                          f"(tolerance {tolerance})")
@@ -106,65 +95,13 @@ def identify(model: Model, masters: np.ndarray, images: Callable[[np.ndarray], n
         v2v = v2v[v2v]
     pairs = int(moved.sum())
     periodic = mfem.Mesh.MakePeriodic(mesh, mfem.vector_int(v2v.tolist()))
-    arrays = {name: model.array(name).copy() for name in model._arrays}   # (the same elements, in order)
-    model._setup(periodic, model.materials, model._frames)
-    for name, values in arrays.items():
-        model.add_array(name, values)
+    model.mesh = periodic
     LOGGER.info("Periodic boundary: %s master vertices, %s identified with their images (%s, tolerance %g).",
-                f"{masters.size:,}", f"{pairs:,}", description, tolerance)
+                f"{masters.size:,}", f"{pairs:,}", boundary, tolerance)
     return pairs
 
 
-@dataclass(frozen=True)
-class Periodic:
-    """A periodicity transform: the image of the master vertices (``Periodic.translation``, ``Periodic.rotation``);
-    applied by ``Model.make_periodic``."""
-
-    #: The kind: "translation" or "rotation".
-    kind: str
-    #: The translation vector, or the rotation axis (unit).
-    vector: tuple[float, float, float]
-    #: The rotation angle (radians); 0 for a translation.
-    angle: float = 0.0
-    #: The origin of the rotation axis.
-    origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
-
-    @classmethod
-    def translation(cls, vector: Any) -> Periodic:
-        """The masters translated by a vector."""
-        v = np.zeros(3)
-        q = np.asarray(vector, dtype=float).reshape(-1)
-        v[: q.size] = q
-        return cls("translation", tuple(v.tolist()))
-
-    @classmethod
-    def rotation(cls, angle: float, axis: Any = (0.0, 0.0, 1.0), origin: Any = (0.0, 0.0, 0.0)) -> Periodic:
-        """The masters rotated by an angle (radians, right-handed about the axis) about an axis through an origin."""
-        from .geometry import unit
-        return cls("rotation", tuple(unit(axis).tolist()), float(angle), tuple(np.asarray(origin, float).tolist()))
-
-    def __call__(self, points: np.ndarray) -> np.ndarray:
-        """The images of points, shape (n, 3)."""
-        if self.kind == "translation":
-            return points + np.asarray(self.vector)
-        from .geometry import rotation
-        o = np.asarray(self.origin)
-        return (points - o) @ rotation(self.angle, np.asarray(self.vector)).T + o
-
-    def apply(self, model: Model, on: Any, tolerance: float = 1e-6) -> int:
-        """Make a serial model periodic: the vertices of ``on`` (the masters) identified with their images.
-
-        Returns:
-            The number of vertices identified with another.
-        """
-        if on.kind != "vertices":
-            raise ValueError(f"the masters of a periodic boundary are vertices, not {on.kind} (.vertices())")
-        what = (f"translation {list(self.vector)}" if self.kind == "translation" else
-                f"rotation {np.rad2deg(self.angle):g} degrees about {list(self.vector)} through {list(self.origin)}")
-        return identify(model, on.mask, self, tolerance, what)
-
-
-def match(points: np.ndarray, targets: np.ndarray, tolerance: float) -> np.ndarray:
+def _match(points: np.ndarray, targets: np.ndarray, tolerance: float) -> np.ndarray:
     """The point within a tolerance of each target.
 
     Integer keys on a grid of 10 tolerances, the neighbouring cells searched in the sorted keys, then the exact
@@ -201,4 +138,4 @@ def match(points: np.ndarray, targets: np.ndarray, tolerance: float) -> np.ndarr
     return best
 
 
-__all__ = ["Periodic", "PeriodicBoundary", "identify", "match"]
+__all__ = ["PeriodicBoundary"]

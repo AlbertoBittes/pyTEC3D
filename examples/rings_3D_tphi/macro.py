@@ -23,85 +23,136 @@
 #
 # Boundary conditions: PHI = 0 on the box; the gauges and cuts of each ring.
 # Loads and time history: VLTG = 0.1 V from t = 0; backward Euler, 10 steps of 0.02 s, then one step of 1000 s (DC).
-# Results: output/rings_3D_tphi_series, output/rings_3D_tphi_parallel (ParaView), the logs; the current of each ring
+# Results: output/rings_3D_tphi_series, output/rings_3D_tphi_parallel (ParaView); the current of each ring
 # at each step and the DC checks are printed.
 #
 # How to run:  cd examples/rings_3D_tphi && python macro.py        (in parallel: mpiexec -n 4 python macro.py)
 # =====================================================================================================================
 
+
 import os
 
 import numpy as np
-from mpi4py import MPI
 
-from pytec3d.formulations import TPhi
-from pytec3d.materials import Conductor, CutLayer, Material
-from pytec3d.model import Model
-from pytec3d.system import LinearSystem
-from pytec3d.transient import BackwardEuler
+from pytec3d import CutLayer, Domain, Field, LinearSystem, Material, Model, TPhi
+from pytec3d._mfem import mfem
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AIR, LOWER, UPPER, LOWER_CUT, UPPER_CUT = 1, 2, 3, 4, 5
-RHO, VOLTAGE = 1e-6, 0.1
-#: per ring: (its material, its cut layer, the top face of the layer z, the boundary attributes of the layer's faces,
-#: of its side, of the ring's surface)
-RINGS = ((LOWER, LOWER_CUT, -0.25, 30, 31, 40), (UPPER, UPPER_CUT, 0.75, 32, 33, 41))
+AIR = 1
+LOWER = 2
+UPPER = 3
+LOWER_CUT = 4
+UPPER_CUT = 5
+BOX = 1
+RHO = 1e-6
+VOLTAGE = 0.1
 
+# ---- SERIES: both cut layers one material (one cut current), its side both top faces
+# 1. The model: the cut of each ring - its layer's faces on the air (30, 32), its side (the top face of the layer,
+#    z = -0.25 and z = 0.75: 31, 33) named; the rings' surfaces (40, 41); the materials
+model = Model.read(os.path.join(HERE, "rings_3D_tphi.mesh"))
+faces = model.generate_boundary(30, model.select(attribute=LOWER_CUT), other=AIR)
+model.set_attribute(faces & model.select(where=lambda p: np.isclose(p[:, 2], -0.25), kind="boundary"), 31)
+model.add_set("side 4", [31], boundary=True)
+model.generate_boundary(40, model.select(attribute=LOWER))
+faces = model.generate_boundary(32, model.select(attribute=UPPER_CUT), other=AIR)
+model.set_attribute(faces & model.select(where=lambda p: np.isclose(p[:, 2], 0.75), kind="boundary"), 33)
+model.add_set("side 5", [33], boundary=True)
+model.generate_boundary(41, model.select(attribute=UPPER))
+conductor = Material(Domain.SOLID_CONDUCTOR)
+conductor.properties = {"mur": np.eye(3), "rho": RHO * np.eye(3)}
+model.set_attribute(model.select(attribute=UPPER_CUT), LOWER_CUT)
+model.add_set("sides", [31, 33], boundary=True)
+air = Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
+model.materials = {AIR: air, LOWER: conductor, UPPER: conductor,
+                   LOWER_CUT: CutLayer(properties={"mur": np.eye(3)}, side="sides")}
 
-def analysis(connection: str) -> list[float]:
-    """One analysis: "series" (one cut material) or "parallel" (one per layer); the DC currents of its cuts."""
-    model = Model.read(os.path.join(HERE, "rings_3D_tphi_000000.mfem_root"))
-    model.assign({AIR: Material(), LOWER: Conductor(rho=RHO), UPPER: Conductor(rho=RHO), LOWER_CUT: CutLayer(),
-                  UPPER_CUT: CutLayer()})
-    # the cut of each ring: its layer's faces on the air, its side (the top face) named; the ring's surface
-    for ring, layer, top, faces, side, surface in RINGS:
-        generated = model.generate_boundary(faces, around=model.elements.attribute(layer), other=AIR)
-        model.set_attribute(side, on=generated.where(lambda p, top=top: np.isclose(p[:, 2], top, atol=1e-6)))
-        model.generate_boundary(surface, around=model.elements.attribute(ring))
-    if connection == "series":   # both layers one material: one cut current; its side: both top faces
-        model.set_attribute(LOWER_CUT, on=model.elements.attribute(UPPER_CUT))
-        model.add_cut(LOWER_CUT, side=[31, 33])
-        cuts = (LOWER_CUT,)
-    else:
-        for _, layer, _, _, side, _ in RINGS:
-            model.add_cut(layer, side=model.boundary.attribute(side))
-        cuts = (LOWER_CUT, UPPER_CUT)
+# 2. The system; the gauges of each ring (n x T = 0 on its surface, PHI = 0 at its interior vertices), PHI = 0 on the
+#    box; the drive: the voltage VLTG around the loop of the cut
+system = LinearSystem(model, TPhi(dim=3))
+lower_surface = model.select(attribute=40, kind="boundary")
+model.add_set("lower_surface", [40], boundary=True)
+upper_surface = model.select(attribute=41, kind="boundary")
+model.add_set("upper_surface", [41], boundary=True)
+system.boundary_condition(Field.T, "lower_surface", [0.0, 0.0, 0.0])
+system.boundary_condition(Field.T, "upper_surface", [0.0, 0.0, 0.0])
+system.vertex_constraint(Field.PHI, model.select(attribute=LOWER).vertices() - lower_surface.vertices(), 0.0)
+system.vertex_constraint(Field.PHI, model.select(attribute=UPPER).vertices() - upper_surface.vertices(), 0.0)
+model.add_set("box", [BOX], boundary=True)
+system.boundary_condition(Field.PHI, "box", 0.0)
+system.vertex_load(Field.VLTG, model.select(attribute=LOWER_CUT), VOLTAGE)
 
-    name = f"rings_3D_tphi_{connection}"
-    system = LinearSystem(TPhi(dim=3), order=1, log_file=f"{name}.log")
-    system.load_model(model)
-    comm = system.model.comm
+# 3. Backward Euler, 10 steps of 0.02 s, then a step to the DC state (t = 1000 s)
+for n in range(1, 12):
+    time = 0.02 * n if n <= 10 else 1000.0
+    system.step(time)
+    system.write("rings_3D_tphi_series")
+    if model.comm.rank == 0:
+        print(f"series step {n:2d}, t = {time:g} s: cut current(s) {system.solution[Field.ICUT][0]:.6g} A")
+series = system.solution[Field.ICUT][0]
 
-    # the gauges of each ring (n x T = 0 on its surface, PHI = 0 at its interior vertices), PHI = 0 on the box
-    for ring, _, _, _, _, surface in RINGS:
-        system.fix("T", 0.0, on=surface)
-        interior = system.elements.attribute(ring).vertices() - system.boundary.attribute(surface).vertices()
-        system.fix("PHI", 0.0, on=interior)
-    system.fix("PHI", 0.0, on=1)
-    # the drive: the voltage around the loop of each cut
-    for cut in cuts:
-        system.point_load("VLTG", VOLTAGE, instance=cut)
+# 4. DC: the Joule power of both rings (the integral of E . Jt) and V I
+e = mfem.VectorGridFunctionCoefficient(system.outputs[Field.E])
+j = mfem.VectorGridFunctionCoefficient(system.outputs[Field.JT])
+density = mfem.InnerProductCoefficient(e, j)
+order0 = mfem.L2_FECollection(0, 3)
+space = mfem.ParFiniteElementSpace(model.mesh, order0)
+form = mfem.ParLinearForm(space)
+form.AddDomainIntegrator(mfem.DomainLFIntegrator(density, 0, 4))   # (exact for the product of two Q1 fields)
+form.Assemble()
+power = model.comm.allreduce(float(np.sum(form.GetDataArray())))
+if model.comm.rank == 0:
+    print(f"series DC: Joule power {power:.6g} W, V I = {VOLTAGE * series:.6g} W "
+          f"(ratio {power / (VOLTAGE * series):.6f})")
 
-    scheme = BackwardEuler()   # (the theta method, theta = 1)
-    times = [0.02 * n for n in range(1, 11)] + [1000.0]
-    for n, time in enumerate(times, start=1):
-        system.step(time, scheme)
-        system.write_output(os.path.join("output", name))
-        currents = [system.average("ICUT", on=cut) for cut in cuts]
-        if comm.rank == 0:
-            text = ", ".join(f"{c:.6g} A" for c in currents)
-            print(f"{connection} step {n:2d}, t = {time:g} s: cut current(s) {text}")
-    # DC: the Joule power of both rings and V I
-    power = system.joule_loss(on=[LOWER, UPPER])
-    supplied = VOLTAGE * sum(currents)
-    if comm.rank == 0:
-        print(f"{connection} DC: Joule power {power:.6g} W, V I = {supplied:.6g} W (ratio {power / supplied:.6f})")
-    system.close()
-    return currents
-
-
-series = analysis("series")
-parallel = analysis("parallel")
-if MPI.COMM_WORLD.rank == 0:   # (after close: every rank prints again)
-    print(f"DC: parallel current of each ring / series current = {parallel[0] / series[0]:.4f}, "
-          f"{parallel[1] / series[0]:.4f} (2 for identical rings)")
+# ---- PARALLEL: each cut layer its own material (its own cut current), both driven by the same voltage
+model = Model.read(os.path.join(HERE, "rings_3D_tphi.mesh"))
+faces = model.generate_boundary(30, model.select(attribute=LOWER_CUT), other=AIR)
+model.set_attribute(faces & model.select(where=lambda p: np.isclose(p[:, 2], -0.25), kind="boundary"), 31)
+model.add_set("side 4", [31], boundary=True)
+model.generate_boundary(40, model.select(attribute=LOWER))
+faces = model.generate_boundary(32, model.select(attribute=UPPER_CUT), other=AIR)
+model.set_attribute(faces & model.select(where=lambda p: np.isclose(p[:, 2], 0.75), kind="boundary"), 33)
+model.add_set("side 5", [33], boundary=True)
+model.generate_boundary(41, model.select(attribute=UPPER))
+conductor = Material(Domain.SOLID_CONDUCTOR)
+conductor.properties = {"mur": np.eye(3), "rho": RHO * np.eye(3)}
+air = Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
+model.materials = {AIR: air, LOWER: conductor, UPPER: conductor,
+                   LOWER_CUT: CutLayer(properties={"mur": np.eye(3)}, side="side 4"),
+                   UPPER_CUT: CutLayer(properties={"mur": np.eye(3)}, side="side 5")}
+system = LinearSystem(model, TPhi(dim=3))
+lower_surface = model.select(attribute=40, kind="boundary")
+model.add_set("lower_surface", [40], boundary=True)
+upper_surface = model.select(attribute=41, kind="boundary")
+model.add_set("upper_surface", [41], boundary=True)
+system.boundary_condition(Field.T, "lower_surface", [0.0, 0.0, 0.0])
+system.boundary_condition(Field.T, "upper_surface", [0.0, 0.0, 0.0])
+system.vertex_constraint(Field.PHI, model.select(attribute=LOWER).vertices() - lower_surface.vertices(), 0.0)
+system.vertex_constraint(Field.PHI, model.select(attribute=UPPER).vertices() - upper_surface.vertices(), 0.0)
+model.add_set("box", [BOX], boundary=True)
+system.boundary_condition(Field.PHI, "box", 0.0)
+system.vertex_load(Field.VLTG, model.select(attribute=[LOWER_CUT, UPPER_CUT]), VOLTAGE)
+for n in range(1, 12):
+    time = 0.02 * n if n <= 10 else 1000.0
+    system.step(time)
+    system.write("rings_3D_tphi_parallel")
+    if model.comm.rank == 0:
+        print(f"parallel step {n:2d}, t = {time:g} s: cut current(s) {system.solution[Field.ICUT][0]:.6g} A, "
+              f"{system.solution[Field.ICUT][1]:.6g} A")
+lower = system.solution[Field.ICUT][0]
+upper = system.solution[Field.ICUT][1]
+e = mfem.VectorGridFunctionCoefficient(system.outputs[Field.E])
+j = mfem.VectorGridFunctionCoefficient(system.outputs[Field.JT])
+density = mfem.InnerProductCoefficient(e, j)
+order0 = mfem.L2_FECollection(0, 3)
+space = mfem.ParFiniteElementSpace(model.mesh, order0)
+form = mfem.ParLinearForm(space)
+form.AddDomainIntegrator(mfem.DomainLFIntegrator(density, 0, 4))   # (exact for the product of two Q1 fields)
+form.Assemble()
+power = model.comm.allreduce(float(np.sum(form.GetDataArray())))
+if model.comm.rank == 0:
+    print(f"parallel DC: Joule power {power:.6g} W, V I = {VOLTAGE * (lower + upper):.6g} W "
+          f"(ratio {power / (VOLTAGE * (lower + upper)):.6f})")
+    print(f"DC: parallel current of each ring / series current = {lower / series:.4f}, {upper / series:.4f} "
+          "(2 for identical rings)")

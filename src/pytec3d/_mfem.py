@@ -1,14 +1,15 @@
-"""PyMFEM (parallel) and MPI, imported in one place, and the conversions to MFEM types shared by the modules.
-Internal to pyTEC3D.
+"""PyMFEM (parallel) and MPI, imported in one place, and MFEM data as NumPy arrays. Internal.
 
-MPI (mpi4py) is imported before ``mfem.par``, so that it is initialised first.
+MPI (mpi4py) is imported before ``mfem.par``, so that it is initialised first. ``CSR``: MFEM's tables (``Table``) as
+compressed sparse rows of NumPy arrays (no Python loop over entities); :func:`attribute_marker`; :func:`true_dofs`.
 """
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
-from typing import Any, ClassVar
+from typing import Any
 
 import numpy as np
 
@@ -23,88 +24,118 @@ from mpi4py import MPI  # noqa: F401  # isort: skip  (re-exported; initialised b
 import mfem.par as mfem  # isort: skip
 
 
-class MfemHelpers:
-    """Conversions of NumPy arrays to MFEM types: never instantiated, its methods are class methods."""
+class CSR:
+    """Rows of entries (vertices, DOFs) in compressed sparse row format."""
 
-    #: The integer type of hypre's global indices (HYPRE_BigInt: this hypre is built without 64-bit integers).
-    _HYPRE_INT: ClassVar[str] = "int32"
-
-    @classmethod
-    def hypre_csr(cls, comm: Any, row_ptr: np.ndarray, cols: np.ndarray, data: np.ndarray,
-                  n_cols: int) -> mfem.HypreParMatrix:
-        """A distributed hypre matrix from this rank's rows in CSR format. Collective.
-
-        The column partition is that of the rows: the ranks' columns one after the other.
+    def __init__(self, indptr: np.ndarray, indices: np.ndarray) -> None:
+        """Create the rows.
 
         Args:
-            comm: The MPI communicator of the matrix.
-            row_ptr: Shape (n + 1,): the CSR row pointers of this rank's n rows.
-            cols: The global column index of each entry.
-            data: The value of each entry.
-            n_cols: The number of columns owned by this rank.
-
-        Returns:
-            The matrix. It keeps a reference to the three arrays, which hypre uses without copying them.
+            indptr: Shape (n + 1,): the first entry of each row, then the number of entries.
+            indices: The entries, row after row.
         """
-        n = len(row_ptr) - 1
-        first, cfirst = comm.scan(n) - n, comm.scan(n_cols) - n_cols
-        matrix = mfem.HypreParMatrix(
-            comm, n, comm.allreduce(n), comm.allreduce(n_cols),
-            [np.ascontiguousarray(row_ptr, dtype=np.int32), np.ascontiguousarray(cols, dtype=cls._HYPRE_INT),
-             np.ascontiguousarray(data, dtype=float), np.array([first, first + n], dtype=cls._HYPRE_INT),
-             np.array([cfirst, cfirst + n_cols], dtype=cls._HYPRE_INT)])
-        matrix._arrays = (row_ptr, cols, data)
-        return matrix
+        #: Shape (n + 1,): the first entry of each row, then the number of entries.
+        self.indptr = np.asarray(indptr, dtype=np.int64)
+        #: The entries, row after row.
+        self.indices = np.asarray(indices, dtype=np.int64)
+        #: The number of rows.
+        self.n = len(self.indptr) - 1
+        #: The number of entries of each row.
+        self.sizes = np.diff(self.indptr)
+        #: The row of each entry.
+        self.rows = np.repeat(np.arange(self.n), self.sizes)
 
     @classmethod
-    def injection(cls, comm: Any, n: int, lo: int, hi: int) -> mfem.HypreParMatrix:
-        """The injection S of a range of the local rows of a distributed vector: S y puts y in rows lo..hi. Collective.
+    def of_table(cls, table: Any) -> CSR:
+        """The rows of an MFEM Table (a copy; MFEM's orientation encoding of the entries removed).
 
         Args:
-            comm: The MPI communicator.
-            n: The local size of the vector.
-            lo: The first local row of the range.
-            hi: The end of the range (excluded).
+            table: The mfem.Table.
 
         Returns:
-            S, of shape (n, hi - lo) locally: one unit entry per row of the range.
+            Its rows.
         """
-        m = hi - lo
-        m_first = comm.scan(m) - m
-        rows = np.arange(n)
-        inside = (rows >= lo) & (rows < hi)
-        return cls.hypre_csr(comm, np.concatenate([[0], np.cumsum(inside)]), m_first + rows[inside] - lo,
-                             np.ones(m), m)
+        n = table.Size()
+        indptr = cls._ints(table.GetI(), n + 1)
+        indices = cls._ints(table.GetJ(), int(indptr[-1]) if n else 0)
+        return cls(indptr, np.where(indices >= 0, indices, -1 - indices))
 
     @classmethod
-    def int_array(cls, values: Any) -> mfem.intArray:
-        """An mfem.intArray of integer values, filled through its zero-copy view.
+    def of_pairs(cls, rows: np.ndarray, entries: np.ndarray, n: int) -> CSR:
+        """The rows of (row, entry) pairs.
 
         Args:
-            values: Array-like of integers, of any shape (flattened).
+            rows: The row of each pair.
+            entries: The entry of each pair.
+            n: The number of rows.
 
         Returns:
-            The array, a copy of the values.
+            The rows, their entries in the order of the pairs.
         """
-        flat = np.asarray(values).reshape(-1)
-        out = mfem.intArray(int(flat.size))
-        if flat.size:
-            out.GetDataArray()[:] = flat
-        return out
+        order = np.argsort(rows, kind="stable")
+        counts = np.bincount(rows, minlength=n) if len(rows) else np.zeros(n, dtype=np.int64)
+        return cls(np.concatenate([[0], np.cumsum(counts)]), np.asarray(entries)[order])
 
-    @classmethod
-    def attribute_marker(cls, attributes: Any, n: int) -> mfem.intArray:
-        """The marker of a set of (element or boundary) attributes: 1 for each one of them, 0 for the others.
+    @staticmethod
+    def ranges(starts: np.ndarray, lengths: np.ndarray) -> np.ndarray:
+        """The concatenation of the ranges range(s, s + l).
 
         Args:
-            attributes: Array-like of attribute numbers; those out of 1..n are ignored.
-            n: The number of attributes of the mesh: the size of the marker.
+            starts: The start of each range.
+            lengths: The length of each range.
 
         Returns:
-            Shape (n,): the marker of attributes 1..n.
+            The concatenated ranges (int64).
         """
-        marker = np.zeros(n, dtype=np.int32)
-        wanted = np.asarray(attributes, dtype=np.int64).reshape(-1)
-        wanted = wanted[(wanted >= 1) & (wanted <= n)]
-        marker[wanted - 1] = 1
-        return cls.int_array(marker)
+        lengths = np.asarray(lengths, dtype=np.int64)
+        total = int(lengths.sum())
+        if total == 0:
+            return np.zeros(0, dtype=np.int64)
+        offsets = np.concatenate([[0], np.cumsum(lengths)[:-1]])
+        return np.repeat(np.asarray(starts, dtype=np.int64) - offsets, lengths) + np.arange(total)
+
+    def entries(self, rows_mask: np.ndarray) -> np.ndarray:
+        """The entries of the selected rows, with repetitions.
+
+        Args:
+            rows_mask: Mask of the rows.
+
+        Returns:
+            Their entries.
+        """
+        return self.indices[np.asarray(rows_mask, dtype=bool)[self.rows]]
+
+    def all(self, entry_mask: np.ndarray) -> np.ndarray:
+        """The rows all of whose entries (at least one) are selected."""
+        count = np.bincount(self.rows, weights=np.asarray(entry_mask, dtype=float)[self.indices], minlength=self.n)
+        return (self.sizes > 0) & (count == self.sizes)
+
+    def any(self, entry_mask: np.ndarray) -> np.ndarray:
+        """The rows with a selected entry."""
+        return np.bincount(self.rows, weights=np.asarray(entry_mask, dtype=float)[self.indices], minlength=self.n) > 0
+
+    @staticmethod
+    def _ints(ptr: Any, n: int) -> np.ndarray:
+        """A copy of n ints at a SWIG pointer (int *), as int64."""
+        if n <= 0:
+            return np.zeros(0, dtype=np.int64)
+        return np.ctypeslib.as_array((ctypes.c_int * n).from_address(int(ptr))).astype(np.int64)
+
+
+def attribute_marker(attributes: Any, n: int) -> mfem.intArray:
+    """The marker (size n) of some attributes: 1 for each of them in 1..n, 0 for the others."""
+    return mfem.intArray(np.isin(np.arange(1, n + 1), np.asarray(attributes)).astype(int).tolist())
+
+
+def true_dofs(fes: Any, elements: np.ndarray) -> np.ndarray:
+    """The true DOFs of a parallel space (one component) on some local elements (a mask): those of MFEM's element DOF
+    tables, over the ranks (summed on their owners by the prolongation's transpose). Collective.
+
+    Returns:
+        One boolean per local true DOF.
+    """
+    x = np.zeros(fes.GetVSize())
+    x[CSR.of_table(fes.GetElementToDofTable()).entries(elements)] = 1.0
+    t = mfem.Vector(fes.GetTrueVSize())
+    fes.GetProlongationMatrix().MultTranspose(mfem.Vector(x), t)
+    return np.asarray(t.GetDataArray()) > 0.0

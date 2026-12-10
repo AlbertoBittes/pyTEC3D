@@ -1,350 +1,322 @@
-"""The systems of a model (pytec3d.system): essential DOFs, their elimination, linear solves with hypre
-preconditioners and Newton's method, on manufactured solutions the spaces contain (the discrete solution is the exact
-one), periodic meshes included."""
+"""The systems (pytec3d.system): static, transient (theta method, Newmark) and Newton solves on manufactured solutions
+the spaces contain (the discrete solution is the exact one), formulations of the user's own, element constraints,
+time-harmonic solves, time-step halving, the output fields and their files."""
+
+from enum import Enum
 
 import numpy as np
 import pytest
-from fem_models import cartesian_model, fix, form_value, project, step
+from points import MU0, at, norm
 
-from pytec3d import periodic
-from pytec3d import selection as sel
-from pytec3d._mfem import MPI
-from pytec3d.formulations import AV
-from pytec3d.system import LinearSystem, NonlinearSystem, System
-from pytec3d.weakform import div, grad
+from pytec3d import (
+    AV,
+    Curve,
+    DofField,
+    Domain,
+    Field,
+    Formulation,
+    Integrator,
+    LinearSystem,
+    Material,
+    Model,
+    NonlinearLaw,
+    NonlinearSystem,
+    Term,
+    TPhi,
+)
+from pytec3d._mfem import MPI, mfem
+from pytec3d.errors import ModelError, SolveError
 
-pytest.importorskip("numba")
-
-MU0 = 4e-7 * np.pi
-MUR = np.diag([1.0, 2.0, 4.0])
-NU = 1.0 / (MU0 * np.diag(MUR))
-CONDUCTORS = ("STRANDED_CONDUCTOR", "STRANDED_CONDUCTOR")
-
-
-def _parabola(p):
-    return np.array([0.0, 0.0, p[0] * (1 - p[0])])
-
-
-def _square(p):
-    return np.array([0.0, 0.0, p[0] ** 2])
-
-
-def _cubic(p):
-    return np.array([0.0, 0.0, p[0] ** 3])
+J = 1e6
 
 
-def _model(dim, element_type, js, order, n=3, mur=MUR, **kw):
-    data = {"materials": {"1": {"mur": mur.tolist()}, "2": {"mur": mur.tolist()}}, **kw.pop("data", {})}
-    model = cartesian_model(dim, element_type, order=order, domains=CONDUCTORS, data=data, n=n, **kw)
-    model.array("Js")[:] = js
+def square(n=4, m=4):
+    return named(Model(mfem.Mesh.MakeCartesian2D(n, m, mfem.Element.QUADRILATERAL, True, 1.0, 1.0), {1: air()}))
+
+
+def cube(n=3, nx=None):
+    return named(Model(mfem.Mesh.MakeCartesian3D(nx or n, n, n, mfem.Element.HEXAHEDRON, 1.0, 1.0, 1.0), {1: air()}))
+
+
+def named(model):
+    """The attribute sets of MFEM's Cartesian meshes: "all" (attribute 1), "boundary" (every face), "ends" (2D: y = 0,
+    1), "sides" (3D: y = 0, x = 1, z = 0, 1)."""
+    model.add_set("all", [1])
+    faces = 4 if model.mesh.Dimension() == 2 else 6
+    model.add_set("boundary", list(range(1, faces + 1)), boundary=True)
+    model.add_set("ends" if faces == 4 else "sides", [1, 3] if faces == 4 else [1, 3, 5, 6], boundary=True)
     return model
 
 
-def _fix(model, blocks, exact, attributes):
-    for name in blocks:
-        comp = name.partition("_")[2]
-        k = "xyz".index(comp) if comp else None
-        fix(model, name, attributes, lambda p, k=k: exact(p) if k is None else exact(p)[k])
+def air():
+    return Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
 
 
-def _test_type(geometry, time_order, constants, field, fec, kernels):
-    """A test-only formulation: one field, constants, kernels (form, test, trial, coeff)."""
-    from pytec3d.weakform import WeakForm
-    wf = WeakForm("test", geometry=geometry, time_order=time_order)
-    for name, value in constants.items():
-        wf.constant(name, value)
-    wf.field(field, fec)
-    for form, test, trial, coeff in kernels:
-        wf.add(form, test=test, trial=trial, coeff=coeff)
-    return wf.element_type()
+class U(Enum):
+    U = "u"
 
 
-def _max(a):
-    return MPI.COMM_WORLD.allreduce(float(np.abs(a).max(initial=0.0)), op=MPI.MAX)
+class Scalar(Formulation):
+    """A formulation of a test: one H1 field u, c (grad u, grad v) (K), m (u, v) (C, or M with time order 2)."""
 
-
-def _check(system, exact_fields, rtol=1e-8):
-    x = step(system)
-    xe = project(system.forms, exact_fields)
-    assert _max(x.GetDataArray() - xe.GetDataArray()) <= rtol * _max(xe.GetDataArray())
-    return x, xe
+    def __init__(self, time_order=0, c=1.0, m=1.0, order=2):
+        super().__init__(order)
+        self.time_order, self.geometry, self.axisymmetric = time_order, 2, False
+        self.domains = [Domain.NON_CONDUCTING]
+        self.dof_fields = {U.U: DofField(mfem.H1_FECollection)}
+        self.coefficients.update({"c": lambda p: c, "m": lambda p: m})
+        self.integrators = [Integrator("K", mfem.DiffusionIntegrator, U.U, U.U, "c")]
+        if time_order:
+            self.integrators.append(Integrator("C" if time_order == 1 else "M", mfem.MassIntegrator, U.U, U.U, "m"))
+        self.outputs[U.U] = {None: [Term(None, "value", U.U)]}
+        self.scalar_outputs = {U.U}
 
 
 def test_planar_potential():
-    """-d/dx(nu_yy dA_z/dx) = Js_z with A_z = x (1 - x): Js_z = 2 nu_yy (anisotropic: the y entry of nu)."""
-    model = _model(2, AV(dim=2), [0.0, 0.0, 2 * NU[1]], order=2)
-    _fix(model, ["A_z"], _parabola, [1, 2, 3, 4])
-    system = LinearSystem.of(model)
-    _check(system, {"A": _parabola})
-    assert system.info.converged
-    # a block of the solution as a grid function: A_z(0.5, y) = 1/4
-    gf = system.gridfunction("A_z")
-    assert np.isclose(_max(gf.GetDataArray()), 0.25)
+    """2D A_z, Js everywhere (a stranded conductor), A = 0 on y = 0, 1: A_z = mu0 J y (1 - y) / 2 (order 2: exact);
+    the outputs B and Jt (= Js)."""
+    model = square(2, 4)
+    model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+    system = LinearSystem(model, AV(dim=2, order=2))
+    system.body_load(Field.JS, "all", J)
+    system.boundary_condition(Field.A, "ends", 0.0)
+    system.step(1.0, static=True)
+    for y in (0.2, 0.5, 0.9):
+        assert np.isclose(at(system.solution[Field.A], [0.3, y]), MU0 * J * y * (1 - y) / 2, rtol=1e-9)
+    # the output B = curl(A_z e_z): B_x = dA_z/dy
+    assert np.allclose(at(system.outputs[Field.B], [0.3, 0.25]), [MU0 * J * 0.25, 0.0, 0.0], atol=1e-9 * MU0 * J)
+    assert np.allclose(at(system.outputs[Field.JT], [0.3, 0.25]), [0.0, 0.0, J], atol=1e-9 * J)
 
 
 def test_axisymmetric_potential():
-    """A_z = r^2 (A_phi = -r^2): B_axis = -(1/r) d(r A_z)/dr = -3 r, Js_z = -d(nu_yy B_axis)/dr... = -3 nu_yy (lz 2 pi
-    r on both sides; the integrands are polynomials: the discrete solution is the exact one)."""
-    model = _model(2, AV(dim=2, axisymmetric=True), [0.0, 0.0, -3 * NU[1]], order=2, lz=0.5)
-    _fix(model, ["A_z"], _square, [1, 2, 3, 4])
-    _check(LinearSystem.of(model), {"A": _square})
-
-
-def test_periodic_planar_potential():
-    """The same potential on a mesh periodic in y (MakePeriodic): fixed on x = 0, 1 only."""
-    def make(model):
-        sel.select_position(model, 1, (-1e-9, 1e-9), location="vertex")
-        periodic.PeriodicBoundary(model, dy=1.0)
-
-    model = _model(2, AV(dim=2), [0.0, 0.0, 2 * NU[1]], order=2, periodic=make)
-    _fix(model, ["A_z"], _parabola, [2, 4])
-    _check(LinearSystem.of(model), {"A": _parabola})
-    # 7 x 7 H1_2 nodes, the top row identified with the bottom one
-    assert MPI.COMM_WORLD.allreduce(model._layout.block("A_z").size) == 7 * 6
+    """2D axisymmetric A_z (= -A_phi), Js uniform on 1 < r < 2, the exact A_z = a r^2 fixed on the boundary:
+    -d/dr (nu (1/r) d(r A)/dr) = J gives a = -mu0 J / 3 (order 2: exact)."""
+    mesh = mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0)
+    mesh.Transform(mfem.jit.vector(shape=(2,))(lambda x: np.array([1.0 + x[0], x[1]])))
+    system = LinearSystem(named(Model(mesh, {1: air()})), AV(dim=2, axisymmetric=True, order=2))
+    a = -MU0 * J / 3
+    system.body_load(Field.JS, "all", J)
+    system.boundary_condition(Field.A, "boundary", lambda x: a * x[0] ** 2)
+    system.step(1.0, static=True)
+    for r in (1.2, 1.5, 1.9):
+        assert np.isclose(at(system.solution[Field.A], [r, 0.4]), a * r * r, rtol=1e-9)
 
 
 def test_edge_vector_potential():
-    """Edge A (ND, no gauge: singular curl-curl, AMS): A = (0, 0, x (1 - x)), curl nu curl A = (0, 0, 2 nu_yy). The
-    discrete A is defined up to a gradient: its curl is checked (energy of the error)."""
-    model = _model(3, AV(dim=3), [0.0, 0.0, 2 * NU[1]], order=2, n=2)
-    fix(model, "A", [1, 2, 3, 4, 5, 6], _parabola)
-    system = LinearSystem.of(model)
-    x = step(system)
-    xe = project(system.forms, {"A": _parabola})
-    e = model._layout.vector()
-    e.GetDataArray()[:] = x.GetDataArray() - xe.GetDataArray()
-    K = system.forms.matrix("K")
-    assert form_value(K, e, e) <= 1e-16 * form_value(K, xe, xe)
-
-
-def test_newton_on_a_linear_problem():
-    """Newton (tangent = secant without laws) solves a linear problem in one iteration, as the linear system."""
-    model = _model(2, AV(dim=2), [0.0, 0.0, 2 * NU[1]], order=2)
-    _fix(model, ["A_z"], _parabola, [1, 2, 3, 4])
-    system = NonlinearSystem.of(model)
-    _check(system, {"A": _parabola})
-    assert system.newton_info.converged and system.newton_info.iterations == 1
-
-
-def test_essential_dofs_and_unsupported_systems():
-    model = cartesian_model(3, AV(dim=3), data={"materials": {"1": {"mur": 1.0}, "2": {"mur": 1.0, "rho": 1e-7}}})
-    system = LinearSystem.of(model)
-    ess, values = system.essential()
-    v = model._layout.block("V")
-    assert np.array_equal(ess, v.offset + v.inactive_tdofs) and not values.any()
-    assert system.mixed()
-    with pytest.raises(NotImplementedError):
-        System.of(model).solve()
+    """3D edge A (no gauge: AMS on the singular curl-curl), Js = J e_z, n x A = 0 on x = 0, 1 and z = 0, 1:
+    B_y = -mu0 J (1 - 2 x) / 2; the output fields B, H, Jt."""
+    model = cube(3, nx=16)
+    model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+    system = LinearSystem(model, AV(dim=3))
+    model = system.model
+    system.body_load(Field.JS, "all", [0.0, 0.0, J])
+    system.boundary_condition(Field.A, "sides", [0.0, 0.0, 0.0])
+    system.step(1.0, static=True)
+    for x in (0.28125, 0.53125, 0.78125):   # (order 1: B constant in each element, exact at its centre)
+        B = at(system.solution[Field.A], [x, 0.5, 0.5], "curl")
+        assert np.allclose(B, [0.0, -MU0 * J * (1 - 2 * x) / 2, 0.0], atol=1e-8 * MU0 * J)
+    x = 0.28125   # (an element centre)
+    assert np.allclose(at(system.outputs[Field.H], [x, 0.5, 0.5]), [0.0, -J * (1 - 2 * x) / 2, 0.0], atol=1e-3 * J)
+    assert np.allclose(at(system.outputs[Field.JT], [x, 0.5, 0.5]), [0.0, 0.0, J], atol=1e-9 * J)   # (Jt = Js)
+    half = model.select(where=lambda p: p[:, 0] < 0.5)   # (B linear in x, constant per element: midpoint rule)
+    assert np.allclose(system.integrate(Field.B, half), [0.0, -MU0 * J / 8, 0.0], atol=1e-8 * MU0 * J)
 
 
 @pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
 @pytest.mark.parametrize("theta", [1.0, 0.5])
 def test_first_order_transient(cls, theta):
-    """lz sigma dA_z/dt - lz nu_yy d2A_z/dx2 = 0 with A_z = k (x^2 + 2 nu_yy t / sigma) (quadratic in space, linear in
-    time: exact for the theta method), its values imposed on the boundary at the end of each step."""
-    sigma, k, dt = 1e7, 1e-3, 1e-3
-    rate = 2 * NU[1] * k / sigma
-
-    def exact(t):
-        return lambda p: np.array([0.0, 0.0, k * (p[0] ** 2 + 2 * NU[1] * t / sigma)])
-
-    def exact_z(t):
-        return lambda p: exact(t)(p)[2]
-
-    data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
-    model = cartesian_model(2, AV(dim=2), order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
-    system = cls.of(model)
-    system.time_step["theta"] = theta
-    assert system.time_order == 1
-    system.x.GetDataArray()[:] = project(system.forms, {"A": exact(0.0)}).GetDataArray()
-    system.v.GetDataArray()[:] = rate     # the initial rate (theta < 1 uses it)
-    for _ in range(3):
-        fix(model, "A_z", [1, 2, 3, 4], exact_z(system.time + dt))
-        step(system, dt)
+    """m du/dt - c laplace(u) = 0 with u = x^2 + 2 c t / m (quadratic in space, linear in time: exact for the theta
+    method), its values on the boundary at the end of each step."""
+    c, m, dt = 2.0, 3.0, 0.1
+    rate = 2 * c / m
+    system = cls(square(3, 3), Scalar(time_order=1, c=c, m=m))
+    system.solution[U.U].ProjectCoefficient(mfem.jit.scalar(lambda x: x[0] ** 2))
+    system.rate[U.U].Assign(rate)   # (theta < 1 uses it)
+    system.boundary_condition(U.U, "boundary", lambda x, t: x[0] ** 2 + rate * t)
+    for k in range(1, 4):
+        system.step(k * dt, theta=theta)
     assert np.isclose(system.time, 3 * dt)
-    xe = project(system.forms, {"A": exact(system.time)})
-    assert _max(system.x.GetDataArray() - xe.GetDataArray()) <= 1e-8 * _max(xe.GetDataArray())
-    assert _max(system.v.GetDataArray() - rate) <= 1e-6 * rate
-    # a static step: the rates vanish
-    step(system)
-    assert _max(system.v.GetDataArray()) == 0.0
+    for p in ([0.3, 0.4], [0.8, 0.1]):
+        assert np.isclose(at(system.solution[U.U], p), p[0] ** 2 + rate * system.time, rtol=1e-9)
+        assert np.isclose(at(system.rate[U.U], p), rate, rtol=1e-7)
+    system.step(system.time, static=True)   # (a static step: the rates vanish)
+    assert norm(system.rate[U.U]) == 0.0
 
 
 def test_second_order_transient():
-    """A second order type (test only): -c Laplacian u + m d2u/dt2 = 0 with u = x^2 + a t^2 / 2, a = 2 c / m (constant
-    acceleration: exact for Newmark's average acceleration)."""
-    etype = _test_type("planar", 2, {"c": "2.0", "m": "3.0"}, "PHI", "H1",
-                       [("K", grad("PHI"), grad("PHI"), "c"), ("M", "PHI", "PHI", "m")])
-    acc, dt = 2 * 2.0 / 3.0, 0.1
+    """m d2u/dt2 - c laplace(u) = 0 with u = x^2 + a t^2 / 2, a = 2 c / m (a constant acceleration: exact for
+    Newmark's average acceleration)."""
+    c, m, dt = 2.0, 3.0, 0.1
+    acc = 2 * c / m
+    system = LinearSystem(square(3, 3), Scalar(time_order=2, c=c, m=m))
+    system.solution[U.U].ProjectCoefficient(mfem.jit.scalar(lambda x: x[0] ** 2))
+    system.acceleration[U.U].Assign(acc)
+    system.boundary_condition(U.U, "boundary",
+                              lambda x, t: x[0] ** 2 + acc * t * t / 2)
+    for k in range(1, 4):
+        system.step(k * dt)
+    t = system.time
+    assert np.isclose(at(system.solution[U.U], [0.3, 0.4]), 0.09 + acc * t * t / 2, rtol=1e-9)
+    assert np.isclose(at(system.rate[U.U], [0.3, 0.4]), acc * t, rtol=1e-7)
+    assert np.isclose(at(system.acceleration[U.U], [0.3, 0.4]), acc, rtol=1e-7)
 
-    def exact(t):
-        return lambda p: p[0] ** 2 + acc * t ** 2 / 2
 
-    model = cartesian_model(2, etype, order=2, n=3)
-    system = LinearSystem.of(model)
-    assert system.time_order == 2
-    system.x.GetDataArray()[:] = project(system.forms, {"PHI": exact(0.0)}).GetDataArray()
-    system.a.GetDataArray()[:] = acc
-    for _ in range(3):
-        fix(model, "PHI", [1, 2, 3, 4], exact(system.time + dt))
-        step(system, dt)
-    xe = project(system.forms, {"PHI": exact(system.time)})
-    assert _max(system.x.GetDataArray() - xe.GetDataArray()) <= 1e-8 * _max(xe.GetDataArray())
-    assert _max(system.a.GetDataArray() - acc) <= 1e-6 * acc
-    assert _max(system.v.GetDataArray() - acc * system.time) <= 1e-6 * acc * system.time
+def test_a_transient_step_goes_forward():
+    system = LinearSystem(square(2, 2), Scalar(time_order=1))
+    with pytest.raises(ValueError):
+        system.step(0.0)
+
+
+class DivDiv(Formulation):
+    """-grad(alpha div u) + beta u = beta x on Raviart-Thomas: u = x (RT_0 holds it)."""
+
+    def __init__(self, dim):
+        super().__init__(1)
+        self.time_order, self.geometry, self.axisymmetric = 0, dim, False
+        self.domains = [Domain.NON_CONDUCTING]
+        self.dof_fields = {Field.B: DofField(mfem.RT_FECollection)}
+        self.coefficients.update({"alpha": lambda p: 2.0, "beta": lambda p: 5.0,
+                                  "f": lambda p: 5.0 * p["x"][:, :dim]})
+        self.integrators = [Integrator("K", mfem.DivDivIntegrator, Field.B, Field.B, "alpha"),
+                            Integrator("K", mfem.VectorFEMassIntegrator, Field.B, Field.B, "beta"),
+                            Integrator("F", mfem.VectorFEDomainLFIntegrator, Field.B, None, "f")]
+        self.outputs[Field.B] = {None: [Term(None, "value", Field.B)]}
 
 
 @pytest.mark.parametrize("dim", [2, 3])
 def test_raviart_thomas_div_div(dim):
-    """-grad(alpha div u) + beta u = beta x with u = x (RT_0 holds it, div u = dim): hypre's ADS in 3D, AMS on the RT
-    space in 2D; the normal trace fixed on the boundary."""
-    etype = _test_type("3D" if dim == 3 else "planar", 0, {"alpha": "2.0", "beta": "5.0"}, "B", "RT",
-                       [("K", div("B"), div("B"), "alpha"), ("K", "B", "B", "beta"),
-                        ("F", "B", None, "beta * np.array([x, y, z])")])
-    model = cartesian_model(dim, etype, n=2)
-    fix(model, "B", list(range(1, 2 * dim + 1)), lambda p: p)
-    _check(LinearSystem.of(model), {"B": lambda p: np.array([p[0], p[1], p[2] if dim == 3 else 0.0])})
+    """An RT field: hypre's ADS in 3D, AMS in 2D; the normal trace fixed on the boundary."""
+    system = LinearSystem(square(2, 2) if dim == 2 else cube(2), DivDiv(dim))
+    system.boundary_condition(Field.B, "boundary", lambda x: x[:dim].copy())
+    system.step(1.0, static=True)
+    p = [0.3, 0.6, 0.7][:dim]
+    assert np.allclose(at(system.solution[Field.B], p), p, rtol=1e-8)
 
 
-def test_discontinuous_field():
-    """An L2 field (order 2: L2_1 holds x): m u = m x, BoomerAMG on the mass matrix."""
-    etype = _test_type("planar", 0, {"m": "4.0"}, "PHI", "L2", [("K", "PHI", "PHI", "m"), ("F", "PHI", None, "m * x")])
-    model = cartesian_model(2, etype, order=2, n=2)
-    _check(LinearSystem.of(model), {"PHI": lambda p: p[0]})
+def test_element_constraint():
+    """Laplace with u = 1 on the elements of a block (every DOF of their closure), u = 0 on the boundary."""
+    system = LinearSystem(square(10, 10), Scalar(order=1))
+    system.boundary_condition(U.U, "boundary", 0.0)
+    block = system.model.select(where=lambda x: np.all(np.abs(x - 0.5) < 0.2, axis=1))
+    constraint = system.element_constraint(U.U, block, 1.0)
+    system.step(0.0, static=True)
+    assert MPI.COMM_WORLD.allreduce(len(constraint.dofs)) == 25   # (16 elements, 5 x 5 vertices)
+    assert np.isclose(system.integrate(U.U, block), 0.16, rtol=1e-12)
+    system.element_constraints.remove(constraint)   # (removed: the next step without it)
+    system.step(0.0, static=True)
+    assert norm(system.solution[U.U]) < 1e-12
 
 
-def test_static_steps_do_not_assemble_the_transient_forms():
-    data = {"materials": {"1": {"mur": 1.0, "rho": 1e-7}, "2": {"mur": 1.0, "rho": 1e-7}}}
-    model = cartesian_model(2, AV(dim=2), domains=("SOLID_CONDUCTOR",) * 2, data=data)
-    fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0])
-    system = LinearSystem.of(model)
-    step(system)
-    assert system.forms.has("C") and "C" not in system.forms._assembled
+def test_newton_on_a_linear_problem():
+    """Newton without laws (the tangent is the matrix) solves in one iteration: the linear system's solution."""
+    linear, newton = (cls(square(2, 4), AV(dim=2, order=2)) for cls in (LinearSystem, NonlinearSystem))
+    for system in (linear, newton):
+        system.body_load(Field.JS, "all", J)
+        system.boundary_condition(Field.A, "ends", 0.0)
+        system.step(1.0, static=True)
+    assert "1 Newton" in newton._newton_text
+    assert norm(np.asarray(newton.solution[Field.A].GetDataArray()) - linear.solution[Field.A].GetDataArray()) \
+        <= 1e-9 * norm(linear.solution[Field.A])
 
 
-def test_cyclic_sector():
-    """Edge A (AV(dim=3)) on an annular sector (1 < r < 2, 30 degrees) periodic under the rotation about z: the edge
-    DOFs (circulations) are identified across the cuts with no frame. A = g(r) e_phi, g = r / 3 + 2 / (3 r)
-    (curl nu curl A = 0): B = curl A = (0, 0, 2 / 3) uniform, with the tangential A fixed on r = 1, 2."""
-    theta = np.pi / 6
-
-    def sector(p):
-        r, phi = 1.0 + p[:, 0], theta * p[:, 1]
-        return np.stack([r * np.cos(phi), r * np.sin(phi), p[:, 2]], axis=1)
-
-    def make(model):   # the masters: the cut phi = 0 (y = 0); 30 degrees about z
-        sel.select_position(model, 1, (-1e-9, 1e-9), location="vertex")
-        periodic.PeriodicBoundary(model, dy=30.0, coordinate_system={"type": "z_axis_cylindrical"})
-
-    def exact(p):
-        r = np.hypot(p[0], p[1])
-        return (r / 3 + 2 / (3 * r)) * np.array([-p[1], p[0], 0.0]) / r
-
-    model = _model(3, AV(dim=3), [0.0, 0.0, 0.0], order=2, n=3, mur=np.eye(3), vertices=sector, periodic=make)
-    fix(model, "A", [3, 5], exact)
-    system = LinearSystem.of(model)
-    step(system)
-    rng = np.random.default_rng(0)
-    r, phi, z = 1.1 + 0.8 * rng.random(20), theta * rng.random(20), rng.random(20)
-    points = np.stack([r * np.cos(phi), r * np.sin(phi), z], axis=1)
-    B = sel.get_values_at(system, "B", points)
-    assert np.abs(B - [0.0, 0.0, 2.0 / 3.0]).max() <= 1e-3 * 2.0 / 3.0
+def test_the_previous_solution_is_the_answer():
+    """A static step solved again with the same loads: no Krylov iteration, the matrix reused."""
+    system = LinearSystem(square(2, 4), AV(dim=2, order=2))
+    system.body_load(Field.JS, "all", J)
+    system.boundary_condition(Field.A, "ends", 0.0)
+    system.step(1.0, static=True)
+    first, cache = system._iterations, system._cache
+    system.step(1.0, static=True)
+    assert first > 0 and system._iterations == 0 and system._cache is cache
 
 
-def test_step_matrix_reuse():
-    """The linear system's step matrix and preconditioner are set up again only when the weights (dt), the essential
-    DOFs or the couplings change; reused, the steps solve as a fresh system would."""
-    sigma, k = 1e7, 1e-3
-
-    def exact_z(t):
-        return lambda p: k * (p[0] ** 2 + 2 * NU[1] * t / sigma)
-
-    data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
-
-    def run(steps, reset_every_step=False):
-        model = cartesian_model(2, AV(dim=2), order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3)
-        system = LinearSystem.of(model)
-        counts = []
-        for dt, sides in steps:
-            if reset_every_step:
-                system._step_cache = None
-            sel.set_boundary_condition(model, "A_z", None, boundary=[1, 2, 3, 4])
-            fix(model, "A_z", sides, exact_z(system.time + dt))
-            step(system, dt)
-            counts.append(system.setups)
-        return system, counts
-
-    steps = [(1e-3, [1, 2, 3, 4]), (1e-3, [1, 2, 3, 4]), (2e-3, [1, 2, 3, 4]), (2e-3, [2, 4]), (2e-3, [2, 4])]
-    reused, counts = run(steps)
-    assert counts == [1, 1, 2, 3, 3]          # same dt: reused; another dt, another essential set: set up again
-    fresh, _ = run(steps, reset_every_step=True)
-    assert _max(reused.x.GetDataArray() - fresh.x.GetDataArray()) <= 1e-9 * _max(fresh.x.GetDataArray())
+def test_harmonic():
+    """(K + j w C) U = F on a conductor, A = 1 on two sides: the real form's equations hold, a phase reuses the
+    phasors (q(0) - j q(pi / 2) = U), the state at phase 0 is Re(U)."""
+    sigma, f = 1.0 / MU0, 0.5   # (diffusivity 1)
+    model = square(2, 8)
+    model.materials = {1: Material(Domain.SOLID_CONDUCTOR, {"mur": np.eye(3), "rho": MU0 * np.eye(3)})}
+    system = LinearSystem(model, AV(dim=2, order=2))
+    system.boundary_condition(Field.A, "ends", 1.0)
+    real = at(system.harmonic(f)[Field.A], [0.5, 0.5])
+    phasor = system._phasor[1]
+    imag = -at(system.harmonic(f, phase=np.pi / 2)[Field.A], [0.5, 0.5])
+    assert system._phasor[1] is phasor
+    # the exact phasor of u_t = u_yy, u = 1 at y = 0, 1: cosh(k (y - 1/2)) / cosh(k / 2), k = sqrt(j w)
+    k = np.sqrt(1j * 2 * np.pi * f * sigma * MU0)
+    exact = 1.0 / np.cosh(k / 2)
+    assert abs(real + 1j * imag - exact) < 1e-4
 
 
-def test_solves_start_from_the_previous_solution():
-    """A static step solved again with the same loads: the previous solution is the answer (no iterations needed)."""
-    model = cartesian_model(2, AV(dim=2), order=2, domains=("NON_CONDUCTING",) * 2, data={"materials": {
-        "1": {"mur": MUR.tolist()}, "2": {"mur": MUR.tolist()}}}, n=3)
-    system = LinearSystem.of(model)
-    fix(model, "A_z", [1, 2, 3, 4], lambda p: p[0] ** 2)
-    step(system)
-    first = system.info.iterations
-    step(system)
-    assert first > 0 and system.info.iterations == 0 and system.setups == 1
+def test_time_step_halving():
+    """A transient Newton step that fails (too few iterations: 5 needed at dt = 0.1) is halved up to
+    max_bisections times; without halving the failure is raised and the state is left as before the step."""
+    law = NonlinearLaw("nu", [Field.B], Curve(lambda b: b / MU0 * (1.0 + b * b)))
+
+    def make():
+        model = square(2, 8)
+        model.materials = {1: Material(Domain.SOLID_CONDUCTOR, {"rho": 1e-6 * np.eye(3)}, [law])}
+        system = NonlinearSystem(model, AV(dim=2, order=2))
+        system.boundary_condition(Field.A, "ends",
+                                  lambda x, t: 0.5 * t)
+        return system
+
+    reference = make()
+    for t in (0.05, 0.1):
+        reference.step(t)
+    system = make()
+    system.newton_max_iter = 4
+    with pytest.raises(SolveError):
+        system.step(0.1)
+    assert system.time == 0.0 and norm(system.solution[Field.A]) == 0.0
+    system.max_bisections = 1
+    system.step(0.1)
+    assert system.time == 0.1
+    assert norm(np.asarray(system.solution[Field.A].GetDataArray()) - reference.solution[Field.A].GetDataArray()) \
+        <= 1e-8 * norm(reference.solution[Field.A])
 
 
-@pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
-def test_inconsistent_source_is_cleaned(cls):
-    """Edge A magnetostatics (singular curl-curl, no gauge) with a cell-wise source that is not discretely
-    solenoidal, Js = (x, 0, 0) at the element centres: the right-hand side (Newton's: the residual) is made orthogonal
-    to the kernel gradients (GradientKernel: CG converges, else it diverges); the kernel is made once for the fixed
-    DOFs and the forms of the step, shared by the steps (and the Newton iterations)."""
-    from fem_models import element_centres
-
-    from pytec3d._mfem import mfem
-    model = _model(3, AV(dim=3), [0.0, 0.0, 0.0], order=1, n=4)
-    fix(model, "A", [1, 2, 3, 4, 5, 6], 0.0)
-    system = cls.of(model)
-    model.array("Js")[:, 0] = element_centres(model.mesh)[:, 0]
-    for scale in (1.0, 2.0):
-        model.array("Js")[:, 0] *= scale
-        step(system)
-        info = system.info if cls is LinearSystem else system.newton_info
-        assert info.converged
-    assert len(system._kernels) == 1
-    (kernel,) = system._kernels.values()
-    assert kernel.parts
-    if cls is LinearSystem:
-        A, b = system.last_system
-        for GkT, _, _, _ in kernel.parts:
-            v = mfem.Vector(GkT.Height())
-            GkT.Mult(b, v)
-            assert np.sqrt(MPI.COMM_WORLD.allreduce(float(np.dot(v.GetDataArray(), v.GetDataArray())))) <= \
-                1e-10 * system.norm(b)
+def test_conditions_on_attribute_sets():
+    """Boundary conditions, fluxes and body loads act on whole attributes: given by attribute set, by name only."""
+    system = LinearSystem(square(2, 2), AV(dim=2))
+    for wrong in ("missing", system.model.select(kind="boundary")):
+        with pytest.raises(ModelError, match="attribute set"):
+            system.boundary_condition(Field.A, wrong, 0.0)
+    with pytest.raises(ModelError, match="attribute set"):
+        system.body_load(Field.JS, "boundary", 1.0)   # (a boundary set, not an element one)
 
 
-@pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
-def test_extrapolated_initial_guess(cls):
-    """A_z linear in time (test_first_order_transient): from the second step the extrapolation u_n + dt v_n is the
-    solution - no iteration; without it, iterations."""
-    sigma, k, dt = 1e7, 1e-3, 1e-3
+def test_write(tmp_path):
+    """The output fields at each step: cycles of a ParaView data collection."""
+    tmp_path = type(tmp_path)(MPI.COMM_WORLD.bcast(str(tmp_path)))   # (one directory for the ranks)
+    system = LinearSystem(square(2, 2), AV(dim=2))
+    system.boundary_condition(Field.A, "boundary", lambda x: x[0])
+    for t in (1.0, 2.0):
+        system.step(t, static=True)
+        system.write("square", str(tmp_path))
+    if MPI.COMM_WORLD.rank == 0:
+        assert (tmp_path / "square" / "square.pvd").is_file()
+        assert len([p for p in (tmp_path / "square").iterdir() if p.is_dir()]) == 2
 
-    def exact_z(t):
-        return lambda p: k * (p[0] ** 2 + 2 * NU[1] * t / sigma)
 
-    data = {"materials": {"1": {"mur": MUR.tolist(), "rho": 1 / sigma}, "2": {"mur": MUR.tolist(), "rho": 1 / sigma}}}
-    counts = {}
-    for extrapolate in (True, False):
-        model = cartesian_model(2, AV(dim=2), order=2, domains=("SOLID_CONDUCTOR",) * 2, data=data, n=3, lz=2.0)
-        system = cls.of(model, extrapolate=extrapolate)
-        assert cls.of(cartesian_model(2, AV(dim=2), data=data, domains=("SOLID_CONDUCTOR",) * 2)).extrapolate is \
-            (cls is LinearSystem)
-        system.x.GetDataArray()[:] = project(system.forms, {"A": lambda p: np.array(
-            [0.0, 0.0, exact_z(0.0)(p)])}).GetDataArray()
-        system.v.GetDataArray()[:] = 2 * NU[1] * k / sigma
-        for _ in range(3):
-            fix(model, "A_z", [1, 2, 3, 4], exact_z(system.time + dt))
-            step(system, dt)
-        info = system.info if cls is LinearSystem else system.newton_info
-        counts[extrapolate] = info.iterations
-    assert counts[True] == 0 and counts[False] > 0
+def test_tphi_hb_law_of_a_linear_curve_is_the_linear_system():
+    """T-phi, a conductor of mur 50 in a rising field: a law of mu, the linear curve mu0 50 H gives the linear solve."""
+    def run(cls, laws):
+        model = cube(6)
+        model.materials[2] = Material(Domain.SOLID_CONDUCTOR, {"rho": 1e-6 * np.eye(3), "mur": 50 * np.eye(3)}, laws)
+        model.set_attribute(model.select(where=lambda p: np.all(abs(p - 0.5) < 0.2, axis=1)), 2)
+        system = cls(model, TPhi(dim=3))
+        system.boundary_condition(Field.PHI, "boundary",
+                                  lambda x, t: -1e5 * t / 1e-3 * x[2])
+        for t in (1e-4, 2e-4):
+            system.step(t)
+        return system
+    linear = run(LinearSystem, [])
+    newton = run(NonlinearSystem, [NonlinearLaw("mu", [Field.H], Curve(lambda h: 50 * MU0 * h))])
+    for f in (Field.H, Field.JT):   # (T and PHI: up to a gradient in the conductor, no gauge here)
+        a, b = (np.asarray(s.outputs[f].GetDataArray()) for s in (linear, newton))
+        assert norm(a - b) <= 1e-8 * norm(a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
