@@ -95,7 +95,7 @@ class LinearSystem:
     """A formulation on a model, its materials' properties (see the module documentation)."""
 
     #: The linear solves: relative tolerance, maximum number of iterations.
-    rel_tol: float = 1e-12
+    rel_tol: float = 1e-8
     max_iter: int = 2000
     #: A transient step whose solve fails is halved, at most this many times in a row (the loads take their values at
     #: the end of each part: g(t), f(x, t)); 0: the failure is raised.

@@ -24,6 +24,7 @@ def solve(formulation, domain):
     model.add_set("boundary", [1, 2, 3, 4, 5, 6], boundary=True)
     model.add_set("ends", ENDS, boundary=True)
     system = LinearSystem(model, formulation)
+    system.rel_tol = 1e-12   # (exact to round-off: a tight solve)
     if isinstance(formulation, AV):
         a = lambda x: B / 2 * np.array([-x[1], x[0], 0.0])   # noqa: E731
         system.boundary_condition(Field.A, "boundary", a)

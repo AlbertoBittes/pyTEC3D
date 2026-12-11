@@ -32,6 +32,7 @@ def test_translation():
     model.add_set("all", [1, 2])
     model.add_set("sides", [2, 4], boundary=True)
     system = LinearSystem(model, AV(dim=2, order=2))
+    system.rel_tol = 1e-12   # (exact to round-off: a tight solve)
     system.body_load(Field.JS, "all", 2.0 / (4e-7 * np.pi))
     system.boundary_condition(Field.A, "sides", 0.0)
     system.step(1.0, static=True)

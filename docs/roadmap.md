@@ -978,3 +978,7 @@ partial assembly for large ND problems.
   m = 16 AV: outputs 15.9 -> 1.4 s over 10 steps (+ ~2 s once for the operators); the run 24.6 -> 12.1 s (main 11.6).
   The weights of the points from the same Jacobians: MFEM's QuadratureSpace::GetWeights crashes on meshes of several
   element geometries (also in adapt).
+* **Linear tolerance 1e-8 by default** (was 1e-12, from MFEM's examples - MFEM itself has none: rel_tol 0, 10
+  iterations; main factorizes, its iterative settings 1e-6 / 1e-10): eddy_sphere m = 16 1e-10 -> 1e-8: AV 133 -> 96,
+  T-phi 354 -> 269 iterations, the moment equal to 6e-9 / 2e-8 (1e-6: 58 / 173 iterations, 1e-6). The macros 1e-10
+  -> 1e-8; the exactness tests (patch, periodic, Newton = linear) set 1e-12 themselves.

@@ -211,6 +211,7 @@ def test_newton_on_a_linear_problem():
     """Newton without laws (the tangent is the matrix) solves in one iteration: the linear system's solution."""
     linear, newton = (cls(square(2, 4), AV(dim=2, order=2)) for cls in (LinearSystem, NonlinearSystem))
     for system in (linear, newton):
+        system.rel_tol = 1e-12   # (the two solutions compared to 1e-9: tight solves)
         system.body_load(Field.JS, "all", J)
         system.boundary_condition(Field.A, "ends", 0.0)
         system.step(1.0, static=True)
