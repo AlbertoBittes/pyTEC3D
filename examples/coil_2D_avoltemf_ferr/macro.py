@@ -35,6 +35,7 @@
 
 from pytec3d import mesh, selection, Solver
 import os
+import numpy as np
 import vtk
 import vtk.util.numpy_support as vtknp
 
@@ -64,8 +65,8 @@ selection.select_pos(pytec3d.model.mesh, 1, (-0.75, 0.75), location="elem", mode
 selection.set_value_on_selection(pytec3d.model.mesh, "MATERIAL", 26, location="elem")
 selection.set_value_on_selection(pytec3d.model.mesh, "TYPE", 26, location="elem")
 
-# 3. B-H curve of the iron, rows [H (A/m), B (T)]: selects the bh_curve law on MATERIAL 26.
-pytec3d.model.set_bh_curve(26, [
+# 3. B-H curve of the iron, rows [H (A/m), B (T)]: the law bh_curve on MATERIAL 26 (it replaces nu).
+bh = np.array([
     [0.0, 0.0],
     [100.0, 0.371974867],
     [200.0, 0.743949735],
@@ -95,6 +96,7 @@ pytec3d.model.set_bh_curve(26, [
     [18959.20013, 2.408834349],
     [20396.79471, 2.434974089],
 ])
+pytec3d.model.set_nonlinear_law(26, "bh_curve", H=bh[:, 0], B=bh[:, 1])
 
 # 4. Boundary condition: A_z = 0 on the external boundary.
 selection.select_all(pytec3d.model.mesh)

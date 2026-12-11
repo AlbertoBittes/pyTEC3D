@@ -138,7 +138,7 @@ def _run(with_iron, volt, dt, steps):
     # 2. iron frame (the mesh already has TYPE 26 on it) or air
     selection.select(mesh, "TYPE", 26, location="elem")
     if with_iron:
-        solver.model.set_bh_curve(26, BH)
+        solver.model.set_nonlinear_law(26, "bh_curve", H=BH[:, 0], B=BH[:, 1])
     else:
         selection.set_value_on_selection(mesh, "TYPE", 21, location="elem")
         selection.set_value_on_selection(mesh, "MATERIAL", 21, location="elem")

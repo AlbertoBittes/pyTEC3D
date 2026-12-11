@@ -1,6 +1,6 @@
 # =====================================================================================================================
 # bulk_2D_tphi_axisym - axisymmetric H-formulation (TPHI2D_edge): field-cooled magnetization of a REBCO bulk,
-#                       Jc(B) (law power_law_b), trapped field and flux creep
+#                       Jc(B) (law power_law_jb), trapped field and flux creep
 # =====================================================================================================================
 #
 # What this example shows
@@ -10,9 +10,9 @@
 # the integrals times 2 pi r, component 2 of Jt and E the azimuthal one).
 #   * no cut: the section of the bulk touches the axis, so the air of the half plane is simply connected (a ring
 #     section away from the axis would need one);
-#   * a critical current depending on the field, the Kim model Jc(B) = Jc0 / (1 + |B| / B0): the law power_law_b,
-#     E = E0(J / s(|B|)), the power law E0 at B = 0 (a table) and s = Jc(B) / Jc0 (a second table), |B| = mu0 |H|
-#     (set_power_law(..., jc_b=...));
+#   * a critical current depending on the field, the Kim model Jc(B) = Jc0 / (1 + |B| / B0): the law power_law_jb,
+#     a curve of two variables E(|J|, |Bt|), Bt = mu0 H, given as a table of E on a grid of J and Bt, here
+#     E0(J / s(|B|)), E0 the power law at B = 0 and s = Jc(B) / Jc0;
 #   * a STATIC step first, the field-cooled state: H = -grad(PHI) everywhere, B uniform, no current. In a static step
 #     the model sets T = 0 on every conductor edge and frees PHI inside the conductor; the transient steps restore the
 #     gauges (n x T = 0 on the surface, PHI = 0 inside);
@@ -21,7 +21,7 @@
 #     require_residual_reduction: from the current-free state the first full Newton step overshoots (the tangent at
 #     J = 0 is the tiny floor rho0: the residual grows 1e4-1e5 times), and a line search that must reduce the
 #     residual stalls on that first step (an "Unrecoverable failure to converge"); the full steps converge, in 15-18
-#     iterations at the start of the ramp, 3-9 later (the Jacobian of power_law_b has no d/dB term);
+#     iterations at the start of the ramp, 3-9 later (the Jacobian of power_law_jb has no d/dB term);
 #   * flux creep after the ramp: with a power law the currents relax (E > 0 at J near Jc), the trapped field decays
 #     slowly, logarithmically in time.
 #
@@ -33,7 +33,7 @@
 #   * 1: TPHI2D_edge / NON_CONDUCTING  / 1 / 1   air
 #   * 2: TPHI2D_edge / SOLID_CONDUCTOR / 1 / 1   the bulk (rho replaced by the law)
 #   Materials: 1 air; 2 rho (replaced by the law).
-#   Nonlinear laws: power_law_b on MATERIAL 2 (set by the macro): Jc0 = 3e8 A/m^2, B0 = 0.5 T, Ec = 1e-4 V/m,
+#   Nonlinear laws: power_law_jb on MATERIAL 2 (set by the macro): Jc0 = 3e8 A/m^2, B0 = 0.5 T, Ec = 1e-4 V/m,
 #     n = 25, floor rho0 = 1e-16 Ohm m (its diffusion time mu0 R^2 / rho0 is far longer than the run).
 #
 # Time history: step 1 static at t = 1 s, Ha = 2 T / mu0; then backward Euler, Ha ramped to 0 from t = 1 s to 101 s
@@ -45,7 +45,7 @@
 #   Trapped field at the probe: 0.55 T at the end of the ramp, 0.48 T 160 s later (creep).
 #
 # How to run:  cd examples/bulk_2D_tphi_axisym && python macro.py          (about 30 s)
-# Documentation: "Element library - TPHI2D_edge", "User manual - Nonlinear laws (power_law_b; Superconductors: the
+# Documentation: "Element library - TPHI2D_edge", "User manual - Nonlinear laws (power_law_jb; Superconductors: the
 #   nonlinear settings)".
 # =====================================================================================================================
 
@@ -70,16 +70,18 @@ xyz = mesh.points(grid)
 pytec3d.solver_settings = {"nonlinear": {"absolute_residual_tolerance": 1e-10, "relative_residual_tolerance": 1e-30,
                                          "max_iterations": 100}}
 
-# 2. The law power_law_b: E0(J) at B = 0 as a table [J, E] (as in wire_2D_tphi: log-spaced, ending with a
-#    normal-state segment), and s(|B|) = 1 / (1 + |B| / B0) as a table [|B|, s].
+# 2. The law power_law_jb: E0(J) at B = 0 as a table [J, E] (as in wire_2D_tphi: log-spaced, ending with a
+#    normal-state segment of slope 1e-6 Ohm m), then E(J, |B|) = E0(J (1 + |B| / B0)) on a grid of J and |B|.
 j = np.concatenate(([0.0], JC0 * np.geomspace(1e-4, 10.0, 2001)))
 e = RHO0 * j + EC * (j / JC0) ** N
 keep = e < 1e2 * EC
 j_max = JC0 * 1e2 ** (1.0 / N)
 table = np.column_stack((np.concatenate((j[keep], [j_max, 10 * j_max])),
                          np.concatenate((e[keep], [1e2 * EC, 1e2 * EC + 1e-6 * 9 * j_max]))))
-b = np.concatenate(([0.0], np.geomspace(1e-4, 100.0, 1000)))
-pytec3d.model.set_power_law(2, table, jc_b=np.column_stack((b, 1.0 / (1.0 + b / B0))))
+b = np.concatenate(([0.0], np.geomspace(1e-3, 10.0, 80)))
+x = table[:, :1] * (1.0 + b / B0)
+e_jb = np.interp(x, table[:, 0], table[:, 1]) + 1e-6 * np.maximum(x - table[-1, 0], 0.0)
+pytec3d.model.set_nonlinear_law(2, "power_law_jb", J=table[:, 0], Bt=b, E=e_jb)
 
 # 3. The point sets of the gauges, as id lists (selected_ids), reselected at each step: the midside points of all the
 #    bulk edges, those of its surface edges (points of the bulk cells also in air cells), its inner corner points.

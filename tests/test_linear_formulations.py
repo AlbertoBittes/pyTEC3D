@@ -36,14 +36,14 @@ def test_static(formulation, mur):
 
 @pytest.mark.parametrize("formulation", slab.A_TYPES)
 def test_magnet(formulation):
-    """The remanence B = mu0 mur (H + M), in an applied field and without it."""
+    """The remanence B = mu0 (mur H + M), in an applied field and without it."""
     m, mur = 2e5, 1.2
     s = slab.build(formulation, domain="HARD_MAGNETIC", mur=mur, magnetization=m)
     with s.solver:
         for h in (0.0, H):
             s.drive(h)
             s.step(1.0, transient=False)
-            close(s.profile("B", 1)[: slab.NX], np.full(slab.NX, slab.MU0 * mur * (h + m)))
+            close(s.profile("B", 1)[: slab.NX], np.full(slab.NX, slab.MU0 * (mur * h + m)))
 
 
 @pytest.mark.parametrize("theta", [1.0, 0.5, 0.7])

@@ -11,9 +11,9 @@ conductors and the dash separates them from those of the non-conducting regions.
 V in the conductors and A outside them. The element type names spell them without the
 punctuation (``AVA3D_edge`` is A, V-A). This page derives its weak form; the element types are listed in
 :doc:`../user_manual/element_library`. The notation is that of :doc:`notation`: :math:`\nu = \mu^{-1}` the reluctivity,
-:math:`\rho = \sigma^{-1}` the resistivity, and the material law :math:`\mathbf{B} = \mu(\mathbf{H} + \mathbf{M})`
-(with a B-H curve :math:`\mathbf{B} = \mathbf{B}_\text{curve}(\mathbf{H}) + \mathbf{B}_r`, :math:`\mathbf{B}_r =
-\mu_0\mu_r\mathbf{M}`: :doc:`constitutive`).
+:math:`\rho = \sigma^{-1}` the resistivity, and the material law :math:`\mathbf{B} = \mu\mathbf{H} + \mathbf{B}_r`,
+:math:`\mathbf{B}_r = \mu_0\mathbf{M}` (with a B-H curve :math:`\mathbf{B} = \mathbf{B}_\text{curve}(\mathbf{H}) +
+\mathbf{B}_r`: :doc:`constitutive`).
 
 .. contents:: On this page
    :local:
@@ -173,8 +173,9 @@ the inner nodes or, equivalently, by a tree gauge of T in the conductors (T = 0 
   ([Kuczmann2009]_, §2.3.3; benchmark ``ring``); A, V-A needs neither.
 * **Nonlinear resistivity.** ``power_law`` replaces :math:`\rho` by :math:`E(J)/J` of a tabulated E-J curve (e.g. the
   power law :math:`E = \rho_0 J + E_c (J/J_c)^n` with a normal-state floor), with the tangent from :math:`dE/dJ`.
-  ``power_law_b`` adds a critical current depending on the field, :math:`E=E_0(J/s(|B|))`, :math:`s=J_c(B)/J_c(0)`
-  a second curve; its tangent is at fixed B (no cross-coupling block). The settings that make Newton reliable at
+  ``power_law_jb`` adds a dependence on the field, :math:`E(J, B_t)`, :math:`B_t=\mu_0|H|`, a 2D table or an
+  analytic law (e.g. the Kim model :math:`E_0(J/s(B_t))`, :math:`s=J_c(B)/J_c(0)`); its tangent is at fixed
+  :math:`B_t` (no cross-coupling block). The settings that make Newton reliable at
   high n (an absolute residual tolerance, a decreasing residual, a normal-state end of the E-J curve):
   :ref:`superconductor-settings`.
 * **2D** (``TPHI2D_edge``). The same equations on 2D cells: T and H in the plane (in-plane Nedelec), J and E out of
@@ -257,7 +258,7 @@ the A, V-A types on the same mesh, and, where MAPDL has the formulation, against
   core, linear and iron (against A, V-A);
 * A*-A: the ball and the ring of the eddy currents, a ring with two conductivities, a stranded coil with a passive ring
   (current and voltage steps, also with iron), all against A, V-A;
-* superconductors: power-law slabs against a 1D reference (n = 20, Kim model Jc(B) with ``power_law_b``), the AC loss
+* superconductors: power-law slabs against a 1D reference (n = 20, Kim model Jc(B) with ``power_law_jb``), the AC loss
   of a slab and of a round wire with a transport current through a cut against Bean's and Norris's critical state.
 
 The examples ``core_3D_phi``, ``ring_3D_tphi``, ``coil_core_3D_tphi``, ``wire_2D_tphi`` and ``bulk_2D_tphi_axisym``

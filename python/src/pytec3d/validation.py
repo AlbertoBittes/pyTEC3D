@@ -361,6 +361,7 @@ class _ModelChecker:
             return np.asarray(meshes.array_values(self.mesh, name, "elem"), dtype=np.int64).reshape(-1)
 
         self.type_ids = cell_ids("TYPE")
+        self.used_element_types: set[int] = set()  # the element types of the cells (indices)
         self.material_ids = cell_ids("MATERIAL")
         self.constants_ids = cell_ids("CONSTANT")
         self.coordinate_system_ids = cell_ids("COORDINATE_SYSTEM")
@@ -551,6 +552,7 @@ class _ModelChecker:
         if not active:
             return
         used = {resolved[t]["element_type"] for t in active}
+        self.used_element_types = used
         if len(used) > 1:
             self.problems.append(
                 "element_types: all the cells must have the same element_type, found "
@@ -638,6 +640,11 @@ class _ModelChecker:
                     )
                 for x_key, y_key, *args in curves:
                     self.curve(entry, x_key, y_key, label, args)
+                applies = self.laws[name].get("element_types")
+                used = {self.element_type_names[t] for t in self.used_element_types}
+                if applies is not None and used and not used & set(applies):
+                    self.problems.append(f"{label}: the law '{name}' does not apply to {sorted(used)}; it applies to "
+                                         f"{applies}.")
                 source = self.laws[name]["source"]
                 if cell_ids[source].size and row_id not in set(np.unique(cell_ids[source]).tolist()):
                     LOGGER.warning("%s: no cell has the %s id %d.", label, source.rstrip("s").replace("_", " "), row_id)

@@ -4,89 +4,104 @@ Nonlinear Materials
 Nonlinear laws
 --------------
 
-A nonlinear law replaces coefficients of the element types by values computed, at each quadrature point, from a field
-of the solution and from the data of the law. The laws are defined in ``element_library/pytec3d_element_library/data/nonlinear_laws.json``
-and compiled into the solver. The library has these laws:
+A nonlinear law replaces coefficients of the element types by values computed, at each quadrature point, from fields
+of the solution and from the data of the law. The laws are defined in
+``element_library/pytec3d_element_library/data/nonlinear_laws.json`` and compiled into the solver. A law is generic,
+not tied to a physics: it has
+
+* **inputs**: fields of the element type computed at the quadrature points by their kernels (``B``, ``H``, ``E``,
+  ``Jt``), the first one the field of the Jacobian, and parameters of the element type (material properties such as
+  ``M``, constants such as ``mu0``);
+* **variables**: vector expressions of the inputs, the arguments of the curve (default: the inputs themselves), e.g.
+  ``B - mu0 * M``;
+* a **curve** :math:`y(x, a_1, \dots)` of the magnitudes of the variables, :math:`x=|v_0|`, :math:`a_k=|v_k|`, whose
+  data the model gives (points, a table or an analytic law, below);
+* the **coefficients** it replaces: by the secant :math:`c_s=y/x` (:math:`c_s\mathbf{I}` for a tensor) in the
+  residual and by the tangent :math:`c_s\mathbf{I}+(\partial y/\partial x-c_s)\,\hat{\mathbf{v}}_0\otimes\hat{\mathbf{v}}_0`
+  in the Jacobian, the same for every law. The expressions of the element type built on a replaced coefficient follow
+  the law with its secant (``nu_br = nu * b_r``, the load of a magnet).
+
+The tangent is that along the first variable: the other variables (Bt of ``power_law_jb``) are at their current value,
+the Jacobian has no term of their variation (more Newton iterations where the curve varies fast with them, the same
+solution). The library has these laws:
 
 .. list-table::
    :header-rows: 1
-   :widths: 14 10 10 16 50
+   :widths: 14 14 16 14 42
 
    * - Law
-     - Source
-     - Input
-     - Data
+     - Inputs
+     - Variables
+     - Data (x, y, args)
      - Replaces
    * - ``bh_curve``
-     - ``mat``
-     - B
-     - ``B``, ``H`` arrays
-     - ``nu`` (reluctivity tensor) and ``nu_gauge`` (Coulomb gauge coefficient of the 3D nodal types): secant
-       :math:`\nu_s=H(|B|)/|B|` in the residual, tangent
-       :math:`\nu_s\mathbf{I}+(H'(|B|)-\nu_s)\hat{\mathbf{b}}\otimes\hat{\mathbf{b}}` in the Jacobian.
+     - B, M
+     - ``B - mu0 * M``
+     - ``B``, ``H``
+     - ``nu`` and ``nu_gauge`` (Coulomb gauge of the 3D nodal types) of the A, V-A and A*-A types:
+       :math:`\mathbf{H}=\nu_s(|\mathbf{B}-\mu_0\mathbf{M}|)(\mathbf{B}-\mu_0\mathbf{M})`, the curve of the
+       intrinsic B - mu0 M (M = 0 where the material does not give it).
    * - ``bh_curve_h``
-     - ``mat``
      - H
-     - curve ``H``, ``B``
-     - ``mu`` of ``TPHI3D_edge``, ``TPHI2D_edge`` and ``PHI3D_nodal``: :math:`\mu_s=B(|H|)/|H|` in the residual,
-       tangent :math:`\mu_s\mathbf{I}+(B'(|H|)-\mu_s)\hat{\mathbf{h}}\otimes\hat{\mathbf{h}}` in the Jacobian. A law of its
-       own, not the inverse of ``nu``: ``set_bh_curve`` selects it for these types, from the same table. In a magnet
-       :math:`\mathbf{B}=\mu_s\mathbf{H}+\mathbf{B}_r`, the remanence a constant load. In the
-       :math:`\nabla\cdot\mathbf{B}=0` equation it is an ordinary secant and tangent (static steps too); in a conducting
-       iron the Faraday term is the rate of B by the time scheme (backward Euler :math:`(B(H)-B(H_n))/\Delta t`; any
-       ``theta``: the rates of B are stored per element, :ref:`theory-nonlinear-elements`).
+     - H
+     - ``H``, ``B``
+     - ``mu`` of ``TPHI3D_edge``, ``TPHI2D_edge`` and ``PHI3D_nodal``: :math:`\mathbf{B}=\mu_s(|\mathbf{H}|)\mathbf{H}
+       +\mu_0\mathbf{M}`, the same material as ``bh_curve`` with the same table. In a conducting iron the Faraday term
+       is the rate of B by the time scheme (the rates of B are stored per element, :ref:`theory-nonlinear-elements`).
    * - ``power_law_e``
-     - ``mat``
      - E
-     - curve ``J``, ``E``
-     - ``sigma`` of the 3D A, V-A types: :math:`\sigma_s=J(|E|)/|E|` in the residual, tangent
-       :math:`\sigma_s\mathbf{I}+(J'(|E|)-\sigma_s)\hat{\mathbf{e}}\otimes\hat{\mathbf{e}}` in the Jacobian.
+     - E
+     - ``E``, ``J``
+     - ``sigma`` of the 3D A, V-A types: :math:`\sigma_s=J(|E|)/|E|`.
    * - ``power_law``
-     - ``mat``
      - Jt
-     - curve ``J``, ``E``
-     - ``rho`` of ``TPHI3D_edge`` and ``TPHI2D_edge``: :math:`\rho_s=E(|J|)/|J|` in the residual, tangent
-       :math:`\rho_s\mathbf{I}+(E'(|J|)-\rho_s)\hat{\mathbf{j}}\otimes\hat{\mathbf{j}}` in the Jacobian.
-   * - ``power_law_b``
-     - ``mat``
-     - Jt, H
-     - curves ``J``, ``E`` and ``Bjc``, ``jc``
-     - ``rho`` of the T-phi types with a critical current depending on the field:
-       :math:`E(J,B)=E_0(J/s(|B|))`, :math:`E_0` the E-J curve at B = 0, :math:`s=J_c(B)/J_c(0)` the second curve,
-       :math:`|B|=\mu_0|H|` (a non-magnetic conductor), e.g. the Kim model :math:`s=1/(1+|B|/B_0)`. The tangent is
-       at fixed B: the Jacobian has no term of the variation of B with the unknowns (no cross-coupling), so Newton
-       needs more iterations where s varies fast (``kim_slab``: up to 18 per step). Its floor (the first segment of
-       :math:`E_0`) is scaled by 1/s.
+     - Jt
+     - ``J``, ``E``
+     - ``rho`` of ``TPHI3D_edge`` and ``TPHI2D_edge``: :math:`\rho_s=E(|J|)/|J|`.
    * - ``power_law_jb``
-     - ``mat``
      - Jt, H
-     - curve ``J``, ``E`` of the argument ``Bt``
-     - ``rho`` of the T-phi types with any field dependence: :math:`E(J,B_t)`, :math:`B_t=\mu_0|H|`, a 2D table on a
-       grid of J and Bt or an analytic law (below); :math:`\rho_s=E(|J|,B_t)/|J|`, tangent from
-       :math:`\partial E/\partial J` at fixed Bt (as ``power_law_b``).
+     - ``Jt``, ``mu0 * H``
+     - ``J``, ``E``, ``Bt``
+     - ``rho`` of the T-phi types with a field dependence: :math:`E(|J|, B_t)`, :math:`B_t=\mu_0|H|` (a
+       non-magnetic conductor), a 2D table on a grid of J and Bt or an analytic law; e.g. the Kim model
+       :math:`E_0(J/s(B_t))`, :math:`s=J_c(B)/J_c(0)=1/(1+B_t/B_0)`.
 
-Both conduction laws read the same E-J table, rows ``[J, E]`` from J = 0, both increasing:
-``solver.model.set_power_law(material_id, table)`` selects ``power_law`` for the T-phi types and ``power_law_e`` for
-the 3D A, V-A types; ``set_power_law(material_id, table, jc_b=rows)`` selects ``power_law_b`` (rows
-``[|B|, Jc(B) / Jc(0)]``, ``|B|`` increasing). The law is the table, nothing else: a superconductor's power law with a normal-state floor is
-``E = rho0 * J + Ec * (J / Jc)**n``, sampled densely (the curve is piecewise linear: with log-spaced points of relative
-spacing :math:`\delta` its error is about :math:`n^2\delta^2/8`), and its first segment sets the resistivity at zero
-current.
+A law applies to the element types that have a coefficient it replaces and its inputs, restricted to the
+``element_types`` it lists (``bh_curve_h``, the power laws: the types above; ``power_law`` cannot apply to the A
+types, whose J is made of sigma). Selecting a law on the cells of an element type it does not apply to is a validation
+error, which names the types it applies to.
 
-The **source** tells which id selects the law: ``mat`` a MATERIAL id, ``rc`` a CONSTANT id, ``me`` a TYPE id. A law
-applies on the cells with that id, in every element type and domain that has a coefficient it replaces, restricted to
-the ``element_types`` of the law when it lists them (``bh_curve``: all of them; the two power laws: the types above).
-Where a law is selected the coefficient is its output, elsewhere the linear value. A model with at least one such cell is solved with Newton's method at every step
-(:ref:`theory-newton`).
+The model selects a law on an id with its data, ``solver.model.set_nonlinear_law(id, law, **data)``; nothing chooses
+it for the user (there is one law of B for the vector potentials and one of H for the scalar potentials, one of E and
+one of J):
+
+.. code-block:: python
+
+   solver.model.set_nonlinear_law(26, "bh_curve", H=bh[:, 0], B=bh[:, 1])            # A, V-A types
+   solver.model.set_nonlinear_law(26, "bh_curve_h", H=bh[:, 0], B=bh[:, 1])          # T-phi, phi types
+   solver.model.set_nonlinear_law(2, "power_law", J=table[:, 0], E=table[:, 1])      # T-phi types
+   solver.model.set_nonlinear_law(2, "power_law_e", J=table[:, 0], E=table[:, 1])    # 3D A, V-A types
+   solver.model.set_nonlinear_law(2, "power_law_jb", J=j, Bt=bt, E=e_table)          # T-phi, E(J, Bt) n x m
+
+A superconductor's power law with a normal-state floor is ``E = rho0 * J + Ec * (J / Jc)**n``, sampled densely (the
+curve is piecewise linear: with log-spaced points of relative spacing :math:`\delta` its error is about
+:math:`n^2\delta^2/8`); its first segment sets the resistivity at zero current.
+
+The **source** tells which id selects the law: ``mat`` a MATERIAL id, ``rc`` a CONSTANT id, ``me`` a TYPE id. Where a
+law is selected the coefficient is its output, elsewhere the linear value. A model with at least one such cell is
+solved with Newton's method at every step (:ref:`theory-newton`).
+
+Magnets with a B-H curve: the curve is that of the intrinsic :math:`\mathbf{B}-\mu_0\mathbf{M}` (``bh_curve``) or
+gives :math:`\mathbf{B}-\mu_0\mathbf{M}` of H (``bh_curve_h``), M the material's remanent magnetization: the same
+monotone table for an unmagnetized and a magnetized iron. A static step first gives the magnet its initial state.
 
 .. warning::
 
    On the slab of the ``formulations`` suite at real superconductor parameters (:math:`n = 10`--:math:`20`, no resistivity
    floor) only ``TPHI3D_edge`` is accurate: the A, V-A types with ``power_law_e`` fail to converge or oscillate there.
 
-A law may read more than one field: ``"inputs"`` in ``nonlinear_laws.json`` lists extra fields read at the
-quadrature points, values only (no Jacobian of their variation), and ``"curves"`` extra named curves, each with its
-own two arrays in the law's entry (``power_law_b``). The full grammar is in ``solver/tools/generate_registries.py``.
+A new law is a JSON entry, ``{"source", "inputs", "variables", "curve": {"x", "y", "args"}, "coefficients",
+"element_types"}``, compiled with the solver; the grammar is in ``solver/tools/generate_registries.py``.
 
 .. _nonlinear-settings-practice:
 
@@ -295,13 +310,7 @@ Selecting a B-H curve
 
 .. code-block:: python
 
-   solver.model.set_bh_curve(26, [        # rows [H (A/m), B (T)], B strictly increasing
-       [0.0, 0.0],
-       [100.0, 0.37],
-       [1113.8, 1.76],
-       [20396.8, 2.43],
-   ])
-   # same as
+   # B strictly increasing; bh_curve_h for the scalar potential types
    solver.model.set_nonlinear_law(26, "bh_curve", B=[0.0, 0.37, 1.76, 2.43], H=[0.0, 100.0, 1113.8, 20396.8])
 
 In ``model_data.json``:
@@ -324,6 +333,7 @@ The curve
 * The initial reluctivity (:math:`B\to0`) is the slope of the first segment.
 * Use a monotone table (H increasing with B): a decreasing segment makes the tangent indefinite and Newton may fail.
 * The ``mur`` of the material is still required by validation but is not used where the law applies.
+* In a magnet the curve is that of B - mu0 M (``bh_curve``): the table of the unmagnetized material.
 
 Curves: points, tables, analytic laws
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -355,7 +365,7 @@ An analytic law has no last point: the operating range table does not flag extra
 :math:`J^n`) make the first residual of a step huge at a poor starting guess, so a relative residual tolerance may
 stop Newton early: give an absolute one (the ``kim_slab_forms`` benchmark uses tight absolute tolerances). Benchmarks:
 ``bh_analytic`` (the analytic B-H law against its exact solution and against its points) and ``kim_slab_forms``
-(``power_law_b``, the ``power_law_jb`` table and analytic law against each other and the 1D reference).
+(the ``power_law_jb`` table and analytic law against each other and the 1D reference).
 
 The law is isotropic (it depends on :math:`|B|` only) and stateless (no hysteresis). A nonlinear material can be in any
 domain: soft iron (``SOFT_MAGNETIC``), a magnet, a conducting steel (``SOLID_CONDUCTOR``, eddy currents and

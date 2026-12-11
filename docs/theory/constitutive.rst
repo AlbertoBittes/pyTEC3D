@@ -14,31 +14,33 @@ pyTEC3D uses the law of a linear magnetic material with a magnetization,
 
 .. math::
 
-   \mathbf{B} = \mu_0\,\mu_r\,(\mathbf{H}+\mathbf{M})
+   \mathbf{B} = \mu_0\,\mu_r\,\mathbf{H}+\mu_0\mathbf{M}
    \qquad\Longleftrightarrow\qquad
-   \mathbf{H} = \nu\,\mathbf{B} - \mathbf{M},
+   \mathbf{H} = \nu\,(\mathbf{B} - \mu_0\mathbf{M}),
    \qquad \nu = (\mu_0\,\mu_r)^{-1},
 
 with :math:`\mu_r` the relative permeability tensor (``mat.mur``, 3x3) and :math:`\mathbf{M}` the magnetization
-[A/m] (``mat.M``, default 0). In the weak form the magnetization is a source,
-:math:`\int\nabla\times\mathbf{w}\cdot\mathbf{M}` (a magnetized region is equivalent to the magnetization currents
-:math:`\nabla\times\mathbf{M}` in its volume and :math:`\mathbf{M}\times\mathbf{n}` on its surface).
+[A/m] (``mat.M``, default 0): the remanent magnetization, :math:`\mu_0\mathbf{M}` the remanence
+:math:`\mathbf{B}_r` (the flux density at H = 0), whatever :math:`\mu_r`. In the weak form it is a source,
+:math:`\int\nabla\times\mathbf{w}\cdot\nu\mu_0\mathbf{M}` (A) or :math:`\int\nabla q\cdot\mu_0\mathbf{M}` (the scalar
+potentials).
 
-* **Where.** The magnetization is a parameter of every domain except ``NON_CONDUCTING`` and ``SOFT_MAGNETIC``:
-  ``HARD_MAGNETIC`` (permanent magnets), and the conducting domains, so that a magnetized region can also carry
-  currents. In ``NON_CONDUCTING`` and ``SOFT_MAGNETIC`` cells it is not read.
+* **Where.** ``HARD_MAGNETIC`` (permanent magnets) and the conducting domains of each formulation, so that a
+  magnetized region can also carry currents: A, V-A all of them; T-phi ``SOLID_CONDUCTOR``; ``PHI3D_nodal``
+  ``STRANDED_CONDUCTOR``. In ``NON_CONDUCTING`` and ``SOFT_MAGNETIC`` cells it is not read. A magnetized conductor
+  needs a static step first, which gives it its initial state (else the first transient step sees M switched on).
 * **Permanent magnets.** For a magnet with remanence :math:`B_r` and recoil permeability :math:`\mu_\text{rec}` along
-  its easy axis :math:`\mathbf{e}`, :math:`\mu_r=\mu_\text{rec}` and :math:`\mathbf{M}=B_r/(\mu_0\mu_\text{rec})\,
-  \mathbf{e}`, i.e. the coercive field. The easy axis is conveniently given in an element coordinate system.
-* **Output.** The field ``H`` of the output is :math:`\nu\mathbf{B}-\mathbf{M}`, the physical field also in a
+  its easy axis :math:`\mathbf{e}`, :math:`\mu_r=\mu_\text{rec}` and :math:`\mathbf{M}=B_r/\mu_0\,\mathbf{e}`
+  (from the coercive field, :math:`\mathbf{M}=\mu_\text{rec}H_c\,\mathbf{e}`). The easy axis is conveniently given in
+  an element coordinate system.
+* **Output.** The field ``H`` of the output is :math:`\nu(\mathbf{B}-\mu_0\mathbf{M})`, the physical field also in a
   magnet.
-* **Magnets with a B-H curve.** The permanent magnetization is a constant in both formulations, never scaled by a
-  field-dependent permeability (so it has no rate in Faraday's law) [Kuczmann2009]_. Linear, both are
-  :math:`\mathbf{B}=\mu_0\mu_r(\mathbf{H}+\mathbf{M})`. With a curve they differ: A, V-A (law on B)
-  :math:`\mathbf{H}=\mathbf{H}_\text{curve}(\mathbf{B})-\mathbf{M}` (a constant coercive shift); T-phi (law on H)
-  :math:`\mathbf{B}=\mathbf{B}_\text{curve}(\mathbf{H})+\mathbf{B}_r`, :math:`\mathbf{B}_r=\mu_0\mu_r\mathbf{M}` (a
-  constant remanence; ``mur`` of the magnet only converts ``M``). Benchmark: ``magnet_bh`` (T-phi within 3 % of the
-  exact field of a ball).
+* **Magnets with a B-H curve.** The curve is that of the intrinsic :math:`\mathbf{B}-\mu_0\mathbf{M}` in both
+  formulations, the same law: A, V-A (``bh_curve``, variable :math:`\mathbf{B}-\mu_0\mathbf{M}`)
+  :math:`\mathbf{H}=\mathbf{H}_\text{curve}(\mathbf{B}-\mu_0\mathbf{M})`; T-phi (``bh_curve_h``)
+  :math:`\mathbf{B}=\mathbf{B}_\text{curve}(\mathbf{H})+\mu_0\mathbf{M}`. The remanence is a constant, so it has no
+  rate in Faraday's law [Kuczmann2009]_; the table is that of the unmagnetized material (monotone). Benchmark:
+  ``magnet_bh`` (within 3 % of the exact field of a ball).
 
 Conductivity
 ~~~~~~~~~~~~

@@ -115,10 +115,10 @@ DOF rates. Any theta (backward Euler: :math:`(B(H_{n+1})-B(H_n))/\Delta t`) and 
 times the rate of the input instead is wrong (the secant overestimates the flux change in saturation) or not
 solvable (the tangent at the end of the step makes the step equation non-monotone).
 
-**Laws with more inputs.** A law may read further fields at the quadrature point (``"inputs"`` in
-``nonlinear_laws.json``, values only) and further named curves (``"curves"``): ``power_law_b``,
-:math:`\rho(\mathbf{J},\mathbf{B})` with :math:`E=E_0(J/s(|B|))`. The Jacobian holds the tangent with respect to the
-law's own input at fixed extra inputs: the blocks :math:`\partial\rho/\partial\mathbf{B}\cdot\mathbf{J}` (the rows of
+**Laws with more inputs.** A law reads its inputs at the quadrature point (``"inputs"`` in ``nonlinear_laws.json``:
+fields and parameters) and gives its curve the magnitudes of its variables (``"variables"``, expressions of the
+inputs): ``bh_curve``, :math:`\nu(|\mathbf{B}-\mu_0\mathbf{M}|)`; ``power_law_jb``, :math:`\rho(\mathbf{J},\mathbf{B})`
+with :math:`E(J, \mu_0|H|)`. The Jacobian holds the tangent along the first variable at fixed other variables: the blocks :math:`\partial\rho/\partial\mathbf{B}\cdot\mathbf{J}` (the rows of
 :math:`\mathbf{T}` on the columns of :math:`\mathbf{T}` and :math:`\phi` through :math:`\mathbf{B}`) are missing. The
 residual is exact, so Newton converges to the solution, linearly where those blocks matter.
 

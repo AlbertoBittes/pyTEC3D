@@ -14,7 +14,6 @@ from registry_checks import (
     LAW_SOURCES,
     MAX_CURVE_ARGS,
     MAX_DOMAINS,
-    MAX_LAW_CURVES,
     MAX_LAW_INPUTS,
     MAX_LAWS,
     OPERATORS,
@@ -118,7 +117,10 @@ def cpp_expression(entry, index, entries, context):
 
 
 def read_laws(resource_dir):
-    """nonlinear_laws.json: name -> {source, input, curve (name, x, y) or None, locals, replaces}."""
+    """nonlinear_laws.json: name -> {source, inputs, variables, curve (name, x, y), replaces}. A law is generic: its
+    inputs (fields and parameters), its variables (expressions of the inputs; default: the inputs), its curve of the
+    variables' magnitudes, the coefficients it replaces by the secant and tangent of the curve along the first
+    variable (written here, the same for every law)."""
     definitions = load(f"{resource_dir}/nonlinear_laws.json").get("nonlinear_laws")
     if not isinstance(definitions, dict):
         fail("nonlinear_laws.json must contain a 'nonlinear_laws' object.")
@@ -126,68 +128,43 @@ def read_laws(resource_dir):
     for name, options in definitions.items():
         context = f"nonlinear_laws.json, law '{name}'"
         check_enumerator(name, context)
-        check_keys(options, {"element_types", "source", "input", "inputs", "curve", "curves", "expressions",
-                             "coefficients"}, context)
+        check_keys(options, {"element_types", "source", "inputs", "variables", "curve", "coefficients"}, context)
         source = read_string(options, "source", context)
         if source not in LAW_SOURCES:
             fail(f"{context}: source must be one of {', '.join(LAW_SOURCES)} (the model data rows that select it).")
-        def curve_args(cdef, key, where):
-            args = cdef.get("args", [])
-            if not isinstance(args, list) or len(args) > MAX_CURVE_ARGS or not all(isinstance(a, str) for a in args):
-                fail(f"{where}: args is a list of at most {MAX_CURVE_ARGS} names (the arguments of the curve after "
-                     "x: the axes of its table, the variables of its analytic law).")
-            CURVE_ARGS[key] = list(args)
-            return list(args)
-
-        curve = None
-        all_args = []
-        if "curve" in options:
-            check_keys(options["curve"], {"x", "y", "args"}, f"{context}, curve")
-            x, y = (read_string(options["curve"], key, f"{context}, curve") for key in ("x", "y"))
-            if x == y or "type" in (x, y):
-                fail(f"{context}, curve: x and y must be two names other than 'type'.")
-            curve = (name, x, y)
-            all_args += curve_args(options["curve"], curve, f"{context}, curve")
-        extra_curves = []
-        for cname, cdef in options.get("curves", {}).items():
-            where = f"{context}, curves '{cname}'"
-            check_enumerator(cname, where)
-            if cname in RESERVED_NAMES:
-                fail(f"{where}: the name is reserved.")
-            check_keys(cdef, {"x", "y", "args"}, where)
-            key = (name, *(read_string(cdef, k, where) for k in ("x", "y")))
-            extra_curves.append((cname, key))
-            all_args += curve_args(cdef, key, where)
-        if len(extra_curves) > MAX_LAW_CURVES:
-            fail(f"{context}: at most {MAX_LAW_CURVES} curves besides 'curve'.")
-        arrays = [a for c in [curve] + [c for _, c in extra_curves] if c for a in c[1:]] + all_args
-        arrays += ["d" + c[2] for c in [curve] + [c for _, c in extra_curves] if c]  # the derivatives of analytic laws
+        inputs = options.get("inputs")
+        if not isinstance(inputs, list) or not inputs or not all(isinstance(i, str) for i in inputs):
+            fail(f"{context}: inputs is a list of names: fields (the first one: the field of the Jacobian) and "
+                 "parameters of the element types.")
+        variables = options.get("variables", inputs)
+        if not isinstance(variables, list) or not variables or not all(isinstance(v, str) for v in variables):
+            fail(f"{context}: variables is a list of C++ expressions of the inputs (vectors).")
+        if "curve" not in options:
+            fail(f"{context}: curve names the arrays of the model data entry, {{\"x\": ..., \"y\": ..., \"args\": [...]}}.")
+        check_keys(options["curve"], {"x", "y", "args"}, f"{context}, curve")
+        x, y = (read_string(options["curve"], key, f"{context}, curve") for key in ("x", "y"))
+        args = options["curve"].get("args", [])
+        if not isinstance(args, list) or len(args) > MAX_CURVE_ARGS or not all(isinstance(a, str) for a in args):
+            fail(f"{context}, curve: args is a list of at most {MAX_CURVE_ARGS} names (the variables after x).")
+        if len(args) + 1 != len(variables):
+            fail(f"{context}: the curve takes one argument per variable: x, then args.")
+        arrays = [x, y, *args, "d" + y]
         if len(arrays) != len(set(arrays)) or "type" in arrays:
-            fail(f"{context}: the x and y names of the curves must all differ, and differ from 'type'.")
-        extra_inputs = options.get("inputs", [])
-        if not isinstance(extra_inputs, list) or len(extra_inputs) > MAX_LAW_INPUTS or not all(
-                isinstance(i, str) for i in extra_inputs):
-            fail(f"{context}: inputs is a list of at most {MAX_LAW_INPUTS} field names.")
-        locals_ = options.get("expressions", {})
-        check_keys(locals_, set(locals_), f"{context}, expressions")
-        for local, text in locals_.items():
-            check_enumerator(local, f"{context}, expression '{local}'")
-            if local in RESERVED_NAMES:
-                fail(f"{context}: expression '{local}' is reserved.")
-            if not isinstance(text, str):
-                fail(f"{context}, expression '{local}' must be a C++ expression.")
+            fail(f"{context}, curve: the names must all differ, and differ from 'type'.")
+        curve = (name, x, y)
+        CURVE_ARGS[curve] = list(args)
+        coefficients = options.get("coefficients")
+        if not isinstance(coefficients, list) or not coefficients:
+            fail(f"{context}: coefficients lists the coefficients the law replaces (\"nu[][]\", \"nu_gauge\").")
         replaces = OrderedDict()
-        if not isinstance(options.get("coefficients"), dict) or not options["coefficients"]:
-            fail(f"{context}: 'coefficients' names the coefficients the law replaces, with their secant (and tangent).")
-        for key, value in options["coefficients"].items():
-            where = f"{context}, coefficient '{key}'"
-            parameter, suffix = split_key(key, where)
-            check_keys(value, {"secant", "tangent"}, where)
-            replaces[parameter] = {"type": TYPE_BY_SUFFIX[suffix], "secant": read_string(value, "secant", where),
-                                   "tangent": read_string(value, "tangent", where, required=False)}
-        laws[name] = {"name": name, "source": source, "input": read_string(options, "input", context), "curve": curve,
-                      "extra_curves": extra_curves, "extra_inputs": extra_inputs, "locals": locals_, "replaces": replaces,
-                      "element_types": options.get("element_types")}
+        for key in coefficients:
+            parameter, suffix = split_key(key, f"{context}, coefficient '{key}'")
+            kind = TYPE_BY_SUFFIX[suffix]
+            replaces[parameter] = {"type": kind, "secant": "law_s * I" if kind == T else "law_s",
+                                   "tangent": ("law_s * I + (law_x > 0.0 ? (law_dy - law_s) / (law_x * law_x) : 0.0)"
+                                               " * outer_product(law_v0, law_v0)") if kind == T else None}
+        laws[name] = {"name": name, "source": source, "input": inputs[0], "inputs": inputs, "variables": variables,
+                      "curve": curve, "extra_curves": [], "replaces": replaces, "element_types": options.get("element_types")}
     if len(laws) > MAX_LAWS:
         fail(f"nonlinear_laws.json: at most {MAX_LAWS} laws.")
     return laws
@@ -469,26 +446,39 @@ class ElementType:
     # -- laws --
 
     def bind_laws(self, laws, law_index):
-        """The laws of nonlinear_laws.json that replace parameters of the element type, compiled on its parameters."""
+        """The laws of nonlinear_laws.json that apply to the element type - it has a coefficient they replace, their
+        first input is one of its fields with kernels, their other inputs its fields or parameters -, compiled on its
+        parameters: the variables v_k, x = |v_0|, the curve y(x, |v_1|, ...) and its slope, the secant s = y / x."""
         self.law_outputs = OrderedDict()
         self.replacements = {}  # parameter -> [{law, law_id, secant, tangent}]
         self.law_by_name = {}
+        constants = {c["name"] for c in self.constants}
         for name, law in laws.items():
             if law["element_types"] is not None and self.name not in law["element_types"]:
                 continue
             present = [(parameter, r) for parameter, r in law["replaces"].items() if parameter in self.parameters]
-            if not present:
+            fields = [i for i in law["inputs"] if self.input_field(i)[0] is not None]
+            if not present or law["inputs"][0] not in fields or any(
+                    i not in fields and i not in self.parameters and i not in constants for i in law["inputs"]):
                 continue
+            if len(fields) - 1 > MAX_LAW_INPUTS:
+                fail(f"{self.context}, law '{name}': at most {MAX_LAW_INPUTS} fields besides the first.")
             context = f"{self.context}, law '{name}'"
             parameters = self.parameters
-            used_names = (set(parameters) | {c["name"] for c in self.constants} | {law["input"]} | set(law["extra_inputs"])
-                          | {cname for cname, _ in law["extra_curves"]})
-            locals_ = []
-            for local, text in law["locals"].items():
-                if local in used_names:
-                    fail(f"{context}: local '{local}' hides another name of the element type.")
-                used_names.add(local)
-                locals_.append({"name": local, "code": translate_parameters(text, parameters, context)})
+            used = set(parameters) | constants | set(fields)
+            if used & {"law_v0", "law_v1", "law_v2", "law_x", "law_y", "law_dy", "law_s"}:
+                fail(f"{context}: the names law_* are the law's own.")
+            vector = "libMesh::RealVectorValue"
+            args = [f"law_a{k}" for k in range(1, len(law["variables"]))]
+            locals_ = [{"name": f"law_v{k}", "code": f"{vector}({translate_parameters(v, parameters, context)})"}
+                       for k, v in enumerate(law["variables"])]
+            locals_ += [{"name": a, "code": f"law_v{k + 1}.norm()"} for k, a in enumerate(args)]
+            at = ", ".join(["law_x", *args])
+            at0 = ", ".join(["0.0", *args])
+            locals_ += [{"name": "law_x", "code": "law_v0.norm()"},
+                        {"name": "law_y", "code": f"curve.value({at})"},
+                        {"name": "law_dy", "code": f"curve.slope({at})"},
+                        {"name": "law_s", "code": f"law_x > 0.0 ? law_y / law_x : curve.slope({at0})"}]
             outputs = []
             for parameter, replaced in present:
                 entry = parameters[parameter]
@@ -502,16 +492,37 @@ class ElementType:
                     if replaced[role] is None:
                         continue
                     output = {"name": f"{name}_{parameter}_{role}", "type": replaced["type"], "law": name,
-                              "parameter": parameter, "index": len(outputs),
-                              "code": translate_parameters(replaced[role], parameters, context)}
+                              "parameter": parameter, "index": len(outputs), "code": replaced[role]}
                     outputs.append(output)
                     self.law_outputs[output["name"]] = output
                     names[role] = output["name"]
                 self.replacements.setdefault(parameter, []).append(
                     {"law": name, "law_id": law_index[name], "secant": names["secant"], "tangent": names.get("tangent")})
-            bound = {"name": name, "input_name": law["input"], "curve_key": law["curve"], "locals": locals_,
-                     "outputs": outputs, "extra_input_names": law["extra_inputs"],
-                     "extra_curves": [cname for cname, _ in law["extra_curves"]]}
+            # The expressions of the replaced coefficients follow the law, with the secant (nu_br = nu * b_r: the
+            # magnet's load nu(|B - mu0 M|) mu0 M); no tangent of their own (the tangent of the law is exact for
+            # nu(B - mu0 M), the residual of the coefficient and its expressions together).
+            secants = {parameter: f"law_p_{parameter}" for parameter, _ in present}
+            locals_ += [{"name": secants[p], "code": r["secant"]} for p, r in present]
+            for parameter, entry in parameters.items():
+                if entry["source"] != "Expression" or parameter in secants or not set(
+                        re.findall(r"(?<![\w.])[A-Za-z_]\w*", entry["text"])) & set(secants):
+                    continue
+                where = [parameters[p]["domains"] for p, _ in present]
+                for other in set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", entry["text"])) & set(parameters) - set(secants):
+                    if any(parameters[other]["domains"] & d != d for d in where):
+                        fail(f"{context}: expression '{parameter}' follows the law, so '{other}' must exist in every "
+                             "domain of the coefficients the law replaces.")
+                text = re.sub(r"(?<![\w.])[A-Za-z_]\w*", lambda m, known=secants: known.get(m.group(0), m.group(0)), entry["text"])
+                secants[parameter] = f"law_p_{parameter}"
+                locals_.append({"name": secants[parameter], "code": translate_parameters(text, parameters, context)})
+                output = {"name": f"{name}_{parameter}_secant", "type": entry["type"], "law": name,
+                          "parameter": parameter, "index": len(outputs), "code": secants[parameter]}
+                outputs.append(output)
+                self.law_outputs[output["name"]] = output
+                self.replacements.setdefault(parameter, []).append(
+                    {"law": name, "law_id": law_index[name], "secant": output["name"], "tangent": None})
+            bound = {"name": name, "input_name": fields[0], "curve_key": law["curve"], "locals": locals_,
+                     "outputs": outputs, "extra_input_names": fields[1:], "extra_curves": []}
             self.laws.append(bound)
             self.law_by_name[name] = bound
 

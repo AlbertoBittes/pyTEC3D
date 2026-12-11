@@ -155,7 +155,7 @@ def test_power_law_current(tmp_path, monkeypatch, n, drive):
     e_wanted = np.interp(j_wanted, *table.T)
     with Solver.from_grid(grid, mesh_name="cut") as solver:
         cells, points = make_model(solver.model)
-        solver.model.set_power_law(2, table)
+        solver.model.set_nonlinear_law(2, "power_law", J=table[:, 0], E=table[:, 1])
         select_cut(solver.model, cells, points)
         the_cut = cut.cut(solver.model, current=j_wanted * section if drive == "current" else None)
         if drive == "voltage":

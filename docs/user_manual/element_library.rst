@@ -119,13 +119,13 @@ Domains
        potential types ``bh_curve_h``).
      - As NON_CONDUCTING. Material: ``mur`` (or the B-H curve).
    * - ``HARD_MAGNETIC`` (2)
-     - Permanent magnet: :math:`\mathbf{H}=\nu\mathbf{B}-\mathbf{M}`, the magnetization adds the source
-       :math:`\int\nabla\times\mathbf{w}\cdot\mathbf{M}` (T-phi: :math:`\int\nabla q\cdot\mathbf{B}_r`,
-       :math:`\mathbf{B}_r=\mu_0\mu_r\mathbf{M}`). With a B-H curve see :doc:`../theory/constitutive`.
+     - Permanent magnet: :math:`\mathbf{H}=\nu(\mathbf{B}-\mu_0\mathbf{M})`, the magnetization adds the source
+       :math:`\int\nabla\times\mathbf{w}\cdot\nu\mu_0\mathbf{M}` (T-phi: :math:`\int\nabla q\cdot\mathbf{B}_r`,
+       :math:`\mathbf{B}_r=\mu_0\mathbf{M}`). With a B-H curve see :doc:`../theory/constitutive`.
      - As NON_CONDUCTING. Material: ``mur``, ``M``.
    * - ``STRANDED_CONDUCTOR`` (3)
      - Imposed current density, no eddy currents: :math:`\mathbf{J}=\mathbf{J}_s`.
-     - A (``PHI3D_nodal``: PHI + Hs, ``Js`` the source of Hs; not a T-phi domain). Material: ``mur`` (``M``).
+     - A (``PHI3D_nodal``: PHI + Hs, ``Js`` the source of Hs, ``M``; not a T-phi domain). Material: ``mur`` (``M``).
        Element load ``Js``.
    * - ``CIRCUIT_COUPLED_CONDUCTOR`` (4)
      - **2D only.** Massive conductor with eddy currents and a **terminal**: the voltage V across its out-of-plane
@@ -136,7 +136,7 @@ Domains
        infinitely long bar). 3D: with the electric potential V (charge conservation), currents injected with ``AMPS``
        and potentials fixed with ``_V``.
      - 2D: A. 3D: A + V, nodal load ``AMPS``. T-phi: PHI + T, nodal load ``VLTG`` (on a cut). Material: ``mur``,
-       ``rho`` or a power law (``M``). Not a domain of ``PHI3D_nodal`` (static).
+       ``rho`` or a power law (``M``, also in T-phi). Not a domain of ``PHI3D_nodal`` (static).
    * - ``STRANDED_COIL`` (6)
      - Multi-turn winding with uniform current density :math:`\mathbf{J}=(N/S)\,i\,\mathbf{T}` and circuit equation
        :math:`\mathrm{VOLT}=R\,i+\mathrm{EMF}`, :math:`\mathrm{EMF}=d\Psi/dt`. No eddy currents.
@@ -264,7 +264,7 @@ Weak form
         - :math:`\int\mathbf{w}\cdot\mathbf{J}_s`
       * - all but NON_CONDUCTING, SOFT_MAGNETIC
         - F
-        - :math:`\int\nabla\times\mathbf{w}\cdot\mathbf{M}`
+        - :math:`\int\nabla\times\mathbf{w}\cdot\nu\mu_0\mathbf{M}` (:math:`\nu` the law's where a B-H law applies)
       * - SOLID, CIRCUIT_COUPLED
         - C
         - :math:`\int\mathbf{w}\cdot\sigma\,\partial_t\mathbf{A}`
@@ -376,7 +376,7 @@ Weak form
         - :math:`\int\mathbf{w}\cdot\mathbf{J}_s`
       * - all but NON_CONDUCTING, SOFT_MAGNETIC
         - F
-        - :math:`\int\nabla\times\mathbf{w}\cdot\mathbf{M}`
+        - :math:`\int\nabla\times\mathbf{w}\cdot\nu\mu_0\mathbf{M}` (:math:`\nu` the law's where a B-H law applies)
       * - SOLID
         - C
         - :math:`\int\mathbf{w}\cdot\sigma\partial_t\mathbf{A}`, :math:`\int\nabla q\cdot\sigma\partial_t\mathbf{A}`
@@ -511,9 +511,9 @@ Weak form
       * - all
         - K
         - :math:`\int\nabla q\cdot\mu(\nabla\phi-\mathbf{T})`, :math:`\mu=\mu_0\,\mathrm{mur}`
-      * - HARD_MAGNETIC
+      * - HARD_MAGNETIC, SOLID_CONDUCTOR
         - F
-        - :math:`\int\nabla q\cdot\mathbf{B}_r`, :math:`\mathbf{B}_r=\mu_0\mu_r\mathbf{M}` (not the law's :math:`\mu`)
+        - :math:`\int\nabla q\cdot\mathbf{B}_r`, :math:`\mathbf{B}_r=\mu_0\mathbf{M}` (not the law's :math:`\mu`)
 
    The matrix is not symmetric (the coupling of T and :math:`\phi` is in C one way, in K the other).
 
@@ -718,7 +718,7 @@ The T-phi formulation on 2D cells: :math:`\mathbf{H}=\mathbf{T}-\nabla\phi` in t
 (NEDELEC_ONE on QUAD8 / TRI6 cells: quadratic cells, the DOFs on the midside nodes), the current density and the
 electric field out of the plane (component 2 of ``Jt`` and ``E``): the 2D H-formulation of superconductor
 cross-sections (tapes, wires, cables, bulks in a transverse field). The same weak form, domains, laws (``power_law``,
-``power_law_b``, ``bh_curve_h``), gauges, static steps, cuts and fixed-T coils as ``TPHI3D_edge``.
+``power_law_jb``, ``bh_curve_h``), gauges, static steps, cuts and fixed-T coils as ``TPHI3D_edge``.
 
 * **Planar**: an infinite length along z, the integrals per ``thickness`` (``rc.thickness``, default 1 m: results per
   metre). A conductor carrying a net :math:`I_z` (a tape or a wire with a transport current) needs a cut: a one-cell
@@ -734,7 +734,7 @@ cross-sections (tapes, wires, cables, bulks in a transverse field). The same wea
   ``eddy_sphere`` (``TPHI2D_edge_axisym``: the conducting ball as a half model, its moment within 2.3 %),
   ``norris_wire`` (the AC transport loss of a round wire against Norris's formula).
 * Examples: ``examples/wire_2D_tphi`` (planar, a cut, power law), ``examples/bulk_2D_tphi_axisym`` (axisymmetric,
-  ``power_law_b``, a static step then transient steps); tutorial :doc:`../tutorials/tutorial_superconductors`.
+  ``power_law_jb``, a static step then transient steps); tutorial :doc:`../tutorials/tutorial_superconductors`.
 
 .. _el-phi3d:
 
@@ -765,9 +765,9 @@ Weak form
       * - all
         - K
         - :math:`\int\nabla q\cdot\mu(\nabla\phi-\mathbf{H}_s)` (the rows of :math:`\phi`)
-      * - HARD_MAGNETIC
+      * - HARD_MAGNETIC, STRANDED_CONDUCTOR
         - F
-        - :math:`\int\nabla q\cdot\mathbf{B}_r`, :math:`\mathbf{B}_r=\mu_0\mu_r\mathbf{M}`
+        - :math:`\int\nabla q\cdot\mathbf{B}_r`, :math:`\mathbf{B}_r=\mu_0\mathbf{M}`
 
    The coupling is one way (the Hs rows do not see :math:`\phi`): the matrix is block triangular, not symmetric. With
    the B-H law Newton refactors it all at each iteration, the Hs block included.
@@ -840,8 +840,9 @@ at each quadrature point (secant in the residual, tangent in the Jacobian):
      - Replaces
    * - ``bh_curve``
      - the A, V-A types (0-5), ``AA3D_edge``
-     - ``nu`` (and ``nu_gauge`` of the 3D nodal types, secant only), input :math:`|\mathbf{B}|`: secant
-       :math:`\nu_s=H(|B|)/|B|`, tangent :math:`\nu_s\mathbf{I}+(H'-\nu_s)\,\hat{\mathbf{b}}\otimes\hat{\mathbf{b}}`
+     - ``nu`` (and ``nu_gauge`` of the 3D nodal types, secant only; ``nu_br`` with the secant), variable
+       :math:`\mathbf{v}=\mathbf{B}-\mu_0\mathbf{M}`: secant :math:`\nu_s=H(|v|)/|v|`, tangent
+       :math:`\nu_s\mathbf{I}+(H'-\nu_s)\,\hat{\mathbf{v}}\otimes\hat{\mathbf{v}}`
    * - ``bh_curve_h``
      - ``TPHI3D_edge``, ``TPHI2D_edge``, ``PHI3D_nodal``
      - ``mu``, input :math:`|\mathbf{H}|`: secant :math:`B(|H|)/|H|`, tangent from :math:`dB/dH` (under a time
@@ -849,16 +850,16 @@ at each quadrature point (secant in the residual, tangent in the Jacobian):
    * - ``power_law``
      - ``TPHI3D_edge``, ``TPHI2D_edge``
      - ``rho``, input :math:`|\mathbf{J}|`: secant :math:`E(J)/J`, tangent from :math:`dE/dJ`
-   * - ``power_law_b``
+   * - ``power_law_jb``
      - ``TPHI3D_edge``, ``TPHI2D_edge``
-     - ``rho``, input :math:`|\mathbf{J}|` and the extra input :math:`\mathbf{H}` (:math:`|B|=\mu_0|H|`):
-       :math:`E=E_0(J/s(|B|))`, tangent at fixed B
+     - ``rho``, variables :math:`\mathbf{J}` and :math:`\mu_0\mathbf{H}`: :math:`E(|J|, B_t)` (a 2D table or an
+       analytic law), tangent at fixed :math:`B_t`
    * - ``power_law_e``
      - ``AVA3D_*``
      - ``sigma``, input :math:`|\mathbf{E}|`: the inverse law :math:`J(E)/E`
 
-``set_bh_curve`` and ``set_power_law`` pick the law of the element type of the model. A law applies in every domain
-that has its coefficient. See :doc:`nonlinear` and :doc:`../theory/nonlinear`.
+The model selects the law of its element type (``set_nonlinear_law``); a law on cells of a type it does not apply
+to is a validation error. A law applies in every domain that has its coefficient. See :doc:`nonlinear` and :doc:`../theory/nonlinear`.
 
 How an element type is written
 ------------------------------
@@ -1026,7 +1027,9 @@ Rules
   or take a direction from a parameter (``T`` below) instead of a fixed component.
 * **Once per element**: an expression is evaluated once per element and kept. It is constant over the element, not
   evaluated at each quadrature point. A coefficient that varies in space varies through a cell array (``me.``).
-  Coefficients that depend on the solution are written as nonlinear laws (:doc:`nonlinear`).
+  Coefficients that depend on the solution are written as nonlinear laws (:doc:`nonlinear`). An expression of a
+  coefficient a law replaces follows the law, with its secant at the quadrature points (``nu_br = nu * b_r``); its
+  other parameters must then exist in every domain of that coefficient (checked when the solver is built).
 * **Point data** (``mn.``) cannot appear in an expression: it is only a nodal load.
 
 Examples

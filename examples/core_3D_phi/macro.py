@@ -57,7 +57,7 @@ centroids = mesh.cell_centroids(grid)
 # 2. The B-H curve of the iron, rows [H (A/m), B (T)], H and B increasing from 0; the curve goes on along its last
 #    segment (slope about mu0 here: fully saturated).
 H = np.concatenate(([0.0], np.geomspace(1.0, 1e8, 400)))
-pytec3d.model.set_bh_curve(2, np.column_stack((H, MU0 * H + 1.8 * H / (H + 300.0))))
+pytec3d.model.set_nonlinear_law(2, "bh_curve_h", H=H, B=MU0 * H + 1.8 * H / (H + 300.0))
 
 # 3. The gauge of the source field Hs: a spanning tree of the edges of all the cells, grown from the box, its edges
 #    fixed to zero (_Hs = 0 on their midside nodes, component 2), and n x Hs = 0 on the box: _Hs = 0 on every edge

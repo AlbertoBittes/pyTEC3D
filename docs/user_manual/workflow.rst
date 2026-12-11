@@ -63,7 +63,7 @@ Reading the model
 
 Preparing the model
    Before the model is loaded, everything can change: the cell arrays ``TYPE``, ``MATERIAL``, ``CONSTANT``,
-   ``COORDINATE_SYSTEM``, the model data (``model.data``, ``set_bh_curve()``, ``set_coordinate_system()``,
+   ``COORDINATE_SYSTEM``, the model data (``model.data``, ``set_nonlinear_law()``, ``set_coordinate_system()``,
    ``periodic_boundaries()``...), and the arrays. ``model.update_grid()`` (called by ``read_json()`` and by the load)
    adds the arrays needed by the element types named in the model data and removes those of the other element types
    of the library.

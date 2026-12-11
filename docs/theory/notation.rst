@@ -89,7 +89,7 @@ Material and element data
      - Resistivity [Ohm m] (3x3 tensor) and conductivity tensor.
    * - :math:`\mathbf{M}`
      - ``mat.M``
-     - Magnetization [A/m]: :math:`\mathbf{B}=\mu_0\mu_r(\mathbf{H}+\mathbf{M})`.
+     - Remanent magnetization [A/m]: :math:`\mathbf{B}=\mu_0\mu_r\mathbf{H}+\mu_0\mathbf{M}`.
    * - :math:`t`
      - ``rc.thickness``
      - Out-of-plane thickness factor of 2D cells (default 1).

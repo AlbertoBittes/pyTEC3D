@@ -53,7 +53,7 @@ Each notebook copies its case into a temporary folder, so the repository files a
    * - :doc:`tutorial_superconductors` (``wire_2D_tphi``, ``bulk_2D_tphi_axisym``)
      - The 2D H-formulation (``TPHI2D_edge``) with power laws: the E-J table, the AC transport loss of a round wire
        against Norris (current fronts, n = 10 to 100), the nonlinear settings that fail and those that work, a
-       field-cooled REBCO bulk with Jc(B) (``power_law_b``, axisymmetric): trapped field and flux creep. About
+       field-cooled REBCO bulk with Jc(B) (``power_law_jb``, axisymmetric): trapped field and flux creep. About
        2 minutes.
 
 .. rubric:: Plasma simulations

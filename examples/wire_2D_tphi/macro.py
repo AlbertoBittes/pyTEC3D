@@ -8,7 +8,7 @@
 # (F = 0.5, Ic = Jc pi R^2), solved with TPHI2D_edge (planar): T in the plane (edge, NEDELEC_ONE on the QUAD8 cells),
 # PHI nodal, J = curl T and E out of the plane (component 2 of Jt and E). The loss per cycle is compared with Norris's
 # critical-state formula for a round wire.
-#   * the power law E = Ec (J / Jc)^n + rho0 J as a TABLE (set_power_law: law power_law, rho(J) = E(J) / J), ending
+#   * the power law E = Ec (J / Jc)^n + rho0 J as a TABLE (law power_law, rho(J) = E(J) / J), ending
 #     with a normal-state segment above E = 1e2 Ec (current sharing): the curve goes on along its last segment, and a
 #     pure power law extrapolated by a Newton iterate reaches tangents of 1e30 where the factorization fails;
 #   * the nonlinear settings for high n: an ABSOLUTE residual tolerance scaled to the problem (a T row is about
@@ -83,7 +83,7 @@ keep = e < 1e2 * EC
 j_max = JC * 1e2 ** (1.0 / N)
 table = np.column_stack((np.concatenate((j[keep], [j_max, 10 * j_max])),
                          np.concatenate((e[keep], [1e2 * EC, 1e2 * EC + 1e-6 * 9 * j_max]))))
-pytec3d.model.set_power_law(2, table)
+pytec3d.model.set_nonlinear_law(2, "power_law", J=table[:, 0], E=table[:, 1])
 
 # 3. Gauges of the wire: n x T = 0 on its surface edges (the midside points of the wire cells that also belong to the
 #    other cells), PHI = 0 at its inner corner points.

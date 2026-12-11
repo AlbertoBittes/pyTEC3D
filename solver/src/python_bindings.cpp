@@ -15,6 +15,7 @@
  * Errors: in a serial run, C++ exceptions reach Python (pybind11 translates them). On several MPI ranks an error
  * on some ranks only would leave the others waiting in a collective call, so it is logged and MPI_Abort()ed.
  */
+#include "formulations.h"
 #include "logging.h"
 #include "model_input.h"
 #include "parameter_value.h"
@@ -476,7 +477,8 @@ namespace
         out["real_constants"] = types_of(reg::kRealConstantNames, reg::kRealConstantTypes);
 
         // law -> {"source": "materials" | "constants" | "element_types" (what the ids of its "nonlinear_laws" entries are),
-        //         "curve": (x, y, *args) names of its entries, or None; "curves": the same for its named curves}
+        //         "curve": (x, y, *args) names of its entries, or None; "curves": the same for its named curves,
+        //         "element_types": the element types it applies to}
         const auto curve_names = [](const reg::CurveSource &curve)
         {
             py::list names;
@@ -507,6 +509,12 @@ namespace
                     curves.append(curve_names(reg::kCurveSources[static_cast<std::size_t>(c)]));
                 }
             law["curves"] = curves;
+            py::list types; // the element types it applies to (a coefficient it replaces, its inputs)
+            for (std::size_t t = 0; t < reg::kNumElementTypeId; ++t)
+                for (const auto &bound : pytec3d::formulation::spec(static_cast<reg::ElementTypeId>(t)).laws)
+                    if (static_cast<std::size_t>(bound.id) == i)
+                        types.append(std::string(reg::kElementTypeIdNames[t]));
+            law["element_types"] = types;
             laws[py::str(std::string(reg::kLawIdNames[i]))] = law;
         }
         out["laws"] = laws;

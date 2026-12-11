@@ -87,33 +87,32 @@ element_types.json, "element_types": { "<name>": {
 
 nonlinear_laws.json, "nonlinear_laws": { "<name>": {
 
-  "element_types": ["..."],            optional: the element types the law applies to (default: all those having a replaced coefficient).
+  "element_types": ["..."],            optional: the element types the law may apply to (default: all).
   "source": "mat" | "rc" | "me",       the ids of the model data "nonlinear_laws" section: MATERIAL, CONSTANT or TYPE ids.
                                        An entry {"type": "<name>", ...} under an id selects the law on those cells.
-  "input": "B",                        a nodal or element field, computed at the quadrature points by its kernels
+  "inputs": ["B", "M"],                fields and parameters (or constants) of the element type. The first one is a
+                                       nodal or element field computed at the quadrature points by its kernels
                                        (element kernels if the element type has an element field of that name, else
-                                       the nodal ones), neither averaged nor projected.
-  "inputs": ["H"],                     optional: more fields read at the quadrature points (at most MAX_LAW_INPUTS),
-                                       values only: the Jacobian has no terms of their variation (no cross-coupling).
-  "curve": {"x": "B", "y": "H"},       optional: the entry of the law carries the arrays "<x>" and "<y>" of a
-                                       curve y(x), extended by its first and last segments (``curve`` in expressions).
-  "curves": {"jc": {"x": "Bjc", "y": "jc"}},  optional: more named curves (at most MAX_LAW_CURVES), the same way.
-  "args": ["Bt"] in a curve: arguments after x (at most MAX_CURVE_ARGS), the expressions call curve.value(x, bt):
-                                       the model data gives the curve as a table on the grid of x and the
-                                       arguments, or as an analytic law of them; any curve may be analytic,
-                                       "<y>": "<expression>", "d<y>": "<its x derivative>" (curve.h).
-  "expressions": { "b": "B.norm()", ... },  C++, in order.
-  "coefficients": { "nu[][]": {"secant": "...", "tangent": "..."}, "nu_gauge": {"secant": "..."} } } }
-      The coefficients (parameters or expressions of the element types) the law replaces, with their type,
-      where the law is selected: secant S(x) and optionally
-      tangent d(S(x) x)/dx, x the input (a field that may read time derivatives: Jt = curl(dt(T))). Expressions see the input by its name, the curve (curve.value(x),
-      curve.slope(x)), the constants and parameters of the element type.
+                                       the nodal ones), neither averaged nor projected: the field of the Jacobian.
+                                       The other fields (at most MAX_LAW_INPUTS) are values only.
+  "variables": ["B - mu0 * M"],        optional (default: the inputs): C++ vector expressions of the inputs and of
+                                       the parameters, v_0, v_1, ...
+  "curve": {"x": "B", "y": "H", "args": ["Bt"]},  the arrays of the entry of the law: y(x, args), x = |v_0|, the
+                                       args (at most MAX_CURVE_ARGS) the magnitudes |v_1|, ...: points (x, y), a table
+                                       on the grid of x and the args, or an analytic law "<y>": "<expression>",
+                                       "d<y>": "<its x derivative>" (curve.h).
+  "coefficients": ["nu[][]", "nu_gauge"] } }
+      The coefficients (parameters or expressions of the element types) the law replaces where it is selected, with
+      their type: secant s = y / x (s I for a tensor), and for a tensor the tangent
+      s I + (dy/dx - s) / x^2 v_0 v_0^T. The expressions of the element type that use a replaced coefficient follow the
+      law with its secant (nu_br = nu * b_r); their other parameters must exist in every domain of that coefficient.
 
   Cylindrical components. A 2D axisymmetric element has (x, y, z) = (r, axis, phi), z along +phi (as APDL). The kernels
   are written once: the parser expands each operand into its Cartesian derivatives (NablaSpec) and the terms of the
   cylindrical frame, of the value over r (OperandSpec, expand_operand()), summed at the quadrature points.
 
-  A law applies to the element types that have a parameter it replaces (of its "element_types", if given). Every kernel with such a coefficient
+  A law applies to the element types that have a parameter it replaces and its inputs (of its "element_types", if
+  given). Every kernel with such a coefficient
   P gets variants used where the law is selected, in place of the kernel:
       block t^T P L(u) of K, C, M (d = 0, 1, 2):  residual  t^T S L(d^d u / dt^d),
                                                 Jacobian  c_d t^T T L, T the tangent if the trial, dt() included,

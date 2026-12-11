@@ -31,7 +31,7 @@ def make_solver(tmp_path, monkeypatch, settings, law=False):
     }
     solver.model.update_grid()
     if law:
-        solver.model.set_bh_curve(1, np.array([[0.0, 0.0], [1000.0, 1.0], [100000.0, 2.0]]))
+        solver.model.set_nonlinear_law(1, "bh_curve", H=[0.0, 1000.0, 100000.0], B=[0.0, 1.0, 2.0])
     centroids = mesh.cell_centroids(grid)
     inside = (np.abs(centroids[:, 0]) < 0.2) & (np.abs(centroids[:, 1]) < 0.2)
     mesh.array_values(grid, "TYPE", "elem")[:] = np.where(inside, 2, 1)

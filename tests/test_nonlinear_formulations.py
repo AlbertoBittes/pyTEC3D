@@ -75,7 +75,7 @@ def test_linear_curve_is_the_linear_material(formulation):
 
 @pytest.mark.parametrize("formulation", slab.A_TYPES)
 def test_bh_magnet(formulation):
-    """A magnet with a B-H curve: H = H(B) - M."""
+    """A magnet with a B-H curve of B - mu0 M: H = H(B - mu0 M)."""
     m = 3e4
     s = slab.build(formulation, domain="HARD_MAGNETIC", law=slab.magnetic_law(IRON), magnetization=m)
     remanence = None
@@ -86,8 +86,8 @@ def test_bh_magnet(formulation):
             b = s.profile("B", 1)[:NX]
             remanence = remanence or b.mean()
             assert np.ptp(b) < 1e-6 * np.abs(b).max()
-            # the load of the magnet is nu_br = nu0 mu0 mur M (mur = 1): the curve is entered at H + M
-            close(b, np.full(NX, b_of(h + m)))
+            # the law reads B - mu0 M: the curve is shifted by the remanence mu0 M
+            close(b, np.full(NX, b_of(h) + MU0 * m))
 
 
 # ------------------------------------------------------------------------------------------------ B-H, eddy currents
@@ -282,7 +282,8 @@ def test_power_law(formulation, n):
     table = slab.power_table(n=n, points=1000)
     table = table[table[:, 1] < 1e2 * 1e-4]
     table = np.vstack((table, [2e7, table[-1, 1] + 1e-6 * (2e7 - table[-1, 0])]))  # the normal state
-    s = slab.build(formulation, law=lambda m: m.set_power_law(1, table), settings=POWER)
+    law = lambda m: m.set_nonlinear_law(1, "power_law", J=table[:, 0], E=table[:, 1])  # noqa: E731
+    s = slab.build(formulation, law=law, settings=POWER)
     expected = slab.reference_h(SC_TIMES, SC_FIELDS, ej=table)
     with s.solver:
         for t, h, (b, j) in zip(SC_TIMES, SC_FIELDS, expected, strict=True):
@@ -303,7 +304,8 @@ def test_critical_state(formulation):
     table = slab.power_table(jc=jc, n=100, points=4000)
     table = table[table[:, 1] < 1e-2]
     table = np.vstack((table, [1e7, table[-1, 1] + 1e-6 * (1e7 - table[-1, 0])]))
-    s = slab.build(formulation, law=lambda m: m.set_power_law(1, table), settings=POWER)
+    law = lambda m: m.set_nonlinear_law(1, "power_law", J=table[:, 0], E=table[:, 1])  # noqa: E731
+    s = slab.build(formulation, law=law, settings=POWER)
     middle = 0.5 * (slab.X_CORE[1:] + slab.X_CORE[:-1])
     with s.solver:
         for k in range(1, 11):
@@ -321,14 +323,12 @@ def test_critical_state(formulation):
 
 @pytest.mark.parametrize("formulation", slab.T_TYPES)
 def test_power_law_forms(formulation):
-    """E(J, B) as Jc(B) points, as a table and as an expression: the same solution."""
+    """E(J, B) as a table and as an expression: the same solution."""
     jc, ec, n, b0 = 1e6, 1e-4, 8, 0.2
-    table = slab.power_table(jc=jc, ec=ec, n=n, floor=1e-10, points=3000)
     bt = np.linspace(0.0, 0.6, 601)
     j = np.concatenate(([0.0], jc * np.geomspace(1e-2, 10.0, 1500)))
     e_table = 1e-10 * j[:, None] + ec * (j[:, None] * (1 + bt / b0) / jc) ** n
     laws = [
-        lambda m: m.set_power_law(1, table, jc_b=np.column_stack((bt, 1 / (1 + bt / b0)))),
         lambda m: m.set_nonlinear_law(1, "power_law_jb", J=j, Bt=bt, E=e_table),
         lambda m: m.set_nonlinear_law(
             1, "power_law_jb", E=f"1e-10 * J + {ec} * (J * (1 + Bt / {b0}) / {jc})^{n}",
@@ -351,8 +351,13 @@ def test_field_dependence_lowers_the_current():
     """With Jc(B) the field enters deeper."""
     table = slab.power_table(n=15)
     penetration = []
-    for jc_b in (None, [[0.0, 1.0], [1.0, 0.2]]):
-        s = slab.build("TPHI2D_edge", law=lambda m, rows=jc_b: m.set_power_law(1, table, jc_b=rows), settings=POWER)
+    bt = np.linspace(0.0, 1.0, 51)
+    scaled = slab.curve(table)[0](table[:, :1] / (1.0 - 0.8 * bt))  # E0(J / s(B)), s from 1 at 0 T to 0.2 at 1 T
+    scaled[0] = 0.0
+    laws = (lambda m: m.set_nonlinear_law(1, "power_law", J=table[:, 0], E=table[:, 1]),
+            lambda m: m.set_nonlinear_law(1, "power_law_jb", J=table[:, 0], Bt=bt, E=scaled))
+    for law in laws:
+        s = slab.build("TPHI2D_edge", law=law, settings=POWER)
         with s.solver:
             for t, h in zip(SC_TIMES[:2], SC_FIELDS[:2], strict=True):
                 s.drive(h)
@@ -368,7 +373,9 @@ def test_power_law_e(formulation, n):
     table = slab.power_table(jc=1e5, ec=1e-1, n=n, floor=1e-7)
     results = []
     for kind in (formulation, "TPHI3D_edge"):
-        s = slab.build(kind, law=lambda m: m.set_power_law(1, table), settings={"max_iterations": 200})
+        law = "power_law" if kind.startswith("TPHI") else "power_law_e"
+        s = slab.build(kind, law=lambda m, law=law: m.set_nonlinear_law(1, law, J=table[:, 0], E=table[:, 1]),
+                       settings={"max_iterations": 200})
         with s.solver:
             for t, h in zip(SC_TIMES[:2], (4e4, 8e4), strict=True):
                 s.drive(h)

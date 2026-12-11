@@ -28,7 +28,7 @@ def run(n_threads, path):
                           "2": {"mur": np.eye(3).tolist(), "rho": (1e-6 * np.eye(3)).tolist()}},
         }
         solver.model.update_grid()
-        solver.model.set_bh_curve(2, np.array([[0.0, 0.0], [1e4, 1.0], [2e5, 1.8], [1e6, 2.9]]))
+        solver.model.set_nonlinear_law(2, "bh_curve_h", H=[0.0, 1e4, 2e5, 1e6], B=[0.0, 1.0, 1.8, 2.9])
         xyz = mesh.points(grid)
         inside = np.abs(mesh.cell_centroids(grid)[:, :2]).max(axis=1) < 0.5
         mesh.array_values(grid, "TYPE", "elem")[:] = np.where(inside, 2, 1)

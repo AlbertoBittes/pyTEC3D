@@ -71,7 +71,7 @@ def conductor_2d(solver):
 def iron_2d(solver):
     """Iron with a B-H curve (Newton): 2D A."""
     conductor_2d(solver)
-    solver.model.set_bh_curve(2, np.array([[0.0, 0.0], [1e3, 1.0], [1e4, 1.5], [1e5, 2.0], [1e6, 3.2]]))
+    solver.model.set_nonlinear_law(2, "bh_curve", H=[0.0, 1e3, 1e4, 1e5, 1e6], B=[0.0, 1.0, 1.5, 2.0, 3.2])
 
 
 MODELS = {"block_3d": (lambda: hex20(12), block_3d), "conductor_2d": (lambda: quad8(120), conductor_2d),

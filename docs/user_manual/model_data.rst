@@ -125,9 +125,10 @@ materials
        where one is set; required anyway (any value) in the T-phi conductors whose T is fixed (a coil winding).
    * - ``M``
      - number or 3-vector
-     - Magnetization [A/m] (default 0): ``B = mu0 mur (H + M)``, i.e. ``H = nu B - M``. Read in every domain but
-       ``NON_CONDUCTING`` and ``SOFT_MAGNETIC``: permanent magnets (``HARD_MAGNETIC``) and magnetized conductors or
-       coils. A number stands for equal components.
+     - Remanent magnetization [A/m] (default 0): ``B = mu0 mur H + mu0 M``, i.e. ``H = nu (B - mu0 M)``; ``mu0 M``
+       is the remanence. Read in ``HARD_MAGNETIC`` (permanent magnets) and the conducting domains of each type
+       (magnetized conductors or coils), not in ``NON_CONDUCTING`` and ``SOFT_MAGNETIC``. A number stands for equal
+       components.
 
 Rules: tensors must be full 3x3 arrays (a scalar is not accepted: write ``[[m, 0, 0], [0, m, 0], [0, 0, m]]``); values
 finite; unknown names are errors. A property that the element of a cell needs and that its material leaves out is
@@ -218,10 +219,9 @@ nonlinear_laws
 Selects a law of the library (``element_library/pytec3d_element_library/data/nonlinear_laws.json``) on the cells of an id, with its data.
 Whether the id is a ``MATERIAL``, ``CONSTANT`` or ``TYPE`` id is given by the *source* of the law (``bh_curve``:
 MATERIAL). An id can have a list of entries for several laws. The laws: ``bh_curve`` (A, V-A), ``bh_curve_h``
-(scalar-potential types), ``power_law`` and ``power_law_b`` (T-phi superconductors), ``power_law_e`` (3D A, V-A); see
-:doc:`nonlinear`. In Python: ``model.set_bh_curve(26, [[H0, B0], [H1, B1], ...])`` and ``model.set_power_law(id,
-[[J0, E0], ...], jc_b=None)`` choose the law of the model's element type, or ``model.set_nonlinear_law(26, "bh_curve",
-B=[...], H=[...])``.
+(scalar-potential types), ``power_law`` and ``power_law_jb`` (T-phi superconductors), ``power_law_e`` (3D A, V-A); see
+:doc:`nonlinear`. The model chooses the law of its element type: a law selected on cells of a type it does not apply
+to is a validation error. In Python: ``model.set_nonlinear_law(26, "bh_curve", B=[...], H=[...])``.
 
 coordinate_systems
 ------------------

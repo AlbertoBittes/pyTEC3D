@@ -206,7 +206,12 @@ def _phi_conditions(slab, xyz):
 
 
 def magnetic_law(table):
-    return lambda model: model.set_bh_curve(1, table)
+    """The B-H law of rows [H, B] on material 1: bh_curve (variable B - mu0 M), bh_curve_h in the scalar potential
+    types."""
+    def law(model):
+        name = "bh_curve_h" if {"PHI3D_nodal", *T_TYPES} & set(model.element_type_names()) else "bh_curve"
+        model.set_nonlinear_law(1, name, H=table[:, 0], B=table[:, 1])
+    return law
 
 
 # ------------------------------------------------------------------------------------------------ the 1D references

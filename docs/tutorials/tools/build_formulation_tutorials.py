@@ -165,7 +165,7 @@ def run(ni_list, bh=True, hs_given=False, log="core.log"):
     solver = new_solver("core_3D_phi", log)
     grid = solver.model.mesh
     if bh:
-        solver.model.set_bh_curve(2, BH)
+        solver.model.set_nonlinear_law(2, "bh_curve_h", H=BH[:, 0], B=BH[:, 1])
     selection.select_all(grid); selection.nsel_ext(grid)
     box = selection.selected_ids(grid, "node")
     info = None
@@ -314,7 +314,8 @@ p.view_xy(); p.show()
 * `PHI3D_nodal`: `Js` on `STRANDED_CONDUCTOR` cells, a tree gauge of `_Hs` rooted on the box plus `_Hs` = 0 on the
   box edges, one fixed `_PHI`; first order (`option2` = 1); static steps (`transient_effects` False).
 * An iron loop around a current needs nothing special: no cut, no cancellation error.
-* A B-H curve on the iron is the law `bh_curve_h` (`set_bh_curve` selects it for this type); Newton converges in a
+* A B-H curve on the iron is the law `bh_curve_h` (`set_nonlinear_law(mat, "bh_curve_h", H=..., B=...)`: the law
+  of H, as this type has mu); Newton converges in a
   few iterations per load step.
 * `_Hs` given on every edge (`tree_gauge.edges`, `tree_gauge.edge_circulations` of a known field) is the cheap
   variant when the source field is known.
@@ -704,7 +705,7 @@ a resistivity $\rho(J)=E(J)/J$ given as a table. It shows:
 2. the AC transport loss of a round wire (planar 2D, a cut) against Norris's critical-state formula, its current
    fronts, and the convergence to the critical state as n grows;
 3. the nonlinear settings that work at REBCO-level n (and the ones that fail);
-4. a REBCO bulk (axisymmetric) magnetized by field cooling with a field-dependent $J_c(B)$ (`power_law_b`): the
+4. a REBCO bulk (axisymmetric) magnetized by field cooling with a field-dependent $J_c(B)$ (`power_law_jb`): the
    trapped field and its creep.
 
 See the user manual (*Element library: TPHI2D_edge*, *Nonlinear laws*: *Superconductors: the nonlinear settings*).
@@ -714,7 +715,8 @@ The wire alone runs about 40 s per exponent.
     nb.md(r"""
 ## The E-J table
 
-`set_power_law(mat, table)` takes rows $[J, E]$ from $J=0$, both increasing; the law `power_law` interpolates it
+`set_nonlinear_law(mat, "power_law", J=..., E=...)` takes $J$ and $E$ from $J=0$, both increasing; the law
+`power_law` interpolates it
 linearly and **continues along its last segment**. Three rules (measured on the `formulations` benchmarks):
 
 * enough points where the curve bends: log-spaced from $10^{-4}J_c$, 0.6 % apart;
@@ -769,7 +771,8 @@ def wire(n, settings=SETTINGS, steps=PER_CYCLE + PER_CYCLE // 4):
     grid = solver.model.mesh
     xyz = meshes.points(grid)
     types = meshes.array_values(grid, "TYPE", "elem")
-    solver.model.set_power_law(2, power_law_table(JC, n))
+    table = power_law_table(JC, n)
+    solver.model.set_nonlinear_law(2, "power_law", J=table[:, 0], E=table[:, 1])
     select_surface(grid, 2, [1, 3], midside=True)
     selection.set_value_on_selection(grid, "_T", 0.0, 2)           # n x T = 0 on the wire surface
     select_inside(grid, 2, [1, 3])
@@ -906,7 +909,8 @@ settings*):
 The bulk disk (radius 10 mm, thickness 10 mm, axisymmetric half section, `option3` = 1: (x, y) = (r, z), component 2
 of `Jt` and `E` azimuthal) is cooled in 2 T, then the field is ramped to zero in 100 s and held. The critical current
 depends on the field, the Kim model $J_c(B)=J_{c0}/(1+|B|/B_0)$, $J_{c0}=3\times10^8$ A/m², $B_0$ = 0.5 T, n = 25:
-the law `power_law_b`, $E=E_0(J/s(|B|))$, two tables (`set_power_law(mat, table, jc_b=rows)`).
+the law `power_law_jb`, a curve of two variables $E(|J|, |B|)$ given as a table on a grid of $J$ and $B$, here
+$E_0(J/s(|B|))$ ($E_0$ the power law at $B = 0$, $s = J_c(B)/J_{c0}$).
 
 * no cut: the section touches the axis, the air of the half plane is simply connected;
 * the **static step** first: the cooled state, B uniform and no current. In a static step the model sets T = 0 on
@@ -991,7 +995,7 @@ the whole section, lowest where |B| is largest (the Kim model: the centre of the
 ## Takeaways
 
 * `TPHI2D_edge`: planar (per `thickness`) or axisymmetric (`option3` = 1); J and E out of the plane (component 2).
-* Power laws as tables with a floor and a normal-state end; `power_law_b` for $J_c(B)$ (the Jacobian has no
+* Power laws as tables with a floor and a normal-state end; `power_law_jb` for $J_c(B)$ (the Jacobian has no
   $\partial/\partial B$ term: more iterations, the same solution).
 * High n needs an absolute residual tolerance; `require_residual_reduction` for transport currents through cuts, not
   for current-free starts in a changing field.

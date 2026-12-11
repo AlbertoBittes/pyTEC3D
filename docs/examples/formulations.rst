@@ -41,7 +41,7 @@ currents with cuts and fixed-T coils, and superconductors with power laws, in 3D
        the E output.
    * - ``bulk_2D_tphi_axisym``
      - ``TPHI2D_edge`` (axisymmetric)
-     - The field-cooled magnetization of a REBCO bulk: ``power_law_b`` (Kim model Jc(B)), a static step (the cooled
+     - The field-cooled magnetization of a REBCO bulk: ``power_law_jb`` (Kim model Jc(B)), a static step (the cooled
        state) followed by transient steps, the trapped field and its creep; no cut (the section touches the axis).
 
 The meshes are structured grids built by ``examples/files/formulation_meshes.py`` (only numpy and VTK); each folder

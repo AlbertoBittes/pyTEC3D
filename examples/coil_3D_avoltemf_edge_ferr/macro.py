@@ -75,8 +75,8 @@ coil = 0.2
 extr_angle = 30
 tol = 1e-5
 
-# 4. B-H curve of the iron, rows [H (A/m), B (T)]: selects the bh_curve law on MATERIAL 26.
-pytec3d.model.set_bh_curve(26, [
+# 4. B-H curve of the iron, rows [H (A/m), B (T)]: the law bh_curve on MATERIAL 26 (it replaces nu).
+bh = np.array([
     [0.0, 0.0],
     [100.0, 0.371974867],
     [200.0, 0.743949735],
@@ -106,6 +106,7 @@ pytec3d.model.set_bh_curve(26, [
     [18959.20013, 2.408834349],
     [20396.79471, 2.434974089],
 ])
+pytec3d.model.set_nonlinear_law(26, "bh_curve", H=bh[:, 0], B=bh[:, 1])
 
 
 # 5. Empty point array for the periodic couplings.

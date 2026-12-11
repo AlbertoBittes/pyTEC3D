@@ -15,8 +15,8 @@ Reference for the physics: `main` at `3e16de0`; the comparison tests (no CREATE 
 - **Nonlinear nodal loads (`mn.`).** Linear for now; the generator rejects a law on a nodal parameter.
 - **Law inputs other than a field at the quadrature points** (element means, circuit / global quantities).
 - **Cross-coupling Jacobian blocks.** The Jacobian of a law term holds the derivative of the law's output with
-  respect to its own input only. When the output also depends on other unknowns (an extra input of the law,
-  `power_law_b`: rho(J, B), B from T and PHI; or a term whose trial is not the law input, sigma(T) on `dt(A)`), the
+  respect to its first variable only. When the output also depends on other unknowns (another variable of the law,
+  `power_law_jb`: rho(J, B), B from T and PHI; or a term whose trial is not the law input, sigma(T) on `dt(A)`), the
   blocks d(rho)/dB . J (of the T rows on the PHI and T columns through B) are missing: J uses the tangent at fixed B.
   A solution-dependent F term gets a residual but no Jacobian. Newton converges more slowly (linearly where the
   missing blocks matter: `kim_slab` 15-18 iterations per step against 8 without B), not to a wrong answer. Adding them
@@ -56,10 +56,12 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
 - **T0 of a coil given as fixed T by hand** (user: kept so). No helper building T0 from a winding on a general mesh.
 - **PHI3D_nodal is static** (user: on purpose); its Hs adds an unknown per edge of the mesh (user: accepted; the
   workaround is Hs given on the edges).
-- **Laws.** Up to MAX_LAW_INPUTS extra inputs (values only) and MAX_LAW_CURVES extra named curves. `power_law_b`:
-  E(J, B) = E0(J / s(|B|)), |B| = mu0 |H| (non-magnetic conductor). Not available: the cross-coupling Jacobian (above);
-  a curve of two arguments (Jc(B_par, B_perp), angular anisotropy of REBCO), n(B), temperature (no thermal model,
-  no quench). Tabulated curves only (user: a fine table is the answer); the curve extends along its last segment, so
+- **Laws.** Generic (2026-12-10): inputs (fields and parameters), variables (expressions of the inputs), one curve
+  of the variables' magnitudes (points, a table of up to MAX_CURVE_ARGS + 1 axes, or an analytic law), the secant and
+  tangent along the first variable written by the generator; the expressions of a replaced coefficient follow the law
+  (nu_br). `power_law_jb`: E(J, B), B = mu0 |H| (non-magnetic conductor). Not available: the cross-coupling Jacobian
+  (above); variables that are not magnitudes (Jc(B_par, B_perp), angular anisotropy of REBCO), temperature (no thermal
+  model, no quench). Tabulated curves only (user: a fine table is the answer); the curve extends along its last segment, so
   E-J tables should end with a normal-state segment (`power_law_table(..., e_max=, rho_n=)`).
 - **Hysteresis** of iron and magnets (user: deferred).
 - **Nonlinear convergence at high n** (n = 30-100). A relative residual tolerance is relative to the first residual of
@@ -80,8 +82,8 @@ Measured on the `formulations` suite of pyTEC3D_APDL_benchmarks; user decisions 
   than the mesh (EDGE3 cells inside a QUAD8 mesh: the mesh reader accepts mixed dimensions, the element types and the
   out-of-plane weight do not yet), the tangential derivative of A along the line (a vector coefficient, the tape
   direction) and a law on the sheet current.
-- **Multidimensional curves** (proposed, not implemented). A law curve is a 1D table (piecewise linear, extended
-  along its end segments); `power_law_b` combines two 1D curves, E0(J / s(|B|)), a separable form. A table on a
+- **Multidimensional curves** (implemented as tables of x and the args, and analytic laws; `power_law_b`, two 1D
+  curves E0(J / s(|B|)), was removed 2026-12-10: the same law is a `power_law_jb` table). A table on a
   rectangular grid of N axes (multilinear interpolation, the value and the slope along each axis; the 1D curve its
   one-axis case, existing laws unchanged) would give non-separable laws: Jc(B, theta) of REBCO (anisotropy), Jc(B, T),
   n(B). Keep the steep E0(J) as its own 1D table (fine log spacing in J); make the scaling s(B, theta, ...) the N-D
