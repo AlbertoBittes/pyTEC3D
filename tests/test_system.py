@@ -291,6 +291,23 @@ def test_harmonic():
     assert abs(real + 1j * imag - exact) < 1e-4
 
 
+def test_harmonic_phase():
+    """A value of time is its waveform: A = 0.5 + cos(w t + a) on the sides gives the phasor (0.5 + e^(j a)) times
+    that of A = 1."""
+    sigma, f, a = 1.0 / MU0, 0.5, 0.7
+    w = 2 * np.pi * f
+    model = square(2, 8)
+    model.materials = {1: Material(Domain.SOLID_CONDUCTOR, {"mur": np.eye(3), "rho": MU0 * np.eye(3)})}
+    system = LinearSystem(model, AV(dim=2, order=2))
+    system.boundary_condition(Field.A, "ends", lambda x, t: 0.5 + np.cos(w * t + a))
+    system.time = 0.3
+    phasor = (at(system.harmonic(f)[Field.A], [0.5, 0.5])
+              - 1j * at(system.harmonic(f, phase=np.pi / 2)[Field.A], [0.5, 0.5]))
+    k = np.sqrt(1j * w * sigma * MU0)
+    exact = (0.5 + np.exp(1j * (a + w * 0.3))) / np.cosh(k / 2)
+    assert abs(phasor - exact) < 1e-4
+
+
 def test_time_step_halving():
     """A transient Newton step that fails (too few iterations: 5 needed at dt = 0.1) is halved up to
     max_bisections times; without halving the failure is raised and the state is left as before the step."""

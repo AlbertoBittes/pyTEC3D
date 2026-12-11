@@ -767,14 +767,15 @@ class LinearSystem:
 
     @_raising
     def harmonic(self, frequency: float, phase: float = 0.0) -> dict[Any, Any]:
-        """The time-harmonic steady state at a frequency, u(t) = Re(U e^(j omega t)): the phasors U of
-        (K - omega^2 M + j omega C) U = F (the loads, the essential values, the circuit's sources: their values at
-        :attr:`time`, phase 0), then the state at one phase angle - :attr:`solution` Re(U e^(j phase)), :attr:`rate`
-        Re(j omega U e^(j phase)), :attr:`acceleration` Re(-omega^2 U e^(j phase)) - and its outputs. Another phase at
-        the same frequency reuses the phasors (any value linear in the state has the phasor q(0) - j q(pi / 2)). A
-        linear solve: a NonlinearSystem's forms at their state. Collective.
+        """The time-harmonic steady state at a frequency, u(t) = Re(U e^(j omega t)): the phasors U of (K - omega^2 M +
+        j omega C) U = F (the loads, the essential values, the circuit's sources: a constant value the phasor at phase
+        0; a value of time a constant plus a sinusoid at the frequency, its waveform: F = q(t) - j (q(t + T/4) - (q(t) +
+        q(t + T/2)) / 2) at t = :attr:`time`, so cos(omega t + a) gives e^(j a)), then the state at one phase angle -
+        :attr:`solution` Re(U e^(j phase)), :attr:`rate` Re(j omega U e^(j phase)), :attr:`acceleration` Re(-omega^2 U
+        e^(j phase)) - and its outputs. Another phase at the same frequency reuses the phasors (any value linear in the
+        state has the phasor q(0) - j q(pi / 2)). A linear solve: a NonlinearSystem's forms at their state. Collective.
 
-        The real form [[K', -wC], [wC, K']] [U_r; U_i] = [F; 0] (K' = K - w^2 M) by FGMRES with the block diagonal
+        The real form [[K', -wC], [wC, K']] [U_r; U_i] = [F_r; F_i] (K' = K - w^2 M) by FGMRES with the block diagonal
         preconditioner diag(P, P), P the system's preconditioner of K' + wC: for symmetric positive semi-definite K and
         C the iterations hardly grow with the frequency.
 
@@ -782,7 +783,7 @@ class LinearSystem:
             :attr:`solution`.
 
         Raises:
-            SolveError: If the solve does not converge.
+            SolveError: If the solve does not converge, or a body load carried through T0 changes with time.
         """
         w = 2.0 * np.pi * float(frequency)
         if getattr(self, "_phasor", (None,))[0] != float(frequency):
@@ -868,29 +869,43 @@ class LinearSystem:
 
     def _harmonic(self, w: float) -> np.ndarray:
         """The phasors of the time-harmonic state at the angular frequency w (see :meth:`harmonic`). Collective."""
-        self._apply_loads(self.time)
+        f = self.formulation
+        if f.t0 and any(_timed(load.value) for load in self.body_loads if f.body_loads[load.field][1] is None):
+            raise SolveError("harmonic: a body load carried through T0 changes with time (no phase): drive the coil "
+                             "from a circuit source, or give the load a constant value")
         self._sources(self.time)
-        for load in (*self.boundary_conditions, *self.element_constraints):
-            if load.coefficient is not None:
-                load.coefficient.SetTime(self.time)
-        if self.circuit is not None:
-            self.circuit.at(self.time)
-        ess, values = self._essential(self.time)
+
+        def data(t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:   # (the right-hand side, the essential values)
+            self._apply_loads(t)
+            for load in (*self.boundary_conditions, *self.element_constraints):
+                if load.coefficient is not None:
+                    load.coefficient.SetTime(t)
+            if self.circuit is not None:
+                self.circuit.at(t)
+            return (self._rhs(t), *self._essential(t))
+
+        # a value of time: a constant plus a sinusoid at the frequency, F = q(t) - j (q(t+T/4) - (q(t) + q(t+T/2)) / 2)
+        quarter = np.pi / (2.0 * w) if w else 0.0
+        (b1, _, v1), (b2, _, v2), (b0, ess, v0) = (data(self.time + k * quarter) for k in (1, 2, 0))
+        imag_b, imag_v = 0.5 * (b0 + b2) - b1, 0.5 * (v0 + v2) - v1
         real = {"K": 1.0, "M": -w * w, "C": w}
         kernel = self._kernel(real, ess, ({"K": 1.0, "M": -w * w}, {"C": 1.0}))
         K = self._matrix({"K": 1.0, "M": -w * w}, kernel)[0]
         C = self._matrix({"C": w}, kernel)[0]
         S, diag, D = self._matrix(real, kernel)
         n, ess_list = K.Height(), mfem.intArray(ess.tolist())
-        xr, br = np.zeros(n), self._rhs(self.time)
-        xr[ess] = values
-        Xr, Br = mfem.Vector(xr), mfem.Vector(br)
-        mfem.EliminateBC(K, K.EliminateRowsCols(ess_list), ess_list, Xr, Br)
+        xr, xi = np.zeros(n), np.zeros(n)
+        xr[ess], xi[ess] = v0, imag_v
+        Xr, Br = mfem.Vector(xr), mfem.Vector(b0)
+        Ke = K.EliminateRowsCols(ess_list)
+        mfem.EliminateBC(K, Ke, ess_list, Xr, Br)
         Ce = C.EliminateCols(ess_list)
         C.EliminateRows(ess_list)
-        bi = -_mult(Ce, xr)   # (the fixed real values through w C into the imaginary rows)
-        bi[ess] = 0.0
-        br = self._project(kernel, np.asarray(Br.GetDataArray()).copy(), ess)
+        # the fixed values through [[K', -w C], [w C, K']] into the right-hand side
+        br = np.asarray(Br.GetDataArray()) + _mult(Ce, xi)
+        bi = imag_b - _mult(Ce, xr) - _mult(Ke, xi)
+        br[ess], bi[ess] = v0, imag_v
+        br = self._project(kernel, br, ess)
         bi = self._project(kernel, bi, ess)
         inner = self._linear_solver(S, diag, D, real, ess)   # (eliminates S's blocks itself)
         # MFEM's real form of K' + j w C, [[K', -w C], [w C, K']] (rank by rank: the real rows, then the imaginary),
@@ -908,7 +923,7 @@ class LinearSystem:
         gmres.SetPrintLevel(-1)
         gmres.SetPreconditioner(prec)
         gmres.SetOperator(A)
-        X = mfem.Vector(np.concatenate([np.asarray(Xr.GetDataArray()), np.zeros(n)]))
+        X = mfem.Vector(np.concatenate([np.asarray(Xr.GetDataArray()), xi]))
         self._krylov(gmres, mfem.Vector(np.concatenate([br, bi])), X, np.concatenate([ess, ess + n]))
         x = np.asarray(X.GetDataArray())
         return x[:n] + 1j * x[n:]

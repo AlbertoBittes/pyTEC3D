@@ -7,8 +7,9 @@
 # The stranded coil and passive ring of coil_2D_avoltemf (read that macro first) fed by a sinusoidal voltage, solved
 # directly for the steady state at each frequency of a sweep: a time-harmonic analysis. Every quantity is a phasor,
 # u(t) = Re(U e^(j omega t)); the system solves (K + j omega C) U = F at one frequency, without time steps. It shows:
-#   * LinearSystem.harmonic(frequency, phase): the phasors of the unknowns (the analysis data now: amplitudes at
-#     phase 0 - here the supply's voltage) and the state at one phase angle of the period (its outputs, the output
+#   * LinearSystem.harmonic(frequency, phase): the phasors of the unknowns (the analysis data: a constant value is an
+#     amplitude at phase 0 - here the supply's voltage; a function of time g(t) is read as its waveform, so
+#     cos(omega t + a) has the phase a) and the state at one phase angle of the period (its outputs, the output
 #     files at that instant); another phase at the same frequency reuses the phasors;
 #   * the phasor of a result (a coil's current, an integral): the result read at the phases 0 and 90 degrees,
 #     Q = q(0) - j q(90);

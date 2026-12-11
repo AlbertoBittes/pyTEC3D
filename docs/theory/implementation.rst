@@ -80,7 +80,10 @@ not change; a transient step starts from the extrapolated state. A step whose so
 \mathbf{C})\,\mathbf{U}=\mathbf{F}` in its real form :math:`\begin{bmatrix}\mathbf{K}' & -\omega\mathbf{C}\\
 \omega\mathbf{C} & \mathbf{K}'\end{bmatrix}` (:math:`\mathbf{K}' = \mathbf{K}-\omega^2\mathbf{M}`; MFEM's
 ``ComplexHypreParMatrix``) by FGMRES with the block-diagonal preconditioner :math:`\mathrm{diag}(\mathbf{P},
-\mathbf{P})`, :math:`\mathbf{P}` the system's preconditioner of :math:`\mathbf{K}'+\omega\mathbf{C}`.
+\mathbf{P})`, :math:`\mathbf{P}` the system's preconditioner of :math:`\mathbf{K}'+\omega\mathbf{C}`. A value of
+time q is taken as a constant plus a sinusoid at the frequency, :math:`F = q(t) - j\,(q(t+T/4) - (q(t)+q(t+T/2))/2)`:
+the right-hand side and the essential values are made at the three times and combined, the essential values of both
+parts eliminated through the real form.
 
 Linear solvers
 ~~~~~~~~~~~~~~

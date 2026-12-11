@@ -70,7 +70,11 @@ Time-harmonic analysis
 ----------------------
 
 ``system.harmonic(frequency, phase=0.0)`` solves the sinusoidal steady state u(t) = Re(U e^(j omega t)): the phasors U
-of (K - omega^2 M + j omega C) U = F, the loads and conditions at their values at ``system.time`` (phase 0). The state is
+of (K - omega^2 M + j omega C) U = F. A load, condition or circuit source of constant value is a phasor at phase 0; one
+given as a function of time is read as its waveform, a constant plus a sinusoid at the frequency (its phasor from its
+values at t, t + T/4, t + T/2, t = ``system.time``): ``lambda t: np.cos(2 * np.pi * f * t + a)`` has the phase a, so
+every load can have its own phase. A body load carried through T0 (TPhi, ``t0=True``) has no phase: drive the coil from a
+circuit source. The state is
 then set at one phase angle (``solution``, ``rate``, ``outputs``); another phase at the same frequency reuses the
 phasors, so a value linear in the state has the phasor q(0) - j q(pi/2). It is solved in real form by FGMRES with the
 system's preconditioner on each part. A NonlinearSystem: a linear solve with its forms at their present state.

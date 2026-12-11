@@ -93,16 +93,18 @@ def test_coil_voltage_equation():
 
 def test_coil_in_a_circuit_harmonic():
     """A coil in a circuit (U through a resistor), time-harmonic (omega L ~ R): T-phi's current phasor follows
-    A-V's (t0)."""
-    phasors = []
-    for formulation in (AV(dim=3, order=2, t0=True), TPhi(order=2)):
-        circuit = Circuit().voltage_source((1, 0), 1.0).resistor((1, 2), 0.5).coil(2, (2, 0))
+    A-V's (t0); a source U = cos(w t + a) shifts it by e^(j a)."""
+    phasors, w = [], 2 * np.pi * 2000.0
+    for formulation, U in ((AV(dim=3, order=2, t0=True), 1.0), (TPhi(order=2), 1.0),
+                           (AV(dim=3, order=2, t0=True), lambda t: np.cos(w * t + 0.4))):
+        circuit = Circuit().voltage_source((1, 0), U).resistor((1, 2), 0.5).coil(2, (2, 0))
         system = LinearSystem(ring(True), formulation, circuit=circuit)
         if formulation.t0_walls is not None:
             system.boundary_condition(formulation.t0_walls, "outer", 0.0)
         phasors.append(complex(*(system.harmonic(2000.0, phase)[F.ICOIL][0] for phase in (0.0, -np.pi / 2))))
     assert abs(phasors[0].imag) > 0.1 * abs(phasors[0])   # (inductive: a phase lag)
     assert phasors[1] == pytest.approx(phasors[0], rel=0.01)
+    assert phasors[2] == pytest.approx(phasors[0] * np.exp(0.4j), rel=1e-6)
 
 
 if __name__ == "__main__":
