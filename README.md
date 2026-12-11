@@ -9,53 +9,46 @@ documentation are being ported here (`examples/`, `docs/`).
 
 ## Structure
 
-- `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The public API: the system (`system.py`: the
-  orchestrator of an analysis - formulation, order, `load_model`, `time_step`, solves, output), the model
-  (`model.py`: the mesh, the material of each element as its attribute, the element arrays, the materials; serial
-  until loaded), the selections (`selection.py`: selections, attributes and sets, generated boundaries, boundary
-  conditions and fluxes, point loads, DOF values, loads, frames, probes, integrals), circuits (`circuit.py`),
-  periodic boundaries (`periodic.py`), coordinate systems (`coordinate_system.py`), probes
-  (`locate.py`), mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals are private modules
-  (`_forms.py`, `_newton.py`, `_library.py`, ...: see `docs/design_pymfem_api.md`, "Python package structure").
-- `src/pytec3d/formulations/`: the formulations (A-V, T-PHI, reduced PHI), written with the weak form builder
-  (`weakform.py`), and their nonlinear laws (`laws.py`); `domains.py`: the domains and the physical fields.
-- `conda/`: the conda packages (recipe, build scripts, install test); `native/`: the prebuilt native helpers.
+- `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The public API: the systems (`system.py`:
+  `LinearSystem`, `NonlinearSystem` - a formulation on a model: conditions, loads, steps, harmonic, outputs), the
+  formulations (`formulation.py`: `AV`, `TPhi`, `ReducedPhi`, `Formulation` - fields, MFEM integrators, coefficients),
+  the model (`model.py`: the MFEM mesh, attribute = material), the selections (`selection.py`: `Selection`, made by
+  `Model.select`), the materials (`materials.py`), the domains and fields (`domain.py`, `field.py`), the records of the
+  loads and conditions (`loads_boundary_conditions.py`), circuits (`circuit.py`), periodic boundaries (`periodic.py`),
+  mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals are private modules (`_mfem.py`,
+  `_native.py`, `_source_field.py`, `_coil_direction.py`, ...).
+- `conda/`: the conda packages (recipe, build scripts, install test).
 - `tools/build_mfem.sh`: MFEM and PyMFEM from source; `tools/set_version.py`: the version copies;
   `tools/convert_examples.py`: the model files of the examples.
-- `examples/`: annotated analyses; `docs/`: the documentation (Sphinx).
+- `examples/`: annotated analyses; `docs/`: the documentation (Sphinx); `docs/roadmap.md`: the state of the port, its
+  decisions and open points.
 - `tests/`: the tests of the package (`pytest`, also under `mpirun -np N`).
 - `pyTEC3D_APDL_benchmarks/`: the MAPDL benchmarks (submodule).
-- `docs/design_pymfem_api.md`: the design of the transition and its decisions.
 
 ## Usage
 
 ```python
-from pytec3d.formulations import AV
-from pytec3d.domains import Domain
-from pytec3d.materials import Material
-from pytec3d.model import Model
-from pytec3d.system import LinearSystem
-from pytec3d.transient import Static
+import numpy as np
+from pytec3d import AV, Domain, Field, LinearSystem, Material, Model
 
-model = Model.read("coil")                      # the model files (an MFEM data collection), serial
-model.assign({1: Material(), 2: Material(Domain.STRANDED_CONDUCTOR)})   # the materials: air, the coil (material 2)
-box = model.generate_boundary(1, around=model.elements, other="exterior")   # the outer boundary
-model.add_set("box", on=box)
-system = LinearSystem(AV(dim=3), order=2)       # the formulation and the order
-system.load_model(model)                        # distributed; materials fixed from here
-system.fix("A", 0.0, on="box")                  # boundary condition
-system.load("Js", [0.0, 0.0, 1e6], on=2)        # the coil's source current density
-system.step(1.0, Static())                      # one static step (march: many, with time histories)
-system.write_output("coil")
+model = Model.read("coil.mesh")                 # the MFEM mesh: attribute = material
+model.materials = {1: Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)}),
+                   2: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}   # air, the coil
+box = model.select(where=lambda p: np.abs(p).max(axis=1) > 0.999, kind="vertices")
+model.set_attribute(box.boundary(), 10)         # the outer faces: boundary attribute 10
+model.add_set("box", [10], boundary=True)
+model.add_set("coil", [2])
+system = LinearSystem(model, AV(dim=3, order=2))    # distributed; the MFEM spaces and forms
+system.boundary_condition(Field.A, "box", [0.0, 0.0, 0.0])
+system.body_load(Field.JS, "coil", [0.0, 0.0, 1e6])  # the coil's source current density
+system.step(1.0, static=True)                   # one static step (transients: step(t) again; harmonic(f))
+system.write("coil")                            # ParaView / VisIt (MFEM data collection)
 ```
 
-Materials are plain objects given by the script (`pytec3d.materials`: `Material` - domain, properties, nonlinear laws -
-and `Coil` - with its current direction, one vector or one per element, computed by `coil_direction` for any shape).
-The model files hold the mesh (its attributes, boundary elements and attribute sets) and the element arrays: one MFEM
-data collection (VisIt / GLVis open it). ANSYS `.cdb`, VTU and Gmsh meshes are converted to it (`python -m pytec3d.convert mesh.cdb`:
-the mesh, the materials, the element components). The formulations are named (`pytec3d.formulations`: `AV`, `TPhi`,
-`ReducedPhi`), the steps take time schemes and the analysis data time histories (`pytec3d.transient`). The
-select-then-act functions of `pytec3d.selection` remain as a thin layer (the benchmark macros).
+Materials are plain objects (`Material`: domain, properties, nonlinear laws; `StrandedCoil`: its current direction
+solved from its shape). ANSYS `.cdb`, VTU and Gmsh meshes are converted to MFEM meshes
+(`python -m pytec3d.convert mesh.cdb`). Selections (`Model.select`, combined with `|`, `&`, `-`) are the targets of
+the commands; conditions and loads are on attribute sets, as in MFEM.
 
 ## Installation
 
