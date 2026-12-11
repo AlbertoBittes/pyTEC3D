@@ -52,21 +52,16 @@ def quarter(entry=None, exit=None, cut=None, periodic=False):
 
 @pytest.mark.parametrize("keywords", [{"entry": "in", "exit": "out"}, {"cut": "cut", "periodic": True}])
 def test_computed_coil_direction(keywords):
-    """The electrokinetic solve gives the toroidal direction (at the element centres, on this mesh; MFEM's centres: a
-    periodic mesh's elements at the seam have the master vertices)."""
+    """The electrokinetic solve gives the toroidal direction at the quadrature points (a function of the position)."""
     system = quarter(**keywords)
-    coil = system.model.select(attribute=COIL)
-    centre = mfem.Vector()
-    x = np.zeros((len(coil), 3))
-    for k, e in enumerate(coil.indices):
-        system.model.mesh.GetElementCenter(int(e), centre)
-        x[k] = centre.GetDataArray()
+    inside = system.model._attributes[system._point_element] == COIL
+    x = system._X[inside]
     azimuthal = np.stack([-x[:, 1], x[:, 0], np.zeros(len(x))], axis=1) / np.hypot(x[:, 0], x[:, 1])[:, None]
-    t = system._direction[coil.mask]
+    t = system._direction[inside]
     worst = MPI.COMM_WORLD.allreduce(float(np.abs(np.einsum("ni,ni->n", t, azimuthal) - 1.0).max(initial=0.0)),
                                      op=MPI.MAX)
-    assert worst < 1e-8
-    assert np.allclose(system._direction[~coil.mask], 0.0)
+    assert worst < 1e-7   # (the solve's tolerance: 1.2e-8 at the points of the periodic seam)
+    assert np.allclose(system._direction[~inside], 0.0)
 
 
 def test_coil_direction_errors():

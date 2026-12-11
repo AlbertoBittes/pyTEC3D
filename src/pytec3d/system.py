@@ -220,16 +220,6 @@ class LinearSystem:
         self._kernels: dict[bytes, list] = {}
         self._cache: Any = None
 
-        # ---- the stranded coils' current directions: 3D solved from their shapes (by every new system: after a
-        # refinement too), 2D out of plane
-        coils = [a for a in self._attributes if self._domain[a] == Domain.STRANDED_COIL]
-        self._directed = set(coils) if mesh.Dimension() == 3 else set()
-        #: The current direction in each local element of the 3D stranded coils (zero elsewhere).
-        self._direction = np.zeros((mesh.GetNE(), 3))
-        for a in self._directed:
-            m = model.materials[a]
-            self._direction += coil_direction(model, a, m.entry, m.exit, m.cut)
-
         # ---- the laws (a NonlinearSystem's), the material values of the coefficients (by attribute)
         #: The nonlinear laws by attribute (a LinearSystem: none).
         self._laws: dict[int, list[Any]] = self._find_laws()
@@ -247,6 +237,16 @@ class LinearSystem:
 
         # ---- the quadrature points (the point coefficients), the forms (the tangent forms with laws)
         self._quadrature()
+
+        # ---- the stranded coils' current directions at the points: 3D solved from their shapes unless the material
+        # gives ``T`` (a vector, or a function of the points) - by every new system: after a refinement too
+        coils = [a for a in self._attributes if self._domain[a] == Domain.STRANDED_COIL]
+        self._directed = {a for a in coils if mesh.Dimension() == 3 and "T" not in model.materials[a].properties}
+        #: The current direction at each quadrature point of the 3D stranded coils it is solved for (zero elsewhere).
+        self._direction = np.zeros((len(self._X), 3))
+        for a in sorted(self._directed):
+            m = model.materials[a]
+            self._direction += coil_direction(model, a, m.entry, m.exit, m.cut, self._qf, self._point_element)
         #: The properties given as functions of the points, at the quadrature points: (attribute, name) -> values.
         self._at_x: dict[tuple, np.ndarray] = {}
         self.forms: dict[tuple, Any] = {}
@@ -1579,7 +1579,7 @@ class LinearSystem:
                     self._at_x[key][at] = values
                 p[name] = self._at_x[key][idx]
         if a in self._directed:
-            p["T"] = self._direction[self._point_element[idx]]
+            p["T"] = self._direction[idx]
         laws = self._laws.get(a, [])
         replaced = {n for law in laws for n in (law.coefficient, law.coefficient + "_t")}
         for name in replaced:

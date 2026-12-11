@@ -11,8 +11,9 @@ Unit conductivity in the coil, insulated on its surface (natural condition), H1 
   = 0`` (u fixed at one DOF): divergence free, circulating, crossing S along its normals (the source term of a cut, as
   the T-phi cut layers).
 
-The direction of each element is ``j`` at its centre, normalised. (Not discretely solenoidal: the edge A
-formulations, gauge-free, need their sources orthogonal to the discrete gradients - an open point of the solve.)
+The direction is ``j`` at the system's quadrature points, normalised: a function of the position (not one value per
+element). (Not discretely solenoidal: the edge A formulations, gauge-free, project their sources off the discrete
+gradients; the coil sources through T0 are orthogonal to them exactly.)
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ import numpy as np
 from .errors import ModelError
 
 
-def coil_direction(model: Any, material: int, entry: str | None = None, exit: str | None = None,
-                   cut: str | None = None) -> np.ndarray:
+def coil_direction(model: Any, material: int, entry: str | None, exit: str | None, cut: str | None,
+                   at_points: Any, point_element: np.ndarray) -> np.ndarray:
     """The current direction of a 3D stranded coil from its shape: between two electrodes (``entry``, ``exit``) of an
     open coil, or around a closed one through a cut (``cut``) - boundary attribute sets of the mesh (boundary elements
     the user generated and named: Model.generate_boundary, add_set). Collective.
@@ -38,13 +39,15 @@ def coil_direction(model: Any, material: int, entry: str | None = None, exit: st
         exit: The boundary attribute set of the faces where it leaves.
         cut: The boundary attribute set of a cut of a closed coil's section (the current crosses it along its
             normals).
+        at_points: A coefficient's values at the system's quadrature points: f(coefficient, vdim) -> (points, vdim).
+        point_element: The local element of each point.
 
     Returns:
-        Shape (local elements, 3): the unit direction in each element of the coil, zero elsewhere.
+        Shape (points, 3): the unit direction at each quadrature point of the coil, zero elsewhere.
 
     Raises:
         ModelError: If neither electrodes nor a cut are given, a set or its attributes are missing, or the direction
-            vanishes in an element.
+            vanishes at a point.
     """
     from ._mfem import MPI
     if (cut is None) == (entry is None or exit is None):
@@ -62,7 +65,7 @@ def coil_direction(model: Any, material: int, entry: str | None = None, exit: st
     n = int(attributes.max()) if attributes.size else 0
     c = SimpleNamespace(model=model, mesh=mesh, comm=mesh.GetComm(), keep=[], attributes=attributes,
                         n_attributes=mesh.GetComm().allreduce(n, op=MPI.MAX), material=int(material), entry=entry,
-                        exit=exit, cut=cut)
+                        exit=exit, cut=cut, at_points=at_points, point_element=point_element)
     return _solve(c)
 
 
@@ -149,7 +152,7 @@ def _solve_poisson(c: Any, fes: Any, a: Any, b: Any, fixed: np.ndarray, values: 
     return x
 
 def _solve(c: Any) -> np.ndarray:
-    """The unit direction of each local element (the electrokinetic solve)."""
+    """The unit direction at each quadrature point (the electrokinetic solve)."""
     from ._mfem import MPI, mfem, true_dofs
     mesh, comm = c.mesh, c.comm
     if mesh.Dimension() != 3:
@@ -183,24 +186,20 @@ def _solve(c: Any) -> np.ndarray:
     a.AddDomainIntegrator(mfem.DiffusionIntegrator(sigma))
     a.Assemble()
     x = _solve_poisson(c, fes, a, b, fixed, u_true)
-    # j = -(grad u + chi grad zeta) at the element centres (L2 of order 0)
-    l2 = _space(c, mfem.L2_FECollection(0, 3), 3)
-    j = _gridfunction(c, l2)
-    j.ProjectCoefficient(mfem.GradientGridFunctionCoefficient(x))
-    values = -np.asarray(j.GetDataArray()).reshape(-1, 3).copy()
+    # j = -(grad u + chi grad zeta) at the quadrature points
+    values = -c.at_points(mfem.GradientGridFunctionCoefficient(x), 3)
     if zeta is not None:
-        g = _gridfunction(c, l2)
-        g.ProjectCoefficient(mfem.GradientGridFunctionCoefficient(zeta))
-        values -= chi_values[:, None] * np.asarray(g.GetDataArray()).reshape(-1, 3)
+        values -= chi_values[c.point_element, None] * c.at_points(mfem.GradientGridFunctionCoefficient(zeta), 3)
     del keep
-    values[~coil] = 0.0
+    inside = coil[c.point_element]
+    values[~inside] = 0.0
     norm = np.linalg.norm(values, axis=1)
-    scale = comm.allreduce(float(norm[coil].max()) if coil.any() else 0.0, op=MPI.MAX)
-    weak = coil & (norm <= 1e-8 * scale)
+    scale = comm.allreduce(float(norm[inside].max()) if inside.any() else 0.0, op=MPI.MAX)
+    weak = inside & (norm <= 1e-8 * scale)
     if comm.allreduce(int(weak.sum())) or scale == 0.0:
-        raise ModelError(f"MATERIAL {c.material}: the computed current direction vanishes in some elements "
+        raise ModelError(f"MATERIAL {c.material}: the computed current direction vanishes at some points "
                          f"(electrodes or cut not spanning the coil?)")
-    values[coil] /= norm[coil, None]
+    values[inside] /= norm[inside, None]
     return values
 
 def _cut_source(c: Any, fes: Any, coil: np.ndarray) -> tuple[Any, np.ndarray]:

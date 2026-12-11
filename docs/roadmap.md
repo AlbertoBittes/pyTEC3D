@@ -1006,3 +1006,7 @@ partial assembly for large ND problems.
   assemble, the loads and conditions, step, harmonic, adapt) catch them through sys.unraisablehook (numba's only) and
   raise a ModelError after the call, on every rank (an allreduce: a function failing on one rank's points stops all).
   Test: test_a_failing_function_raises.
+* **Coil directions at the quadrature points** (user: currents as functions of the position): the electrokinetic
+  solve's current -(grad u + chi grad zeta) evaluated at the system's points (was: at the element centres, one value
+  per element), normalised; a 3D StrandedCoil whose material gives ``T`` (a vector or f(x)) skips the solve. Both
+  suites unchanged within tolerance.
