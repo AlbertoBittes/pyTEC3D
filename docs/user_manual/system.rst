@@ -93,8 +93,9 @@ Class attributes, changed on the instance:
    :widths: 35 65
 
    * - ``rel_tol`` (1e-8), ``max_iter`` (2000)
-     - the linear solves: CG with AMS (edge fields) or BoomerAMG (H1) for one field; FGMRES with the block diagonal
-       preconditioner by field otherwise (the dense block of the scalars and the circuit inverted exactly)
+     - the linear solves: CG with AMS (edge fields) or BoomerAMG (H1) for one field; FGMRES with the block lower-triangular
+       preconditioner by field otherwise (the diagonal blocks as for one field, the couplings to the earlier fields
+       through the matrix) (the dense block of the scalars and the circuit inverted exactly)
    * - ``max_bisections`` (0)
      - transient steps halved on a failed solve
    * - ``newton_rel_tol`` (1e-10), ``newton_abs_tol`` (0), ``newton_max_iter`` (20), ``line_search`` (0)

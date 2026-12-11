@@ -987,3 +987,8 @@ partial assembly for large ND problems.
   law one at each iteration, the operator their sum; a form whose point coefficients did not change (the values
   written only where they differ, gathered over the ranks) is not reassembled. magnet_bh assembly 12.4 -> 9.8 s;
   formulations suite 1668 -> 1222 s with the 1e-8 tolerance.
+* **Block lower-triangular preconditioner by field** (user: formulation-independent): FGMRES of a multi-field system
+  preconditioned by z_i = P_i^-1 (r_i - (A z)_i) over the fields in order (the diagonal blocks' AMS / BoomerAMG /
+  dense inverse as before, the couplings to the earlier fields through the matrix: one product with A per field after
+  the first), no knowledge of the formulation. eddy_sphere m = 16 at 1e-8: A-V 96 -> 67, T-phi 269 -> 151 iterations
+  (10.8 / 10.7 s; main 11.6 / 8.8). Both suites 1385 -> 1302 s.
