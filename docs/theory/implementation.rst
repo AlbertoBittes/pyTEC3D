@@ -78,8 +78,9 @@ the step. A LinearSystem keeps its step matrix and preconditioner while the sche
 not change; a transient step starts from the extrapolated state. A step whose solve fails may be halved
 (``max_bisections``). The time-harmonic solve (``harmonic``) solves :math:`(\mathbf{K}-\omega^2\mathbf{M}+j\omega
 \mathbf{C})\,\mathbf{U}=\mathbf{F}` in its real form :math:`\begin{bmatrix}\mathbf{K}' & -\omega\mathbf{C}\\
-\omega\mathbf{C} & \mathbf{K}'\end{bmatrix}` (:math:`\mathbf{K}' = \mathbf{K}-\omega^2\mathbf{M}`) by FGMRES with a
-block-diagonal preconditioner.
+\omega\mathbf{C} & \mathbf{K}'\end{bmatrix}` (:math:`\mathbf{K}' = \mathbf{K}-\omega^2\mathbf{M}`; MFEM's
+``ComplexHypreParMatrix``) by FGMRES with the block-diagonal preconditioner :math:`\mathrm{diag}(\mathbf{P},
+\mathbf{P})`, :math:`\mathbf{P}` the system's preconditioner of :math:`\mathbf{K}'+\omega\mathbf{C}`.
 
 Linear solvers
 ~~~~~~~~~~~~~~
@@ -88,7 +89,8 @@ The step matrix is one ``HypreParMatrix`` of the blocks (MFEM's ``HypreParMatrix
 solved by CG with hypre's [Falgout2002]_ preconditioner of its space: BoomerAMG (H1; the systems options for a vector
 H1 field), AMS (ND: the auxiliary-space AMG of the curl-curl operator and its gradient kernel) [HiptmairXu2007]_
 [KolevVassilevski2009]_, ADS (RT in 3D; AMS in 2D). Several fields, or a dense block, are solved by FGMRES
-[SaadSchultz1986]_ with the block-diagonal preconditioner of those, the dense block inverted exactly. A singular edge
+[SaadSchultz1986]_ with MFEM's block lower-triangular preconditioner of those (the fields in order, the couplings to
+the earlier fields through the matrix), the dense block inverted exactly. A singular edge
 system (a curl-curl in non-conducting regions, no gauge) has its right-hand side made orthogonal to the discrete
 gradients of its kernel, and its solution is defined up to them: the fields (B, E, J) are not.
 
