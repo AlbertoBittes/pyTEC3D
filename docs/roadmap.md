@@ -1010,3 +1010,23 @@ partial assembly for large ND problems.
   solve's current -(grad u + chi grad zeta) evaluated at the system's points (was: at the element centres, one value
   per element), normalised; a 3D StrandedCoil whose material gives ``T`` (a vector or f(x)) skips the solve. Both
   suites unchanged within tolerance.
+
+### Coil and stranded-conductor sources through T0 (2026-12-11, user; in progress)
+
+* **One current density per source**, at the quadrature points: a stranded coil's per unit current, (N/S) t(x) (t
+  the electrokinetic direction or the material's ``T``); a stranded conductor's given J(x, t) (its body load).
+* **Formulation flag** ``t0``: the currents enter directly (J(x), I (N/S) t(x): today's terms) or through their source
+  field T0 (curl T0 = J, solved on the whole mesh, _source_field). Mandatory in T-phi (its stranded coils and
+  conductors have no other way in), optional in AV and ReducedPhi (default off). The system stays formulation-free:
+  a current with T0 enters through the formulation's **carrier** (the DofField.carrier mechanism of ICUT: T in
+  T-phi, Hs in ReducedPhi; a coil's ICOIL carried with P = T0 per unit current, a stranded conductor's load carried
+  with a fixed value), or, in a formulation that names an integrator for it (AV), as curl T0 in place of J.
+* **Walls of T0**: n x T0 = 0 where H x n = 0 (the formulation names the field whose boundary conditions mean it:
+  PHI in T-phi and ReducedPhi), free elsewhere (B.n = 0 walls: forcing n x T0 = 0 there can make Ampere impossible -
+  a wall whose loops link the coil: the sector with the axis cut out lost 2/3 of the field). AV: free everywhere.
+  Computed at the first step (the boundary conditions are known then), again when the set of fixed walls changes.
+* **Checked** (scratch, ring coil): with free walls T0 and the direct source converge to the same field, the
+  difference h^2 (conforming ring: energy -2.6 %, -0.6 %, -0.16 % over three refinements; staircase ring -9.7 %,
+  -2.4 %, -0.6 %); curl T0 = J to 4e-13 when J is a discrete curl. With n x T0 = 0 on B.n = 0 walls: wrong.
+* No ampere-turns check (user). Open: T0 lives on the whole mesh - with many coils, a column per coil, reassembled
+  with the laws in T-phi (a confining layer later if it matters).
