@@ -25,6 +25,8 @@ with phase timers on the pymfem side.
   (117k DOFs), where main's "order 2" (`option2 = 2`) is a first-order Nedelec A with quadratic V and geometry (20k
   DOFs). Not the same discretization: see the scaling table.
 * Main's direct solver (MUMPS) makes every step one factorization reuse; pymfem-api is iterative only.
+* **A 1.1 M-DOF transient** (coil_core, A-V order 1, same mesh and DOFs): pymfem-api is **1.5x faster** than main
+  (1.7x per step), with twice the memory.
 
 ### Whole cases (validation runs, 2026-12-10)
 
@@ -125,6 +127,26 @@ FGMRES iterations of the first step, m = 8: **1,625 at 1e-10, 8 at 1e-6** (then 
 preconditioner (AMS on A, BoomerAMG on V) of the gauge-free A-V system reaches ~1e-7 quickly and then stagnates. The
 order-2 AV takes 1,323 iterations in its first step at 1e-10, ~0.15 s each (AMS on a second-order Nedelec space):
 this is the "3D AV order 2 is slow" of the earlier sessions.
+
+### A realistic transient at 1.1 M DOFs: coil_core, A-V order 1 (2026-12-11)
+
+The formulations suite's coil_core (a square solenoid ramped around a conducting core, 10 backward Euler steps) on
+the same O-grid refined to dx = 1/15, dz = 0.1 (356k hexahedra), A-V of the first order in both codes: main 0.7.0
+(`AVA3D_edge`, `option2 = 1`, tree gauge, MUMPS LDL^T; its benchmark driver) and pymfem-api (`AV(order=1)`, CG +
+AMS, rel_tol 1e-8; the suite's macro, `snap_full` of 2026-12-11). Both serial, single-threaded, one after the other on
+the shared machine (load ~98 on 96 cores by other users: the ratios count, not the seconds).
+
+| | main | pymfem-api |
+|---|---:|---:|
+| A DOFs | 1,101,464 | 1,101,464 |
+| set-up and first step | 73 s (factorization) | 57 s (9.6 s set-up, 47 s step: AMS set-up, kernel) |
+| each later step | 12.8 - 13.5 s | 7.1 - 8.1 s (7 - 9 CG iterations) |
+| 10 steps from the solver session / system | 200 s | 134 s |
+| peak memory | 12.7 GB | 24.0 GB |
+
+The cell means of B and of Jt in the core agree to better than 5e-6 at every step. At this size pymfem-api is
+**1.5x faster** overall and **1.7x per step**; it takes twice the memory (the matrices of every form kept, the
+operators to the points, the output fields).
 
 ## 2. Key behavioural differences
 

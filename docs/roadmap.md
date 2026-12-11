@@ -17,6 +17,7 @@ Since then (2026-12-10 / 11) there are:
 * loads that follow the lists;
 * coil directions at the quadrature points;
 * T0 sources;
+* A*-A (`AStar`), a phase per load in the harmonic, transient adaptivity, the run log file;
 * MFEM classes in place of our own (user, standing rule: "use as much as possible already existing mfem stuff, even
   if you have to adapt a bit what you do").
 
@@ -32,7 +33,9 @@ measurements behind the choices) is in git: the previous roadmap and the transit
   attribute: attribute = material = domain) and `comm`.
   - Methods: `read` / `write` (MFEM `.mesh` only: attributes, boundary elements, attribute sets), `select`,
     `set_attribute`, `add_set` / `sets` (MFEM attribute sets), `generate_boundary`, `make_periodic` (MFEM's
-    `MakePeriodic` with the vertex mapping of a `PeriodicBoundary`), `refine` (MFEM `GeneralRefinement`).
+    `MakePeriodic` with the vertex mapping of a `PeriodicBoundary`; the periodic harmonic solve is verified),
+    `refine` (MFEM `GeneralRefinement`).
+  - Curved meshes (MFEM nodes of order 2 / 3, isoparametric) are supported: the curved patch tests are exact.
   - Mesh conversion: `python -m pytec3d.convert` (ANSYS .cdb, VTU, Gmsh -> .mesh).
 * `Selection`: entities of one kind (elements, boundary elements, vertices) by a rule on the model, made by
   `model.select(attribute=, where=, nearest=, kind=)`.
@@ -67,8 +70,9 @@ measurements behind the choices) is in git: the previous roadmap and the transit
 * `optional` properties;
 * `t0` / `t0_walls`.
 
-The built-in formulations are `AV(dim, axisymmetric, time_integrated, order, t0)`, `TPhi(dim, axisymmetric, order)`
-(3D: t0 always) and `ReducedPhi(order, t0)`. A user derives their own.
+The built-in formulations are `AV(dim, axisymmetric, time_integrated, order, t0)`, `AStar(order, t0)` (A*-A: AV
+without V, A* = A + grad of the time integral of V; the same B, E, J as AV), `TPhi(dim, axisymmetric, order)` (3D: t0
+always) and `ReducedPhi(order, t0)`. A user derives their own.
 
 ### The system
 
@@ -128,7 +132,8 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   - the right-hand side, the Newton residual and the dense rows and columns projected M-orthogonally off them;
   - one gradient left out when all are in the kernel;
   - the harmonic keeps only the vectors free in K' and C apart.
-* Preconditioners by space: ND `HypreAMS` (`TripleProductOperator(P, AMS, P^T)` on a field's active DOFs), RT
+* Preconditioners by space: ND `HypreAMS` (`TripleProductOperator(P, AMS, P^T)` on a field's active DOFs; singular
+  unless a mass term covers the field's whole domain, else its diagonal scaled by 1 + 1e-4), RT
   `HypreADS` (3D), H1 / L2 `HypreBoomerAMG`, the dense block `DenseMatrixInverse` (rank 0).
   - One field: CG.
   - Several: FGMRES with `BlockLowerTriangularPreconditioner`.
@@ -146,7 +151,10 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   `BlockDiagonalPreconditioner` diag(P, P).
   - The phasors are kept per frequency.
   - The state is set at the phase, so every reading works.
-  - Loads are amplitudes at phase 0.
+  - A constant load, condition or circuit source is a phasor at phase 0; one given as a function of time is its
+    waveform, a constant plus a sinusoid at the frequency: F = q(t) - j (q(t+T/4) - (q(t) + q(t+T/2)) / 2), from
+    the right-hand side and essential values made at three times. A body load carried through T0 has no phase
+    (an error: drive the coil from a circuit source).
 
 ### Outputs
 
@@ -159,20 +167,27 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
 
 ### Adaptivity
 
-`adapt(fraction, tolerance, field)`: a Zienkiewicz-Zhu estimate.
+`adapt(fraction, tolerance, field, coarsen)`: a Zienkiewicz-Zhu estimate, refinement and coarsening.
 
 * eta_e = || F - P F ||_e, P the global L2 projection on continuous H1 (ParBilinearForm mass, CG + Jacobi).
-* Threshold marking, `Model.refine`, the system made again in place.
-* The loads, conditions and state are applied again by the user's loop.
+* Threshold marking, `Model.refine`; `coarsen`: MFEM `DerefineByError` with the indicator carried to the children
+  (an order-0 L2 grid function); `Rebalance` on a distributed non-conforming mesh.
+* The system is made again in place with its loads and conditions; the time and the state are carried (MFEM's space
+  updates, then the true DOFs on the new spaces, inactive DOFs zero), so a transient goes on. Tested with A-V; T-phi
+  see open point 4.
 
 ### Around the code
 
-* Logging as on main (`PYTEC3D_LOG_LEVEL`).
+* Logging as on main (`PYTEC3D_LOG_LEVEL`, `set_log_level`); `set_log_file(path)` also writes it to a file with
+  the run's wall time and warning / error counts at exit.
 * Tests: `tests/`, serial and 2 ranks.
 * Docs: user manual and theory manual on the current API; the formulations page generated.
 * conda recipe: Linux + Windows; Windows untested.
 * Benchmarks (pyTEC3D_APDL_benchmarks, branch pymfem-api): simple suite 26/26 and formulations suite 28/28 (with
-  closed_core's t0 variants). The ITER suite is not portable.
+  closed_core's t0 variants, the AA3D_edge variants of ring and eddy_sphere, the PHI3D_nodal curved and high-order
+  patch tests). The sphere_coil_3D* fields stay reported, not asserted: the e_theta Js of the faceted coarse ring
+  is not divergence free, and neither code converges in order on that mesh (re-checked 2026-12-11). The ITER suite
+  is not ported (user: not for now).
 
 ## 2. Decisions to review
 
@@ -185,8 +200,9 @@ These were taken autonomously and are still live. The user's own decisions are n
 2. **Circuit source**: `Circuit.source(nodes, voltage=, current=)` switched by `set_voltage` / `set_current`. Its
    current is the one it delivers out of node a.
 3. **Time schemes stay ours**, not MFEM's ODESolver; see section 3.
-4. **Harmonic**: loads are real amplitudes (phase 0), the state is put at a phase angle, and a result's phasor is
-   q(0) - j q(pi/2). There is no phase per load (open point).
+4. **Harmonic**: the state is put at a phase angle and a result's phasor is q(0) - j q(pi/2). A load's phase comes
+   from its value as a function of time (its waveform), not from a complex amplitude: no new API, the same loads
+   in the transient and the harmonic.
 5. **Law slope** by forward difference (h = 1e-6 s; the secant slope at 0), isotropic tangent.
 6. **Boundary fluxes and body loads on attribute sets by name**, like the boundary conditions (the user decided those
    for the conditions).
@@ -201,7 +217,8 @@ These were taken autonomously and are still live. The user's own decisions are n
     - the SOURCES unknown for carried fixed loads;
     - t0 off by default in AV and ReducedPhi.
 11. **Cut layers**: ICUT carried by T with P = G zeta on all the layer's DOFs, T's own DOFs on the conductors only.
-12. **adapt** remakes the system in place and transfers nothing; static loops only.
+12. **adapt** remakes the system in place and carries the loads, the time and the state; `coarsen` is a fraction of
+    the largest indicator, like `fraction`.
 13. **Outputs are zero where the formulation has no term.**
 14. **Linear tolerance 1e-8** (relative to the right-hand side; `rel_tol`); exactness tests set 1e-12.
 
@@ -245,26 +262,32 @@ halvings, 26 iterations); that is a setting, not a defect.
 
 Possible defects (to investigate):
 
-1. **norris_wire** Q / Norris 1.28 / 1.19 (pymfem-api 2026-11-26: 1.22 / 1.11). Bisect pymfem-api -> api-minimal.
-2. **T-phi harmonic**: a coil fixed to 1 A vs the same current from a circuit source gives plate losses 5e-4 apart
+1. **T-phi harmonic**: a coil fixed to 1 A vs the same current from a circuit source gives plate losses 5e-4 apart
    (A-V: identical). Is it the kernel projection of the dense column?
-3. **Coil direction**: an intermittent "direction vanishes" failure and an overflow warning at
+2. **Coil direction**: an intermittent "direction vanishes" failure and an overflow warning at
    `_coil_direction.py:236`, seen only under the suites' parallel load.
+3. **A-V with a pointwise Js** f(x, t) on coil_core (conducting core, V): FGMRES stalls at 4e-4 relative residual;
+   the cell values of the same Js converge, and so does the same Js with the core of air.
+4. **T-phi gradient kernel on deep non-conforming meshes**: the per-vertex detection misses kernel vectors that are
+   combinations (3 of 223 on the adaptivity test's mesh: individual uu / r up to 0.4). A solved state keeps the
+   right-hand side consistent with them; a state carried by `adapt` does not, and the next step stalls. A-V is
+   not affected.
 
 Performance:
 
-4. **Higher order**: AMS on second-order Nedelec is costly per iteration. Try MFEM `LORSolver` or p-multigrid.
-5. **Outputs at every step**: all output fields are computed even when nothing reads them. Compute on demand.
-6. Partial assembly (needs matrix-free preconditioners first).
+5. **Higher order** (measured 2026-12-11, curl-curl + mass, hexahedra / tetrahedra): AMS on the high-order matrix
+   keeps its iterations up to order 4 (11-15 on hexahedra, 14-20 on tetrahedra). MFEM's LOR-AMS gives the same
+   iterations on hexahedra (it needs the GLL Nedelec basis) and crashes on tetrahedra (ND LOR: tensor elements
+   only). The cost is the high-order matrix itself (about 1 s per iteration at order 4, 105k DOFs): partial
+   assembly with LOR on hexahedra is the route (for later).
+6. **Threading**: MFEM is built with OpenMP, but that serves only partial assembly and device kernels; conda-forge's
+   hypre 3.2 has no OpenMP. Threads now reach only MUMPS's BLAS and numba. Threaded AMG needs a hypre built with
+   OpenMP (an output of our recipe; MSYS2's has it) and a thread setting.
+7. Partial assembly (needs matrix-free preconditioners first; for later).
 
 Features:
 
-7. **Phase per load** in the harmonic (complex amplitudes in the loads and the circuit sources), for a full global
-   circuit representation.
-8. **Transient adaptivity**: carry the state through `Model.refine(gridfunctions=)` (MFEM's `Update`) in `adapt`.
-9. Periodicity as DOF constraints (sector meshes with elements on the axis touching both cuts); anti-periodicity.
-10. Laws: exact slopes; anisotropic base tensors scaled, not replaced; a non-symmetric nu in the axisymmetric A_z
-    directional derivative.
-11. Features of main not ported: A*-A (and with it coil_astar), the tree gauge, restart and solver states, the run log
-    + steps CSV, OpenMP, the plasma equilibrium / evolution (and with it the ITER suite).
-12. A system on a sub-communicator: `_hypre` sizes over COMM_WORLD.
+8. Laws: exact slopes; anisotropic base tensors scaled, not replaced; a non-symmetric nu in the axisymmetric A_z
+   directional derivative.
+9. From main, not now: restart and solver states. Not ported by decision: the tree gauge (the iterative solvers
+   work at any order), the plasma equilibrium / evolution and the ITER suite.
