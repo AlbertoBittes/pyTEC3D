@@ -302,20 +302,37 @@ class LinearSystem:
                 self._add(form, integ, coefficient, on)
         self.operators: dict[tuple, Any] = {}
         # ---- the output fields: per field of the formulation an L2 grid function of the order (3 components; the
-        # coil densities 1), filled by every step: its values at the points (a QuadratureFunction), L2-projected
-        # element by element by a matrix made once (_projector)
+        # coil densities 1), filled by every step: its values at the points (a QuadratureFunction), L2-projected by
+        # MFEM - QuadratureLFIntegrator, the inverse of the L2 mass (InverseIntegrator, block diagonal; the same rule)
         dim = mesh.Dimension()
         self._kept.append(mfem.L2_FECollection(self.order, dim))
         l2 = {k: mfem.ParFiniteElementSpace(mesh, self._kept[-1], k, mfem.Ordering.byVDIM) for k in (1, 3)}
         self._l2_output = l2[1]
         self._kept += list(l2.values())
-        self._projection = self._projector(l2[1])
+        self._inverse_mass = {}
+        for k, space in l2.items():
+            integ = mfem.MassIntegrator() if k == 1 else mfem.VectorMassIntegrator()
+            if k > 1:
+                integ.SetVDim(k)   # (3 components on a 2D mesh too)
+            inner = Native.geometry_rule(integ, self._qorder)
+            mass = mfem.ParBilinearForm(space)
+            mass.AddDomainIntegrator(mfem.InverseIntegrator(inner, 0))
+            mass.Assemble()
+            mass.Finalize()
+            self._inverse_mass[k] = mass.SpMat()
+            self._kept += [integ, inner, mass]
         #: The output fields of the formulation (B, H, E, Jt, ...): L2 grid functions, set by every step.
         self.outputs: dict[Any, Any] = {}
         self._output_parts: dict[Any, Any] = {}
+        self._output_forms: dict[Any, Any] = {}
         for field in f.outputs:
             k = 1 if field in f.scalar_outputs else 3
-            self._output_parts[field] = mfem.QuadratureFunction(self._qs, k)
+            qf = self._output_parts[field] = mfem.QuadratureFunction(self._qs, k)
+            c = mfem.QuadratureFunctionCoefficient(qf) if k == 1 else mfem.VectorQuadratureFunctionCoefficient(qf)
+            lf = mfem.ParLinearForm(l2[k])
+            lf.AddDomainIntegrator(mfem.QuadratureLFIntegrator(c) if k == 1 else mfem.VectorQuadratureLFIntegrator(c))
+            self._output_forms[field] = (lf, self._inverse_mass[k])
+            self._kept.append(c)
             self.outputs[field] = mfem.ParGridFunction(l2[k])
             self.outputs[field].Assign(0.0)
         self._collections: dict[str, Any] = {}
@@ -1925,7 +1942,9 @@ class LinearSystem:
                     if self._domain[a] == Domain.STRANDED_CONDUCTOR and self._domain[a] not in terms and a in points:
                         idx = points[a][0]
                         data[idx, -values.shape[1]:] += values[idx]   # (2D: the out-of-plane component)
-            gf.Assign(np.ascontiguousarray(self._projection @ data).ravel())   # (byVDIM: DOF-major)
+            lf, inverse_mass = self._output_forms[field]
+            lf.Assemble()
+            inverse_mass.Mult(lf, gf)
 
     # ---- the operators of the points: made once (NumPy), then a product per evaluation (as main's)
 
@@ -2021,34 +2040,6 @@ class LinearSystem:
             w[points] = np.array([rule.IntPoint(k).weight for k in range(rule.GetNPoints())]) * \
                 np.abs(self._jacobian(g)[1])
         return w
-
-    def _projector(self, l2: Any) -> Any:
-        """The L2 projection, element by element, of values at the quadrature points onto a scalar L2 space: the sparse
-        matrix (local L2 DOFs x points) of the blocks M_e^-1 phi^T diag(W_e), phi the basis at the rule's points, W_e
-        their weights times |J|, M_e = phi^T diag(W_e) phi (the same rule). Made once, NumPy per element geometry."""
-        from scipy.sparse import csr_matrix
-        ne, geometry, weights = self.model.mesh.GetNE(), self._geometry, self._weights()
-        q_start = np.concatenate([[0], np.cumsum(np.bincount(self._point_element, minlength=ne))])
-        d_count = np.fromiter((l2.GetFE(e).GetDof() for e in range(ne)), np.int64, ne)
-        d_start = np.concatenate([[0], np.cumsum(d_count)])
-        rows, cols, vals = [], [], []
-        for g in np.unique(geometry).tolist():
-            elems = np.flatnonzero(geometry == g)
-            rule, fe = mfem.IntRules.Get(g, self._qorder), l2.GetFE(int(elems[0]))
-            nq, nd = rule.GetNPoints(), fe.GetDof()
-            phi, shape = np.zeros((nq, nd)), mfem.Vector(nd)
-            for k in range(nq):
-                fe.CalcShape(rule.IntPoint(k), shape)
-                phi[k] = shape.GetDataArray()
-            points = q_start[elems][:, None] + np.arange(nq)
-            W = weights[points]
-            blocks = np.linalg.solve(np.einsum("qi,nq,qj->nij", phi, W, phi), phi.T[None] * W[:, None, :])
-            rows.append(np.broadcast_to((d_start[elems][:, None] + np.arange(nd))[:, :, None], blocks.shape).ravel())
-            cols.append(np.broadcast_to(points[:, None, :], blocks.shape).ravel())
-            vals.append(blocks.ravel())
-        cat = (lambda parts: np.concatenate(parts)) if rows else (lambda parts: np.zeros(0))
-        return csr_matrix((cat(vals), (cat(rows).astype(np.int64), cat(cols).astype(np.int64))),
-                          shape=(l2.GetVSize(), len(self._point_element)))
 
 
 def _table(rule: Any, n: int, m: int, fill: Any) -> np.ndarray:

@@ -1084,6 +1084,11 @@ partial assembly for large ND problems.
   the inactive rows: essential, their residual zero), in place of _Subspace; the AMS setup on P^T G Q stays ours
   (hypre needs the restricted gradient and vertex coordinates; MFEM has no restricted-AMS class). As CG's
   preconditioner (a Solver): a one-block ``BlockDiagonalPreconditioner``.
+* The output fields' L2 projection: ``QuadratureLFIntegrator`` / ``VectorQuadratureLFIntegrator`` of the points'
+  values and the inverse L2 mass (``InverseIntegrator``, block diagonal, the same rule), in place of the NumPy/SciPy
+  element-by-element matrix (VectorMassIntegrator with SetVDim(3): 3 components on 2D meshes too); identical to
+  round-off; suites 26/26, 28/28. closed_core: TPHI3D_edge_t0, PHI3D_nodal_t0 (and _nonlinear) within 2.5 % of A,
+  TPHI3D_edge_t0 = PHI3D_nodal_t0 exactly.
 * Kept, with reasons:
   - the gradient-kernel projection (_kernel/_project): MFEM's own (miniapps/common DivergenceFreeProjector, tesla /
     volta) is the same M-orthogonal projection and PyMFEM does not wrap it; hypre AMS's SetSingularProblem still needs
