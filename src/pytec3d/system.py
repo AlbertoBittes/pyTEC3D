@@ -18,8 +18,9 @@ The constructor distributes a serial model (MFEM's partitioning) and builds:
   ParLinearForm for F, per instance a ParLinearForm for a scalar's row or column (on the mesh field's space) or for the
   integral of scalar x scalar (on L2 of order 0);
 * ``boundary_conditions``, ``boundary_fluxes``, ``vertex_loads``, ``vertex_constraints``, ``element_constraints``,
-  ``body_loads``: what was applied (pytec3d.loads_boundary_conditions), in order: :meth:`LinearSystem.body_load` and
-  ``boundary_flux`` add integrators to F; the others keep their true DOFs (applied by the steps);
+  ``body_loads``: what was applied (pytec3d.loads_boundary_conditions), in order, read by every step: plain lists -
+  removing a record (or assigning a load's ``value``) changes what the next step applies. The body loads and boundary
+  fluxes are linear forms of their own, rebuilt from the lists when these changed; the others keep their true DOFs;
 * ``operators``: :meth:`LinearSystem.assemble` - HypreParMatrix, HypreParVector (F), per instance the local true-DOF
   values of a row or column, or a number (scalar x scalar);
 * ``outputs``: per output field of the formulation (B, H, E, Jt, ...), an L2 ParGridFunction of the formulation's
@@ -255,8 +256,13 @@ class LinearSystem:
         self.assemble()
         #: The circuit's matrix entries (pytec3d.circuit.CircuitBlock.stamps).
         self._stamps = {} if self._block is None else self._block.stamps(self._instance)
-        #: The DOF fields whose F is assembled at every step (a load of time-dependent value).
+        #: The body loads and boundary fluxes: per DOF field the assembled vector (true DOFs), the lists they were
+        #: built from, the fields of time-dependent value (assembled at every step), what they keep alive.
+        self._load_vectors: dict[F, np.ndarray] = {}
+        self._load_forms: dict[F, Any] = {}
+        self._applied: tuple = ()
         self._timed: set = set()
+        self._load_kept: list = []
         #: Krylov iterations of the current step (the log).
         self._iterations = 0
         sizes = ", ".join(f"{n.name} {fes.GlobalTrueVSize():,} ({comm.allreduce(len(self.inactive[n])):,} inactive)"
@@ -424,7 +430,7 @@ class LinearSystem:
     def boundary_flux(self, field: F, on: str, value: Any) -> BoundaryFlux:
         """Apply a flux (``K_s``, ``J_in``, ``B_in``) through a boundary attribute set: the boundary integral of the
         value with the test functions of the DOF field it loads (an edge field: the value's tangential trace) added to
-        its F, F assembled again. Collective.
+        a linear form of the loads, assembled again. Collective.
 
         Args:
             field: The flux's field (one of the formulation's ``boundary_fluxes``).
@@ -434,15 +440,10 @@ class LinearSystem:
         Returns:
             The flux.
         """
-        dof, sign = self.formulation.boundary_fluxes[field]
-        flux = BoundaryFlux(field, on, value, _coefficient(value, self._vdim(dof)))
-        self._timed |= {dof} if _timed(value) else set()
-        c = self._scaled(flux.coefficient, dof, sign)
-        integ = mfem.BoundaryLFIntegrator(c) if self._vdim(dof) == 1 else mfem.VectorFEDomainLFIntegrator(c)
-        marker = self._kept_marker(self._set(on, boundary=True), boundary=True)
-        self._load_form(dof).AddBoundaryIntegrator(integ, marker)
-        self._assemble_load(dof)
+        self._set(on, boundary=True)   # (a ModelError now if no such set)
+        flux = BoundaryFlux(field, on, value)
         self.boundary_fluxes.append(flux)
+        self._apply_loads()
         return flux
 
     def vertex_load(self, field: F, on: Selection, value: Any) -> VertexLoad:
@@ -513,8 +514,8 @@ class LinearSystem:
         return constraint
 
     def body_load(self, field: F, on: str, value: Any) -> BodyLoad:
-        """Apply a load per unit volume (``Js``) on an attribute set: the formulation's integrator of the load added to
-        the F of the DOF field it loads, F assembled again. Collective.
+        """Apply a load per unit volume (``Js``) on an attribute set: the formulation's integrator of the load in a
+        linear form of the loads of the DOF field it loads, assembled again. Collective.
 
         Args:
             field: The load's field (one of the formulation's ``body_loads``).
@@ -524,13 +525,10 @@ class LinearSystem:
         Returns:
             The load.
         """
-        dof, integrator = self.formulation.body_loads[field]
-        load = BodyLoad(field, on, value, _coefficient(value, self._vdim(dof)))
-        self._timed |= {dof} if _timed(value) else set()
-        self._load_form(dof).AddDomainIntegrator(integrator(self._scaled(load.coefficient, dof, 1)),
-                                                 self._kept_marker(self._set(on)))
-        self._assemble_load(dof)
+        self._set(on)   # (a ModelError now if no such set)
+        load = BodyLoad(field, on, value)
         self.body_loads.append(load)
+        self._apply_loads()
         return load
 
     def step(self, to: float, static: bool = False, theta: float = 1.0, beta: float = 0.25,
@@ -560,14 +558,12 @@ class LinearSystem:
         if order and (dt <= 0.0 or not 0.0 < theta <= 1.0 or beta <= 0.0 or gamma < 0.5):
             raise ValueError(f"step: a transient step needs to > time ({to} > {self.time}), theta in (0, 1], "
                              "beta > 0 and gamma >= 1/2")
-        for load in (*self.boundary_conditions, *self.boundary_fluxes, *self.body_loads,
-                     *self.element_constraints):   # (at the step's end)
+        self._apply_loads(to)   # (at the step's end; rebuilt if the lists changed)
+        for load in (*self.boundary_conditions, *self.element_constraints):
             if load.coefficient is not None:
                 load.coefficient.SetTime(to)
         if self.circuit is not None:
             self.circuit.at(to)
-        for dof in self._timed:
-            self._assemble_load(dof)
         x, v, a = (self._vector(state) for state in (self.solution, self.rate, self.acceleration))
         # (the scheme: v = c_v u + h_v, a = c_a u + h_a; hv: the weight of v_n in h_v, time order 1)
         if order == 1:
@@ -712,13 +708,12 @@ class LinearSystem:
 
     def _harmonic(self, w: float) -> np.ndarray:
         """The phasors of the time-harmonic state at the angular frequency w (see :meth:`harmonic`). Collective."""
-        for load in (*self.boundary_conditions, *self.boundary_fluxes, *self.body_loads, *self.element_constraints):
+        self._apply_loads(self.time)
+        for load in (*self.boundary_conditions, *self.element_constraints):
             if load.coefficient is not None:
                 load.coefficient.SetTime(self.time)
         if self.circuit is not None:
             self.circuit.at(self.time)
-        for dof in self._timed:
-            self._assemble_load(dof)
         ess, values = self._essential(self.time)
         real = {"K": 1.0, "M": -w * w, "C": w}
         kernel = self._kernel(real, ess)
@@ -1155,6 +1150,8 @@ class LinearSystem:
         for n in self._fields:
             if ("F", n, None) in self.operators:
                 b[self._slice(n)] += np.asarray(self.operators["F", n, None].GetDataArray())
+            if n in self._load_vectors:
+                b[self._slice(n)] += self._load_vectors[n]
         root = self.model.comm.rank == 0
         for load in self.vertex_loads:
             dof, sign = self.formulation.vertex_loads[load.field]
@@ -1312,15 +1309,41 @@ class LinearSystem:
             self._kept.append(c)
         return c
 
-    def _load_form(self, dof: F) -> Any:
-        """The F form of a DOF field (made if the formulation has none)."""
-        return self.forms.setdefault(("F", dof, None), mfem.ParLinearForm(self.spaces[dof]))
-
-    def _assemble_load(self, dof: F) -> None:
-        """Assemble the F of a DOF field again. Collective."""
-        key = ("F", dof, None)
-        self.forms[key].Assemble()
-        self.operators[key] = self.forms[key].ParallelAssemble()
+    def _apply_loads(self, t: float | None = None) -> None:
+        """The vectors of the body loads and boundary fluxes at time t (None: the system's): the linear forms made
+        again from :attr:`boundary_fluxes` / :attr:`body_loads` when these changed (records, fields, sets or values;
+        a load's coefficient made again when its value was assigned), else those of time-dependent value assembled
+        again. Collective (the lists the same on every rank)."""
+        t = self.time if t is None else t
+        loads = (*self.boundary_fluxes, *self.body_loads)
+        applied = tuple((load, load.field, load.on, load.value) for load in loads)   # (kept: no id reused)
+        same = len(applied) == len(self._applied) and all(
+            a[0] is b[0] and a[1] == b[1] and a[2] == b[2] and a[3] is b[3] for a, b in zip(applied, self._applied))
+        if not same:
+            start, forms, self._timed = len(self._kept), {}, set()
+            for load in loads:
+                boundary = isinstance(load, BoundaryFlux)
+                dof, extra = (self.formulation.boundary_fluxes if boundary else self.formulation.body_loads)[load.field]
+                if load.coefficient is None or getattr(load, "_made_from", None) is not load.value:
+                    load.coefficient, load._made_from = _coefficient(load.value, self._vdim(dof)), load.value
+                c = self._scaled(load.coefficient, dof, extra if boundary else 1)
+                form = forms.setdefault(dof, mfem.ParLinearForm(self.spaces[dof]))
+                if boundary:
+                    integ = mfem.BoundaryLFIntegrator(c) if self._vdim(dof) == 1 else mfem.VectorFEDomainLFIntegrator(c)
+                    form.AddBoundaryIntegrator(integ, self._kept_marker(self._set(load.on, boundary=True), True))
+                else:
+                    form.AddDomainIntegrator(extra(c), self._kept_marker(self._set(load.on)))
+                if _timed(load.value):
+                    self._timed.add(dof)
+            self._load_kept = [*self._kept[start:], *forms.values()]   # (the previous forms released)
+            del self._kept[start:]
+            self._load_forms, self._applied, self._load_vectors = forms, applied, {}
+        for load in loads:
+            load.coefficient.SetTime(t)
+        for dof in self._load_forms if not same else self._timed:
+            form = self._load_forms[dof]
+            form.Assemble()
+            self._load_vectors[dof] = np.asarray(form.ParallelAssemble().GetDataArray()).copy()
 
     def _on(self, domains: list | None) -> list[int]:
         """The attributes of some domains (None: the formulation's)."""

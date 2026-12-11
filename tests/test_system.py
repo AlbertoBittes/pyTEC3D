@@ -88,6 +88,37 @@ def test_planar_potential():
     assert np.allclose(at(system.outputs[Field.JT], [0.3, 0.25]), [0.0, 0.0, J], atol=1e-9 * J)
 
 
+def test_loads_follow_the_lists():
+    """The body loads and boundary fluxes are read from the system's lists at every step: a load's assigned value
+    applies, a removed load no longer does; a flux likewise (2D A_z: A = 0 at y = 0, the flux K_s at y = 1)."""
+    model = square(2, 4)
+    model.add_set("bottom", [1], boundary=True)
+    model.add_set("top", [3], boundary=True)
+    model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+    system = LinearSystem(model, AV(dim=2, order=2))
+    system.boundary_condition(Field.A, "bottom", 0.0)
+    load = system.body_load(Field.JS, "all", J)
+    system.step(1.0, static=True)
+    a1 = at(system.solution[Field.A], [0.3, 0.5])
+    assert abs(a1) > 0.0
+    load.value = 2 * J
+    system.step(2.0, static=True)
+    assert np.isclose(at(system.solution[Field.A], [0.3, 0.5]), 2 * a1, rtol=1e-9)
+    system.body_loads.remove(load)
+    system.step(3.0, static=True)
+    assert abs(at(system.solution[Field.A], [0.3, 0.5])) < 1e-12 * abs(a1)
+    flux = system.boundary_flux(Field.K_S, "top", J)
+    system.step(4.0, static=True)
+    a4 = at(system.solution[Field.A], [0.3, 0.5])
+    assert abs(a4) > 0.0
+    flux.value = -J
+    system.step(5.0, static=True)
+    assert np.isclose(at(system.solution[Field.A], [0.3, 0.5]), -a4, rtol=1e-9)
+    system.boundary_fluxes.clear()
+    system.step(6.0, static=True)
+    assert abs(at(system.solution[Field.A], [0.3, 0.5])) < 1e-12 * abs(a4)
+
+
 def test_axisymmetric_potential():
     """2D axisymmetric A_z (= -A_phi), Js uniform on 1 < r < 2, the exact A_z = a r^2 fixed on the boundary:
     -d/dr (nu (1/r) d(r A)/dr) = J gives a = -mu0 J / 3 (order 2: exact)."""

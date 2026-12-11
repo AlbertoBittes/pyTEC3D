@@ -992,3 +992,12 @@ partial assembly for large ND problems.
   dense inverse as before, the couplings to the earlier fields through the matrix: one product with A per field after
   the first), no knowledge of the formulation. eddy_sphere m = 16 at 1e-8: A-V 96 -> 67, T-phi 269 -> 151 iterations
   (10.8 / 10.7 s; main 11.6 / 8.8). Both suites 1385 -> 1302 s.
+* **Loads follow the lists** (user; open point 8 of 2026-12-10): the body loads and boundary fluxes are linear forms of
+  their own (no longer integrators in the formulation's F), rebuilt from ``system.body_loads`` /
+  ``system.boundary_fluxes`` at a step when these changed (records, fields, sets, or a value assigned: the coefficient
+  made again); else those of time-dependent value assembled again. Removing a record or assigning ``value`` changes
+  what the next step applies, as for the other lists. No new method. Test: test_loads_follow_the_lists.
+* Open (found 2026-12-11): coil_3D_avoltemf_edge_ferr failed once in the simple suite with "the computed current
+  direction vanishes in some elements" (the electrokinetic solve of its coil); 6 runs alone and 40 hash seeds pass,
+  like the one-off failure of test_computed_coil_direction. Only seen under the suite's parallel load; to revisit
+  with the coil sources (the direction at the points).
