@@ -27,7 +27,7 @@ extensions = [
 ]
 
 templates_path = ["_templates"]
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "design_pymfem_api.md"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 numfig = True
 
 autosummary_generate = True

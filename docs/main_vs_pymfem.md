@@ -1,8 +1,8 @@
 # main (libMesh, 0.6.0) vs pymfem-api (PyMFEM, minimal API): speed, behaviour, gaps
 
-2026-12-10. main = `/home/bitteal/pyTEC3D` at 0.6.0 plus the uncommitted generic-law work; pymfem-api = this branch
-(the former api-minimal) at `c7668a83`. Both run on the same interpreter (`~/.conda/envs/pytec3d`), single-threaded
-(`OMP_NUM_THREADS=1`), serial.
+2026-12-10 (gaps 1, 2 updated 2026-12-11). main = `/home/bitteal/pyTEC3D` at 0.6.0 plus the uncommitted generic-law
+work; pymfem-api = this branch (the former api-minimal) at `c7668a83`. Both run on the same interpreter
+(`~/.conda/envs/pytec3d`), single-threaded (`OMP_NUM_THREADS=1`), serial.
 
 ## 1. Speed
 
@@ -136,7 +136,7 @@ this is the "3D AV order 2 is slow" of the earlier sessions.
 | Nodal 3D A | `AVA3D_nodal` (with the gauge-free nodal pitfalls) | None: the nodal cases run edge A |
 | A*-A (`AA3D_edge`) | Yes (0.6.0) | None |
 | Gauge of edge fields | Tree gauge (A; T optional) | Gauge-free: the right-hand side projected off the discrete gradients; floating V grounded by the user |
-| Linear solver | MUMPS direct (BLR, out of core, parallel ordering) through PETSc; iterative optional | Iterative only: CG + AMS / BoomerAMG for one field, FGMRES with a block-diagonal preconditioner by field otherwise. The PyMFEM build has no MUMPS / STRUMPACK / SuperLU / PETSc |
+| Linear solver | MUMPS direct (BLR, out of core, parallel ordering) through PETSc; iterative optional | Iterative only: CG + AMS / BoomerAMG for one field, FGMRES with MFEM's block lower-triangular preconditioner by field otherwise. The PyMFEM build has no MUMPS / STRUMPACK / SuperLU / PETSc |
 | Parallelism | MPI + OpenMP threads | MPI only |
 | Time schemes | theta method, Newmark | theta method, Newmark, and a time-harmonic solve (`harmonic`) |
 | Adaptivity | None | Zienkiewicz-Zhu estimate + local refinement (`adapt`) |
@@ -179,13 +179,13 @@ this is the "3D AV order 2 is slow" of the earlier sessions.
 
 ### pymfem-api (to fix later)
 
-1. **Output fields at every step**: all the output fields (B, H, E, Jt, ...) at every quadrature point, every
-   coefficient of every material re-evaluated in NumPy, an L2 projection per field and component, even when nothing
-   reads them: 40 - 80 % of a step. Cache what does not depend on the solution (the properties, the points), compute
-   the outputs on demand (when read or written).
-2. **Linear solver stagnation** of the gauge-free A-V (and order 2) system with the block-diagonal preconditioner
-   below ~1e-7: thousands of FGMRES iterations at 1e-10. Options: a block-triangular / Schur-complement preconditioner,
-   the A-V coupling in the AMS auxiliary space, a tolerance tied to the step's accuracy, or a direct solver.
+1. **Output fields at every step**: all the output fields are computed after every step even when nothing reads them
+   (since 2026-12-11 by operators made once and an L2 projection: eddy_sphere m = 16 1.4 s of a 12 s run, was
+   40 - 80 %). On demand would remove the rest.
+2. **Linear solver**: the gauge-free A-V system stagnated below ~1e-7 with the block-diagonal preconditioner. Since
+   2026-12-11: one quadrature rule for every integrator, a tolerance of 1e-8 and MFEM's block lower-triangular
+   preconditioner (eddy_sphere m = 16: A-V 67, T-phi 151 iterations, as fast as main). Open: the A-V coupling in the
+   AMS auxiliary space, a direct solver.
 3. **No direct solver**: the PyMFEM build has no MUMPS / STRUMPACK / SuperLU / PETSc (main relies on MUMPS with BLR and
    out of core). Rebuild MFEM with MUMPS for moderate 3D models.
 4. **Higher order**: AMS on a second-order Nedelec space costs ~0.15 s per iteration at 117k DOFs; a low-order
@@ -201,9 +201,7 @@ this is the "3D AV order 2 is slow" of the earlier sessions.
    slopes of the laws (finite differences here).
 8. **Validation coverage**: ring_two_sigma and coil_astar not ported; the nodal variants of patch3d_vector /
    patch_quadratic and the AA3D_edge / `_o1` variants of eddy_sphere and ring not run.
-9. **Documentation**: the headers of several example macros still name the old API (`MagneticMaterial`, `BHCurve`,
-   `system.load`, ...); the code of the macros is current.
-10. **Post-processing semantics**: norris_wire's loss from the quadrature of the projected E and Jt is 5 - 7 % above
+9. **Post-processing semantics**: norris_wire's loss from the quadrature of the projected E and Jt is 5 - 7 % above
     the cell-mean product main and the tolerances use (the macro now uses cell means, as main).
 
 ### main (vs pymfem-api)
