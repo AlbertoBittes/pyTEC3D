@@ -7,13 +7,13 @@
 # The stranded-coil analysis of coil_2D_avoltemf (read that macro first) with an iron frame around the two rings. The
 # coil inductance now depends on the saturation of the iron, and every step is solved with Newton's method. It shows:
 #   * a new material given to a set of elements (set_attribute: the elements' attribute is their material);
-#   * a nonlinear material (MagneticMaterial with a BHCurve: the formulation picks its B-H law) and a nonlinear system;
+#   * a nonlinear material (a NonlinearLaw replacing nu, input B, a Curve |H|(|B|) by points) and a nonlinear system;
 #   * backward Euler (theta = 1), the most damped choice of the theta method.
 #
 # Geometry and mesh: as coil_2D_avoltemf (axisymmetric about y, 800 quadrilaterals; coil 23 at r = 0.5 m, z = -0.5 m;
 #   passive ring 24 at z = +0.5 m; air 21). The iron frame, material 26, is set by this macro: the elements whose
 #   centroid is inside 0.25 < r < 0.75, -0.75 < z < 0.75 and outside 0.4 < r < 0.6, -0.6 < z < 0.6.
-# Model data: as coil_2D_avoltemf, and 26: SOFT_MAGNETIC, mur = 1 (replaced by the curve), with the bh_curve law below.
+# Materials: as coil_2D_avoltemf, and 26: SOFT_MAGNETIC, mur = 1 (replaced by the curve), with the B-H law below.
 # Formulation: AV(dim=2, axisymmetric=True), order 2, nonlinear (Newton).
 # Boundary conditions: A_z = 0 on the external boundary. Steps (theta = 1, dt = 1e-5 s): step 1 the coil
 # current 100 A; step 2 the terminal voltage 10 kV (the supply of the circuit).

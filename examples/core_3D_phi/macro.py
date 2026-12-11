@@ -7,22 +7,22 @@
 # A coil wound on one leg of a closed square iron frame, solved with the scalar-potential formulation: H = Hs -
 # grad(PHI), the scalar potential PHI (nodal) and the source field Hs (edge elements) both unknowns of ONE static
 # system. It shows:
-#   * the source current: the element load Js of the STRANDED_CONDUCTOR elements, one vector per element (system.load on
-#     a set of elements; any Js will do: curl Hs is its solenoidal part);
+#   * the source current: the body load Js of the STRANDED_CONDUCTOR elements, one vector per element (system.body_load
+#     on the attribute set "coil" with an MFEM coefficient; any Js will do: curl Hs is its solenoidal part);
 #   * the conditions of Hs: n x Hs = 0 on the box; no tree: the gradients in the edge space of Hs are handled by the
 #     system;
 #   * the iron is a closed loop around the current, the case where a reduced potential with a Biot-Savart source loses
 #     its accuracy (cancellation) and MAPDL needs its generalized scalar potential: here Hs and grad(PHI) are in the
 #     same edge space, they cancel exactly in the iron, and no cut is needed (PHI stays single valued: Hs carries the
 #     current);
-#   * a B-H curve on the iron (law bh_curve_h: input H, output mu), static load steps solved by Newton.
+#   * a B-H curve on the iron (a NonlinearLaw replacing mu, input H), static load steps solved by Newton.
 #
 # Geometry and mesh: the box |x|, |y| < 2 m, |z| < 1.5 m, 3072 hexahedra of 0.25 m.
 #   * 2 - the iron frame: 0.5 < max(|x|, |y|) < 1, |z| < 0.5 (legs 0.5 x 1 m);
 #   * 3 - the coil: a 0.25 m thick winding around the leg 0.5 < x < 1, over |y| < 0.5;
 #   * 1 - air. Boundary attribute 1: the box.
-# Model data: 1 NON_CONDUCTING; 2 SOFT_MAGNETIC, mur = 1000 (replaced by the curve); 3 STRANDED_CONDUCTOR (mur = 1).
-#   Nonlinear law of 2: bh_curve_h, B = mu0 H + Bs H / (H + Hk), Bs = 1.8 T, Hk = 300 A/m (as a table).
+# Materials: 1 NON_CONDUCTING; 2 SOFT_MAGNETIC, mur = 1000 (replaced by the curve); 3 STRANDED_CONDUCTOR (mur = 1).
+#   Nonlinear law of 2: mu of |H|, B = mu0 H + Bs H / (H + Hk), Bs = 1.8 T, Hk = 300 A/m (as a table).
 # Formulation: ReducedPhi() (3D magnetostatics: nodal PHI, edge Hs of the stranded conductors), order 1,
 # nonlinear.
 #

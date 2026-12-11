@@ -24,8 +24,9 @@
 #
 # Geometry and mesh: the half plane 0 < r < 60 mm, |z| < 60 mm, 2016 quadrilaterals; the bulk 2: r < 10 mm,
 #   |z| < 5 mm, 0.5 mm elements; air 1. Boundary attribute 1: the outer boundary (2: the axis, set by this macro).
-# Model data: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR (rho replaced by the law); mur = 1. Nonlinear law of 2:
-#   POWER_LAW of |J| and |B|, Jc0 = 3e8 A/m^2, B0 = 0.5 T, Ec = 1e-4 V/m, n = 25, floor rho0 = 1e-16 Ohm m.
+# Materials: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR (rho replaced by the law); mur = 1. Nonlinear law of 2:
+#   a NonlinearLaw replacing rho, inputs Jt and B (a function of |J| and |B|), Jc0 = 3e8 A/m^2, B0 = 0.5 T,
+#   Ec = 1e-4 V/m, n = 25, floor rho0 = 1e-16 Ohm m.
 # Formulation: TPhi(dim=2, axisymmetric=True) (2D axisymmetric T-PHI), order 1, nonlinear.
 #
 # Time history: step 1 static at t = 1 s, Ha = 2 T / mu0; then backward Euler, Ha ramped to 0 from t = 1 s to 101 s

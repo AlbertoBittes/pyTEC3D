@@ -8,9 +8,9 @@
 # (F = 0.5, Ic = Jc pi R^2), solved with the 2D planar T-phi formulation: T in the plane (edge elements), PHI nodal,
 # J = curl T and E out of the plane (component 2 of Jt and E). The loss per cycle is compared with Norris's
 # critical-state formula for a round wire. It shows:
-#   * the power law E = Ec (J / Jc)^n + rho0 J as a TABLE (the law power_law: rho(J) = E(J) / J), ending with a
-#     normal-state segment above E = 1e2 Ec (current sharing): the curve goes on along its last segment, where a pure
-#     power law extrapolated by a Newton iterate reaches tangents of 1e30;
+#   * the power law E = Ec (J / Jc)^n + rho0 J as a TABLE (a NonlinearLaw replacing rho, input Jt: rho(J) = E(J) / J),
+#     ending with a normal-state segment above E = 1e2 Ec (current sharing): the curve goes on along its last segment,
+#     where a pure power law extrapolated by a Newton iterate reaches tangents of 1e30;
 #   * the nonlinear settings for high n: an ABSOLUTE residual tolerance scaled to the problem (a T row is about
 #     Ec curl(w) A, here 1e-9) with the relative one off, and the Newton line search (line_search: a step is
 #     halved until the residual decreases - the transport current changes at the cut at every step);
@@ -24,8 +24,8 @@
 #
 # Geometry and mesh: a scaled model, R = 1 m in the square [-2, 2]^2 m (O-grid, 1008 quadrilaterals).
 #   * 2 - the wire; 3 - the cut strip; 1 - air. Boundary attribute 1: the box.
-# Model data: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR (its rho replaced by the law); 3 CUT_LAYER (all mur = 1).
-#   Nonlinear law of 2: power_law, Jc = 1e4 A/m^2, Ec = 1e-4 V/m, n = 30, rho0 = 1e-14 Ohm m, normal state above
+# Materials: 1 NON_CONDUCTING; 2 SOLID_CONDUCTOR (its rho replaced by the law); 3 CUT_LAYER (all mur = 1).
+#   Nonlinear law of 2: E(|J|) by points, Jc = 1e4 A/m^2, Ec = 1e-4 V/m, n = 30, rho0 = 1e-14 Ohm m, normal state above
 #   100 Ec (rho_n = 1e-6 Ohm m).
 # Formulation: TPhi(dim=2) (2D planar T-PHI), order 1, nonlinear; the results per metre (lz = 1).
 #

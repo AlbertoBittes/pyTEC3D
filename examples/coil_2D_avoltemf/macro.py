@@ -21,7 +21,7 @@
 #   * 23 - the coil at r = 0.5 m, z = -0.5 m; 24 - the passive ring at r = 0.5 m, z = +0.5 m; both 0.2 m x 0.2 m;
 #   * 21 - air. Boundary attribute 1: the external boundary.
 #
-# Model data
+# Materials
 #   * 21: NON_CONDUCTING, mur = 1
 #   * 23: STRANDED_COIL, mur = 1; cross_section S = 0.04 m^2, turns N = 1000, radius = 0.5 m (the mean radius: the
 #     coil volume is 2 pi radius S), resistance R = 50 Ohm, symmetry = 1 (the whole coil is modelled), T = (0, 0, 1)

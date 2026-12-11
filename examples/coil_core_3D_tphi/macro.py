@@ -28,7 +28,7 @@
 #   * 3 - the core: max(|x|, |y|) < 0.25, |z| < 0.25;
 #   * 4 - the rest of the hole: max(|x|, |y|) < 0.5, |z| < 0.5;
 #   * 1 - air.
-# Model data: 1 NON_CONDUCTING; 2 and 4 SOLID_CONDUCTOR, rho = 1 (not used: T fixed); 3 SOLID_CONDUCTOR,
+# Materials: 1 NON_CONDUCTING; 2 and 4 SOLID_CONDUCTOR, rho = 1 (not used: T fixed); 3 SOLID_CONDUCTOR,
 #   rho = 1e-6 Ohm m (all mur = 1).
 # Formulation: TPhi(dim=3) (3D T-PHI), order 1.
 #

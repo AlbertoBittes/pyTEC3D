@@ -18,7 +18,7 @@
 #   * 2 - the lower ring, 3 - the upper ring: 0.5 < max(|x|, |y|) < 1, |z -+ 0.5| < 0.25;
 #   * 4, 5 - their cut layers: max(|x|, |y|) < 0.5, zc < z < zc + 0.25 (zc = -0.5, +0.5);
 #   * 1 - air. Boundary attribute 1: the box.
-# Model data: 1 NON_CONDUCTING; 2, 3 SOLID_CONDUCTOR, rho = 1e-6 Ohm m; the cut layers CUT_LAYER (all mur = 1).
+# Materials: 1 NON_CONDUCTING; 2, 3 SOLID_CONDUCTOR, rho = 1e-6 Ohm m; the cut layers CUT_LAYER (all mur = 1).
 # Formulation: TPhi(dim=3) (3D T-PHI), order 1.
 #
 # Boundary conditions: PHI = 0 on the box; the gauges and cuts of each ring.
