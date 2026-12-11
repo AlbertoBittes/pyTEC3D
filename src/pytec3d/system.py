@@ -489,7 +489,7 @@ class LinearSystem:
             d, fes = f.dof_fields.get(name), self.spaces[carrier]
             if name == SOURCES:
                 P = self._t0(fes, sum((self._load_at(load, t) for load, _, _ in loads),
-                                      np.zeros((len(self._X), 3))), walls)
+                                      np.zeros((len(self._X), 3))), walls, self._on(f.dof_fields[carrier].domains))
                 cuts[0] = (P, P)
             elif d.density and (old is None or old[0] != walls):
                 for m in cuts:
@@ -499,16 +499,18 @@ class LinearSystem:
                         n, p = self._at_points(m, at)
                         for k, c in enumerate(d.density):
                             j[k][at] = np.broadcast_to(p[c], (n, 3))[:len(at)]
-                    P = self._t0(fes, j[0], walls)
+                    quiet = self._on(f.dof_fields[carrier].domains)
+                    P = self._t0(fes, j[0], walls, quiet)
                     same_row = self.model.comm.allreduce(int(np.array_equal(j[0], j[1])), op=MPI.MIN)
-                    cuts[m] = (P, P if same_row else self._t0(fes, j[1], walls))
+                    cuts[m] = (P, P if same_row else self._t0(fes, j[1], walls, quiet))
         self._carry()
         self._cache = None
 
-    def _t0(self, fes: Any, j: np.ndarray, fixed: list[int]) -> np.ndarray:
-        """T0 of a current density at the points on an edge space (true DOFs), n x T0 = 0 on the walls fixed.
-        Collective."""
-        return source_field(fes, self._qs, j, lambda integ: Native.geometry_rule(integ, self._qorder), fixed)
+    def _t0(self, fes: Any, j: np.ndarray, fixed: list[int], curl_free: list[int] = ()) -> np.ndarray:
+        """T0 of a current density at the points on an edge space (true DOFs), n x T0 = 0 on the walls fixed, curl
+        T0 = 0 on the attributes ``curl_free`` (where the carrier has unknowns of its own). Collective."""
+        return source_field(fes, self._qs, j, lambda integ: Native.geometry_rule(integ, self._qorder), fixed,
+                            curl_free)
 
     def _edge_space(self) -> Any:
         """An edge space of the order on the whole mesh (T0 not carried), made once."""

@@ -4,36 +4,29 @@
 #
 # What this example shows
 # -----------------------
-# The 3D T-phi formulation has no source current and no circuit: a current-driven coil is T fixed on its edges. Any
-# field T0 with curl T0 = J (the current density of the winding at unit current) that is zero outside the winding and
-# the hole it encloses will do; its values on the edges, times I(t), are imposed on every edge of those elements. PHI
-# does the rest. Here a square solenoid, current ramped then held, induces eddy currents in a conducting core block
-# placed in its hole. It shows:
-#   * T0 = f e_z, f = J (b - max(|x|, |y|)) in the winding (a < max(|x|, |y|) < b), J (b - a) in the hole column
-#     (max(|x|, |y|) < a, over the height of the winding), 0 elsewhere: curl T0 = J around z in the winding, 0 in the
-#     hole (T0 uniform there);
-#   * a conductor in the hole has its own T, which cannot be fixed: T0 is moved out of the core by a gradient,
-#     T0' = T0 - grad(g), g = J (b - a) z chi, with chi the trilinear interpolant of the core's indicator (1 on the
-#     vertices of the core, 0 on the next layer of vertices): T0' is zero on every edge of the core and carries the same
-#     current;
-#   * DOF values given by a function on elements (system.element_constraint): the function of x and t projected
-#     on the edge space. On this mesh of axis-aligned cubes every function here is at most linear along each edge (its
-#     kinks at the vertices), so the projection is exact: curl T0' = 0 in the hole, exactly;
-#   * the winding and the rest of the hole are SOLID_CONDUCTOR elements whose T is fixed on every edge: they carry T,
-#     their rho is unused (no eddy current there); the core SOLID_CONDUCTOR with the usual gauges;
-#   * the flux linked with the winding, Psi = int T0 . B dV / NI: the inductance per turn squared.
+# A current-driven solenoid in T-phi: the winding is a STRANDED_CONDUCTOR loaded by its current density Js(x, t); the
+# system carries it by T through its source field T0 (curl T0 = Js, solved on the whole mesh: the flag t0 of the
+# 3D T-phi formulation). Here a square solenoid, current ramped then held, induces eddy currents in a conducting core
+# block placed in its hole. It shows:
+#   * a stranded conductor in T-phi: a body load of the winding (system.body_load on an attribute set), a function of x
+#     and t evaluated at the quadrature points at each step's end; the winding needs no T of its own, the hole is air;
+#   * a divergence-free source: Js = curl(f e_z), f = J (b - max(|x|, |y|)), the current along the legs (sign(x) e_y
+#     where |x| > |y|, -sign(y) e_x where |y| > |x|) - the curl of a continuous field, so its T0 holds it exactly up
+#     to the discretization; (a coil in a circuit: StrandedCoil, its direction solved from its shape - see
+#     coil_3D_avoltemf);
+#   * a conductor in T-phi: its own T, n x T = 0 on its surface (the user's condition: the core's current stays in it);
+#   * the flux linked with the winding, Psi = int T0 . B dV / NI with T0 = f e_z (curl T0 = Js, zero on the box): the
+#     inductance per turn squared.
 #
 # Geometry and mesh: the box |x|, |y| < 2 m, |z| < 1.5 m, 3072 cubes of 0.25 m.
 #   * 2 - the winding: 0.5 < max(|x|, |y|) < 1, |z| < 0.5;
 #   * 3 - the core: max(|x|, |y|) < 0.25, |z| < 0.25;
 #   * 4 - the rest of the hole: max(|x|, |y|) < 0.5, |z| < 0.5;
 #   * 1 - air.
-# Materials: 1 NON_CONDUCTING; 2 and 4 SOLID_CONDUCTOR, rho = 1 (not used: T fixed); 3 SOLID_CONDUCTOR,
-#   rho = 1e-6 Ohm m (all mur = 1).
-# Formulation: TPhi(dim=3) (3D T-PHI), order 1.
+# Materials: 1 and 4 NON_CONDUCTING; 2 STRANDED_CONDUCTOR; 3 SOLID_CONDUCTOR, rho = 1e-6 Ohm m (all mur = 1).
+# Formulation: TPhi(dim=3) (3D T-PHI, t0), order 1.
 #
-# Boundary conditions: the box is a flux wall (PHI free, one vertex fixed); core: n x T = 0, PHI = 0 at its interior
-#   vertices.
+# Boundary conditions: the box is a flux wall (PHI free, one vertex fixed; T0 free there); core: n x T = 0.
 # Loads and time history: NI = 0.5 MA-turns (J = 1 MA/m^2) ramped from 0 over 0.1 s, then held; backward Euler,
 #   dt = 0.02 s, 15 steps (the diffusion time of the core, mu0 c^2 / rho, is about 0.08 s).
 # Results: output/coil_core_3D_tphi (ParaView); printed: B_z at the centre, the largest eddy
@@ -61,55 +54,38 @@ A_IN = 0.5                         # the winding: A_IN < max(|x|, |y|) < B_OUT, 
 B_OUT = 1.0
 H = 0.5
 J0 = 1e6                           # its current density
-C_CORE = 0.25                      # the core's half size (x, y and z)
 CELL = 0.25                        # the cell size
 NI = J0 * (B_OUT - A_IN) * 2 * H   # 0.5 MA-turns
 T_RAMP = 0.1
 DT = 0.02
 
 
-def t_coil(x, t):
-    """T = I(t) T0' at a point (compiled by numba: one point, plain loops): T0' = T0 - grad(g), T0 = f e_z
-    (curl T0 = J0 around z in the winding), g = J0 (b - a) z chi, chi the trilinear interpolant of the core's
-    indicator (1 inside the core's half size, 0 one cell further)."""
-    value = np.zeros(3)
-    slope = np.zeros(3)
-    for k in range(3):
-        s = abs(x[k])
-        value[k] = min(max((C_CORE + CELL - s) / CELL, 0.0), 1.0)
-        slope[k] = -np.sign(x[k]) / CELL if C_CORE < s < C_CORE + CELL else 0.0
-    z = x[2]
-    k0 = J0 * (B_OUT - A_IN)
-    f = J0 * (B_OUT - min(max(max(abs(x[0]), abs(x[1])), A_IN), B_OUT)) if abs(z) < H else 0.0
+def js(x, t):
+    """Js at a point at time t (compiled by numba: one point): I(t) / I_max J0 along the legs, curl(f e_z)."""
     current = min(t / T_RAMP, 1.0)   # I(t) / I_max
-    return current * np.array([-k0 * z * slope[0] * value[1] * value[2],
-                               -k0 * z * value[0] * slope[1] * value[2],
-                               f - k0 * (value[0] * value[1] * value[2] + z * value[0] * value[1] * slope[2])])
+    if abs(x[0]) > abs(x[1]):
+        return np.array([0.0, current * J0 * np.sign(x[0]), 0.0])
+    return np.array([-current * J0 * np.sign(x[1]), 0.0, 0.0])
 
 
 # 1. The model, its materials, the surface of the core (n x T = 0)
 model = Model.read(os.path.join(HERE, "coil_core_3D_tphi.mesh"))
-winding = Material(Domain.SOLID_CONDUCTOR)
-winding.properties = {"mur": np.eye(3), "rho": np.eye(3)}   # (T fixed: rho not used)
+winding = Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})
 core = Material(Domain.SOLID_CONDUCTOR)
 core.properties = {"mur": np.eye(3), "rho": 1e-6 * np.eye(3)}
-hole = Material(Domain.SOLID_CONDUCTOR)
-hole.properties = {"mur": np.eye(3), "rho": np.eye(3)}      # (T fixed: rho not used)
 air = Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
-model.materials = {AIR: air, WINDING: winding, CORE: core, HOLE: hole}
+model.materials = {AIR: air, WINDING: winding, CORE: core, HOLE: air}
 model.generate_boundary(CORE_SURFACE, model.select(attribute=CORE))
-
-# 2. The system and the gauges: core n x T = 0, PHI = 0 at its interior vertices; PHI = 0 at a corner of the box
-system = LinearSystem(model, TPhi(dim=3))
-surface = model.select(attribute=CORE_SURFACE, kind="boundary")
 model.add_set("surface", [CORE_SURFACE], boundary=True)
+model.add_set("winding", [WINDING])
+
+# 2. The system and the conditions: core n x T = 0; PHI = 0 at a corner of the box
+system = LinearSystem(model, TPhi(dim=3))
 system.boundary_condition(Field.T, "surface", [0.0, 0.0, 0.0])
-system.vertex_constraint(Field.PHI, model.select(attribute=CORE).vertices() - surface.vertices(), 0.0)
 system.vertex_constraint(Field.PHI, model.select(nearest=(-2.0, -2.0, -1.5)), 0.0)
 
-# 3. T = I(t) T0' on every DOF of the winding and of the rest of the hole (a function of x and t: at each step's end)
-coil = model.select(attribute=[WINDING, HOLE])
-system.element_constraint(Field.T, coil, t_coil)
+# 3. The winding's current density (a function of x and t: at each step's end), carried by T through T0
+system.body_load(Field.JS, "winding", js)
 
 # 4. The results: B_z at the origin (on one rank), the largest element mean of |Jt| in the core, the inductance per
 #    turn squared L / N^2 = int T0 . B dV / (I NI) (T0 = f e_z at the full current: linear on each cube, B its mean;
@@ -122,6 +98,7 @@ space0 = mfem.ParFiniteElementSpace(model.mesh, order0)
 component = mfem.ParGridFunction(space1)
 mean = mfem.ParGridFunction(space0)
 _, element, point = model.mesh.FindPoints(np.zeros((1, 3)), False)
+coil = model.select(attribute=[WINDING, HOLE, CORE])   # (where T0 = f e_z is not zero)
 p = coil.positions
 f = J0 * (B_OUT - np.clip(np.maximum(np.abs(p[:, 0]), np.abs(p[:, 1])), A_IN, B_OUT)) * (np.abs(p[:, 2]) < H)
 

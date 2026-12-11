@@ -7,7 +7,11 @@ loops on the wall link the current (a sector model with the axis cut out), and t
 solution orthogonal to the discrete gradients (CG with hypre's AMS on the singular curl-curl matrix: the right-hand
 side is orthogonal to them, (J, curl grad v) = 0). curl T0 is the L2 projection of J on the discrete solenoidal
 fields: J where J is (discretely) solenoidal; T0 is the coil's field in vacuum (H = I T0 - grad phi in the scalar
-potential formulations: T0 and grad phi in the same discrete spaces, no cancellation in iron). Collective.
+potential formulations: T0 and grad phi in the same discrete spaces, no cancellation in iron). Where J is not in the
+discrete curl space (a direction field with kinks inside the cells), the projection's error spreads over the mesh: in
+the regions given as ``curl_free`` (the conductors, where the carrier has unknowns of its own: a curl of T0 there would
+be a current they cannot remove) the curl-curl form is weighted by 1e4: the error there 1e4 times smaller (AMS stalls
+at 1e6). Collective.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from .errors import SolveError
 
 
 def source_field(fes: Any, qs: Any, j: np.ndarray, rule: Any, fixed: list[int] | None = None,
-                 rel_tol: float = 1e-12, max_iter: int = 2000) -> np.ndarray:
+                 curl_free: list[int] = (), rel_tol: float = 1e-12, max_iter: int = 2000) -> np.ndarray:
     """T0 of a current density J on an edge space (true DOFs).
 
     Args:
@@ -29,6 +33,7 @@ def source_field(fes: Any, qs: Any, j: np.ndarray, rule: Any, fixed: list[int] |
         j: Shape (points, 3): J at the points (zero outside the conductors).
         rule: f(integrator) -> the integrator on the points' rules (the system's Native.geometry_rule).
         fixed: The boundary attributes where n x T0 = 0 (H x n = 0 there); free elsewhere.
+        curl_free: The attributes where curl T0 = 0 (J zero there; weighted by 1e4).
         rel_tol, max_iter: CG's.
 
     Returns:
@@ -47,9 +52,11 @@ def source_field(fes: Any, qs: Any, j: np.ndarray, rule: Any, fixed: list[int] |
     b = mfem.ParLinearForm(fes)
     b.AddDomainIntegrator(rule(mfem.VectorFEDomainLFCurlIntegrator(coefficient)))
     b.Assemble()
-    one = mfem.ConstantCoefficient(1.0)
+    weights = np.ones(max(int(mesh.attributes.Max()), 1))
+    weights[np.asarray(curl_free, dtype=int) - 1] = 1e4
+    weight = mfem.PWConstCoefficient(mfem.Vector(weights))
     a = mfem.ParBilinearForm(fes)
-    a.AddDomainIntegrator(mfem.CurlCurlIntegrator(one))
+    a.AddDomainIntegrator(mfem.CurlCurlIntegrator(weight))
     a.Assemble()
     n = int(mesh.bdr_attributes.Max()) if mesh.bdr_attributes.Size() else 0
     n = comm.allreduce(n, op=MPI.MAX)
