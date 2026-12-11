@@ -1001,3 +1001,8 @@ partial assembly for large ND problems.
   direction vanishes in some elements" (the electrokinetic solve of its coil); 6 runs alone and 40 hash seeds pass,
   like the one-off failure of test_computed_coil_direction. Only seen under the suite's parallel load; to revisit
   with the coil sources (the direction at the points).
+* **Errors of numba functions raise** (open point 3 of 2026-12-10): MFEM calls a load's or boundary condition's
+  ``f(x, t)`` from C, where numba only prints the error and returns 0. The system's public calls (the constructor,
+  assemble, the loads and conditions, step, harmonic, adapt) catch them through sys.unraisablehook (numba's only) and
+  raise a ModelError after the call, on every rank (an allreduce: a function failing on one rank's points stops all).
+  Test: test_a_failing_function_raises.

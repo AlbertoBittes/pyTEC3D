@@ -61,7 +61,9 @@ Attribute, MATERIAL id and material are one; the domain of an attribute is its m
 from __future__ import annotations
 
 import contextlib
+import functools
 import inspect
+import sys
 import time
 from typing import Any
 
@@ -92,6 +94,41 @@ LOGGER = Log.get("pytec3d.system")
 __all__ = ["LinearSystem", "NonlinearSystem"]
 
 
+_caught: list | None = None   # (while a system's call runs: the errors of the user's numba functions)
+
+
+def _raising(method: Any) -> Any:
+    """A system method that raises the errors of the user's functions compiled by numba (``f(x, t)`` of a load or a
+    boundary condition): MFEM calls them from C, where numba can only print the error ("Exception ignored") and return
+    0. The outermost call catches them (sys.unraisablehook) and raises after the call, on every rank. Collective."""
+
+    @functools.wraps(method)
+    def call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        global _caught
+        if _caught is not None:
+            return method(self, *args, **kwargs)
+        caught, previous = [], sys.unraisablehook
+
+        def hook(u: Any) -> None:
+            if "numba" in repr(u.object) and u.exc_value is not None:
+                caught.append(u.exc_value)
+            else:
+                previous(u)
+
+        _caught, sys.unraisablehook = caught, hook
+        try:
+            result = method(self, *args, **kwargs)
+        finally:
+            _caught, sys.unraisablehook = None, previous
+        if self.model.comm.allreduce(len(caught)):
+            if caught:
+                raise ModelError(f"{method.__name__}: a function of the model failed: {caught[0]!r}") from caught[0]
+            raise ModelError(f"{method.__name__}: a function of the model failed on another rank")
+        return result
+
+    return call
+
+
 class LinearSystem:
     """A formulation on a model, its materials' properties (see the module documentation)."""
 
@@ -102,6 +139,7 @@ class LinearSystem:
     #: the end of each part: g(t), f(x, t)); 0: the failure is raised.
     max_bisections: int = 0
 
+    @_raising
     def __init__(self, model: Model, formulation: Formulation, lz: float = 1.0, circuit: Circuit | None = None,
                  comm: Any = None) -> None:
         """Distribute the model and build the spaces, coefficients and forms of the formulation. Collective.
@@ -270,6 +308,7 @@ class LinearSystem:
         LOGGER.info("System %s, order %d, on %d rank(s): %s; %d dense unknown(s); set up in %.2f s.", type(f).__name__,
                     self.order, comm.size, sizes, self._n_dense, time.perf_counter() - start)
 
+    @_raising
     def assemble(self) -> dict[tuple, Any]:
         """Assemble every form (again: after the element arrays or the solution changed). Collective.
 
@@ -402,6 +441,7 @@ class LinearSystem:
         P[~true_dofs(fes, model._attributes == material)] = 0.0
         return P
 
+    @_raising
     def boundary_condition(self, field: F, on: str, value: Any) -> BoundaryCondition:
         """Fix a DOF field (Dirichlet) on a boundary attribute set: an H1 field its value, an edge field its tangential
         trace; a scalar unknown at the materials of an attribute set. Collective.
@@ -427,6 +467,7 @@ class LinearSystem:
         self.boundary_conditions.append(bc)
         return bc
 
+    @_raising
     def boundary_flux(self, field: F, on: str, value: Any) -> BoundaryFlux:
         """Apply a flux (``K_s``, ``J_in``, ``B_in``) through a boundary attribute set: the boundary integral of the
         value with the test functions of the DOF field it loads (an edge field: the value's tangential trace) added to
@@ -484,6 +525,7 @@ class LinearSystem:
         self.vertex_constraints.append(constraint)
         return constraint
 
+    @_raising
     def element_constraint(self, field: F, on: Selection, value: Any) -> ElementConstraint:
         """Fix a DOF field (Dirichlet) on every DOF of a selection's elements (their closure, over the ranks) to a value
         projected on its space (``T = 0`` in the conductors of a static T-phi step); essential DOFs of the steps like
@@ -513,6 +555,7 @@ class LinearSystem:
         self.element_constraints.append(constraint)
         return constraint
 
+    @_raising
     def body_load(self, field: F, on: str, value: Any) -> BodyLoad:
         """Apply a load per unit volume (``Js``) on an attribute set: the formulation's integrator of the load in a
         linear form of the loads of the DOF field it loads, assembled again. Collective.
@@ -531,6 +574,7 @@ class LinearSystem:
         self._apply_loads()
         return load
 
+    @_raising
     def step(self, to: float, static: bool = False, theta: float = 1.0, beta: float = 0.25,
              gamma: float = 0.5) -> dict[Any, Any]:
         """Solve the step from :attr:`time` to ``to``: transient - time order 1 by the theta method (v = (u - u_n) /
@@ -607,6 +651,7 @@ class LinearSystem:
                     self._iterations, getattr(self, "_newton_text", ""), time.perf_counter() - start)
         return self.solution
 
+    @_raising
     def harmonic(self, frequency: float, phase: float = 0.0) -> dict[Any, Any]:
         """The time-harmonic steady state at a frequency, u(t) = Re(U e^(j omega t)): the phasors U of
         (K - omega^2 M + j omega C) U = F (the loads, the essential values, the circuit's sources: their values at
@@ -638,6 +683,7 @@ class LinearSystem:
         self._outputs()
         return self.solution
 
+    @_raising
     def adapt(self, fraction: float = 0.5, tolerance: float = 0.0, field: Any = F.B) -> float:
         """Estimate the error of an output field (Zienkiewicz-Zhu: per element, the distance of the field from its
         smoothed version - its global L2 projection on continuous H1 of the order -, ``eta_e^2 = int_e |F - P F|^2``
@@ -1833,6 +1879,8 @@ def _table(rule: Any, n: int, m: int, fill: Any) -> np.ndarray:
         fill(rule.IntPoint(k), d)
         out[k] = d.GetDataArray()
     return out
+
+
 
 
 def _number(value: Any, t: float) -> float:

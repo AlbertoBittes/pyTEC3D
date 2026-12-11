@@ -119,6 +119,17 @@ def test_loads_follow_the_lists():
     assert abs(at(system.solution[Field.A], [0.3, 0.5])) < 1e-12 * abs(a4)
 
 
+def test_a_failing_function_raises():
+    """An error in a user's function (compiled by numba, called by MFEM from C, where it is only printed) is raised
+    by the system's call."""
+    model = square(2, 4)
+    model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+    system = LinearSystem(model, AV(dim=2, order=2))
+    with pytest.raises(ModelError, match="ZeroDivisionError"):
+        system.boundary_condition(Field.A, "ends", lambda x, t: 1.0 / (x[0] - x[0]))
+        system.step(1.0, static=True)
+
+
 def test_axisymmetric_potential():
     """2D axisymmetric A_z (= -A_phi), Js uniform on 1 < r < 2, the exact A_z = a r^2 fixed on the boundary:
     -d/dr (nu (1/r) d(r A)/dr) = J gives a = -mu0 J / 3 (order 2: exact)."""
