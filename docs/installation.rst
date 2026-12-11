@@ -131,4 +131,4 @@ A first analysis, on a copy of an example (see :doc:`examples/index`):
 
    cp -r examples/coil_2D_avolt ~/first_run && cd ~/first_run
    python macro.py
-   ls output          # the ParaView files of the steps, and the run log
+   ls output          # the ParaView files of the steps

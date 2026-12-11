@@ -20,7 +20,7 @@
 * :mod:`pytec3d.convert` - the mesh format converter (ANSYS .cdb, VTU, Gmsh -> an MFEM .mesh);
 * :mod:`pytec3d.errors` - the exceptions.
 
-The log: :func:`set_log_level` (or ``PYTEC3D_LOG_LEVEL``), on MPI rank 0.
+The log: :func:`set_log_level` (or ``PYTEC3D_LOG_LEVEL``), :func:`set_log_file`, on MPI rank 0.
 """
 
 from importlib.metadata import PackageNotFoundError, version
@@ -45,6 +45,8 @@ from .system import LinearSystem, NonlinearSystem
 
 #: Change the level of the package log (``"DEBUG"``, ``logging.WARNING``, ...; see pytec3d._logging).
 set_log_level = Log.set_level
+#: Also write the package log to a file (rank 0), the run's summary at its end: ``set_log_file("run.log")``.
+set_log_file = Log.open_file
 
 try:
     __version__ = version("pytec3d")
@@ -53,9 +55,9 @@ except PackageNotFoundError:  # Not installed: the source tree.
 
 __all__ = [
     "AV",
+    "AStar",
     "BodyLoad",
     "BoundaryCondition",
-    "AStar",
     "BoundaryFlux",
     "Curve",
     "CutLayer",
@@ -80,4 +82,5 @@ __all__ = [
     "VertexLoad",
     "__version__",
     "set_log_level",
+    "set_log_file",
 ]

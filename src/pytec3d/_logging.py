@@ -15,8 +15,10 @@ Every rank runs the same code and logs the same records; the handlers drop them 
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
+import time
 from datetime import datetime
 from typing import ClassVar, TextIO
 
@@ -120,6 +122,8 @@ class Log:
     _counter: ClassVar[CountingHandler | None] = None
     #: The handler of the log file, if any.
     _file_handler: ClassVar[logging.FileHandler | None] = None
+    #: Whether the run's summary is registered for the exit.
+    _summary: ClassVar[bool] = False
 
     @classmethod
     def rank(cls) -> int:
@@ -213,6 +217,17 @@ class Log:
         handler.setFormatter(SolverStyleFormatter(use_color=False))
         logging.getLogger(cls.ROOT).addHandler(handler)
         cls._file_handler = handler
+        if not cls._summary:
+            cls._summary = True
+            atexit.register(cls._run_summary, time.perf_counter())
+
+    @classmethod
+    def _run_summary(cls, start: float) -> None:
+        """Log the run's end (wall time, warnings, errors) and close the log file."""
+        warnings, errors = cls.counts()
+        logging.getLogger(cls.ROOT).info("Run finished in %.1f s: %d warning(s), %d error(s).",
+                                         time.perf_counter() - start, warnings, errors)
+        cls.close_file()
 
     @classmethod
     def close_file(cls) -> None:

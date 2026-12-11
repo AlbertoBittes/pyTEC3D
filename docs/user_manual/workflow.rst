@@ -73,3 +73,5 @@ The log
 
 The package logs (rank 0) the model, the system (fields, DOFs, set-up time) and one line per step (linear and Newton
 iterations, time). The level: ``pytec3d.set_log_level("DEBUG")`` or the environment variable ``PYTEC3D_LOG_LEVEL``.
+``pytec3d.set_log_file("run.log")`` also writes it to a file (rank 0), with the run's wall time and warning and error
+counts at the end.
