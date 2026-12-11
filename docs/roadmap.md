@@ -1003,7 +1003,20 @@ partial assembly for large ND problems.
 * Open (found 2026-12-11): coil_3D_avoltemf_edge_ferr failed once in the simple suite with "the computed current
   direction vanishes in some elements" (the electrokinetic solve of its coil); 6 runs alone and 40 hash seeds pass,
   like the one-off failure of test_computed_coil_direction. Only seen under the suite's parallel load; to revisit
-  with the coil sources (the direction at the points).
+  with the coil sources (the direction at the points). Clue (2026-12-11): once, numpy's "overflow in square" at
+  _coil_direction.py:236 (the distances from the cut's face centres), not reproduced in 40 builds: garbage in the
+  centres or the element positions, intermittently.
+* **The gradient kernel: three fixes** (found with the T0 sources):
+  - every gradient in the kernel (A free on every wall): L = G^T M G singular (the constants), its CG stalled
+    (1e-10 by luck with the direct coil source, 3e-5 with curl T0: AV did not converge). One gradient left out (the
+    same span): L regular, CG in 16 iterations. MFEM's OrthoSolver was tried first: the steps converged but its CG
+    stalled at 1e-7 (AMG on the singular L).
+  - the scalars' rows and columns projected off the kernel field by field: a kernel vector (G e, alpha e) (T-phi's
+    T' = grad psi, phi += psi in the conductors) couples two fields, the projection of each part alone left the
+    column inconsistent (T-phi with a fixed carried scalar and a conductor: FGMRES stalled). All the fields at once.
+  - time-harmonic: the real form needs vectors free in K' and C apart; T-phi's (G e, c e) depends on the weight c of
+    C (j omega in the harmonic: no real kernel vector), the projection off (G e, omega e) broke a consistent
+    right-hand side. ``_kernel(..., each=(K', C))`` keeps the vectors every matrix leaves free (A-V's: all).
 * **Errors of numba functions raise** (open point 3 of 2026-12-10): MFEM calls a load's or boundary condition's
   ``f(x, t)`` from C, where numba only prints the error and returns 0. The system's public calls (the constructor,
   assemble, the loads and conditions, step, harmonic, adapt) catch them through sys.unraisablehook (numba's only) and

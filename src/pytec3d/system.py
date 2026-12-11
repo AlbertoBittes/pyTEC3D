@@ -762,7 +762,7 @@ class LinearSystem:
             self.circuit.at(self.time)
         ess, values = self._essential(self.time)
         real = {"K": 1.0, "M": -w * w, "C": w}
-        kernel = self._kernel(real, ess)
+        kernel = self._kernel(real, ess, ({"K": 1.0, "M": -w * w}, {"C": 1.0}))
         K = self._matrix({"K": 1.0, "M": -w * w}, kernel)[0]
         C = self._matrix({"C": 1.0}, kernel)[0]
         S, diag, D = self._matrix(real, kernel)
@@ -918,10 +918,12 @@ class LinearSystem:
             w = weights.get(form, weights.get(form + "_t", 0.0))
             for r, c, value in entries:
                 D[self._dense_index(test, r), self._dense_index(trial, c)] += w * value
-        for n in fields:
-            for vectors in (columns[n], rows[n]):
-                for j in range(nd) if kernel else ():
-                    vectors[:, j] = self._project(kernel, self._embed(n, vectors[:, j]), None)[self._slice(n)]
+        for vectors in (columns, rows) if kernel else ():   # (all the fields at once: a kernel vector (G e, alpha e)
+            for j in range(nd):                               # couples two)
+                v = sum(self._embed(n, vectors[n][:, j]) for n in fields)
+                self._project(kernel, v, None)
+                for n in fields:
+                    vectors[n][:, j] = v[self._slice(n)]
         if nd:
             mine = comm.rank == 0
             span = (0, nd) if mine else (nd, nd)
@@ -1083,11 +1085,13 @@ class LinearSystem:
 
     # ---- the gradient kernel: the right-hand sides (F, the coils' rows and columns) made consistent with it
 
-    def _kernel(self, weights: dict[str, float], ess: np.ndarray) -> list[tuple[Any, ...]]:
+    def _kernel(self, weights: dict[str, float], ess: np.ndarray, each: tuple = ()) -> list[tuple[Any, ...]]:
         """The discrete gradients in the left kernel of the eliminated step matrix (mesh fields), per edge field: the
         ones a curl-curl block without mass term leaves free (||A^T G e_i|| <= 1e-12 ||D G e_i||, D = |diag A|) and,
         with an H1 field V of the same space (A-V), the coupled vectors (G e_i, beta e_i) (<= 1e-6: the forms'
-        different rules). Kept per (forms, essential DOFs). Collective.
+        different rules). ``each``: weights of other matrices that must leave the vectors free too (the time-harmonic
+        real form: K' and C apart - T-phi's (G e_i, c e_i), c the weight of C, is not a kernel of either). Kept per
+        (forms, essential DOFs). Collective.
 
         Returns:
             Per edge field (G_k^T, M G_k, the solver of L = G_k^T M G_k, kept objects): what :meth:`_project` uses.
@@ -1096,7 +1100,7 @@ class LinearSystem:
         edges = [n for n in self._fields if self.formulation.dof_fields[n].fec is mfem.ND_FECollection]
         if not edges:
             return []
-        key = repr(sorted(f for f, w in weights.items() if w)).encode() + ess.tobytes()
+        key = repr([sorted(f for f, w in v.items() if w) for v in (weights, *each)]).encode() + ess.tobytes()
         if comm.allreduce(int(key in self._kernels), op=MPI.MIN):
             return self._kernels[key]
         A = self._matrix(weights, dense=False)[0]
@@ -1109,6 +1113,11 @@ class LinearSystem:
         first = comm.scan(n) - n
         span = (first, first + n)
         D2 = _hypre(n, np.arange(n + 1), first + np.arange(n), np.asarray(diag.GetDataArray()) ** 2, span)
+        others = []
+        for w in each:
+            B = self._matrix(w, dense=False)[0]
+            B.EliminateRowsCols(mfem.intArray(mesh_ess.tolist()))
+            others.append(B.Transpose())
         parts = []
         for name in edges:
             i = self._fields.index(name)
@@ -1147,6 +1156,24 @@ class LinearSystem:
                     coupled = (SV, alpha, mask)
                     kernel = kernel | mask
                 break
+            for B in others:   # (free in each other matrix too)
+                BG = mfem.ParMult(B, Gf)
+                bb = mfem.Vector()
+                mfem.ParMult(BG.Transpose(), BG).GetDiag(bb)
+                bb = np.asarray(bb.GetDataArray()).copy()
+                if coupled is not None:
+                    SV, alpha, mask = coupled
+                    BS = mfem.ParMult(B, SV)
+                    sw, sc = mfem.Vector(), mfem.Vector()
+                    mfem.ParMult(BS.Transpose(), BS).GetDiag(sw)
+                    mfem.ParMult(BG.Transpose(), BS).GetDiag(sc)
+                    bb = np.where(mask, bb + 2.0 * alpha * np.asarray(sc.GetDataArray())
+                                  + alpha ** 2 * np.asarray(sw.GetDataArray()), bb)
+                kernel &= bb <= 1e-12 * r
+                if coupled is not None:
+                    coupled = (coupled[0], coupled[1], coupled[2] & kernel)
+            if comm.allreduce(int(kernel.sum())) == h1.GlobalTrueVSize() and comm.rank == 0 and kernel.any():
+                kernel[np.argmax(kernel)] = False   # (every gradient: one left out, the same span - L not singular)
             nk = int(kernel.sum())
             if not comm.allreduce(nk):
                 continue
