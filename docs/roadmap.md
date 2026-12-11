@@ -1066,3 +1066,35 @@ partial assembly for large ND problems.
     under-resolved at 12^3: the dual bracket). Tests: tests/test_sources.py (order 2 on 8^3, 1 %).
   - T-phi needs n x T = 0 on the conductors' surfaces as before (the user's boundary condition), T' only:
     the carried T0 stays.
+  - Open: Newton from the start H = T0 (closed_core TPHI3D_edge_t0_nonlinear: T0 on the whole frame saturates the
+    iron at the first state; plain Newton wanders, a line search of 6 halvings converges in 26 iterations). Options: a
+    T0 confined to the coil's neighbourhood, or a first iterate at the unsaturated secant.
+  - Open: T-phi harmonic, a coil fixed to 1 A vs the same current from a circuit source: plate losses 5e-4 apart
+    (A-V: identical), before and after the MFEM real form - the gradient-kernel projection of the dense column?
+
+### MFEM classes in place of our own (2026-12-11, user: "use as much as possible already existing mfem stuff")
+
+* The time-harmonic real form: ``mfem.ComplexHypreParMatrix(K', w C)`` (Hermitian convention: [[K', -wC], [wC,
+  K']], one HypreParMatrix, rank by rank the real rows then the imaginary), w C with its essential rows and columns
+  eliminated (the eliminated columns into the imaginary right-hand side); preconditioner
+  ``mfem.BlockDiagonalPreconditioner`` diag(P, P). Replaces _RealForm and _BlockDiagonal; results identical.
+* The dense block's inverse: ``mfem.DenseMatrixInverse`` on the first rank (``IdentityOperator(0)`` on the others),
+  in place of _Dense.
+* AMS on a field's active DOFs (a field on part of the mesh): ``mfem.TripleProductOperator(P, AMS, P^T)`` (zero on
+  the inactive rows: essential, their residual zero), in place of _Subspace; the AMS setup on P^T G Q stays ours
+  (hypre needs the restricted gradient and vertex coordinates; MFEM has no restricted-AMS class). As CG's
+  preconditioner (a Solver): a one-block ``BlockDiagonalPreconditioner``.
+* Kept, with reasons:
+  - the gradient-kernel projection (_kernel/_project): MFEM's own (miniapps/common DivergenceFreeProjector, tesla /
+    volta) is the same M-orthogonal projection and PyMFEM does not wrap it; hypre AMS's SetSingularProblem still needs
+    a consistent right-hand side; MFEM has no tree gauge. Alternatives if it keeps biting: an epsilon mass on the
+    singular blocks (MFEM examples' way; the solution moved by O(eps)), or a tree-cotree gauge of our own.
+  - carried scalars and the monolithic matrix: the products are MFEM's (HypreParMatrix Mult); the dense rows and
+    columns stay vectors because they are projected off the gradient kernel, and HypreParMatrixFromBlocks gives the
+    one HypreParMatrix that EliminateRowsCols, ComplexHypreParMatrix, the kernel and hypre's matvec need - a
+    BlockOperator route would trade those for ConstrainedOperator / ComplexOperator compositions in Python.
+  - the Krylov tolerance relative to the right-hand side: MFEM's own SetAbsTol from a reference; an
+    IterativeSolverController would be a Python director called every iteration.
+  - _native: PyMFEM 4.10 integrators take one rule (SetIntegrationRule): the geometry-rule wrapper stays for meshes
+    of several geometries; MFEM's QuadratureFunctionCoefficient reads by index without a check; the projection of a
+    gradient on mixed meshes.

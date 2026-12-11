@@ -860,20 +860,29 @@ class LinearSystem:
         real = {"K": 1.0, "M": -w * w, "C": w}
         kernel = self._kernel(real, ess, ({"K": 1.0, "M": -w * w}, {"C": 1.0}))
         K = self._matrix({"K": 1.0, "M": -w * w}, kernel)[0]
-        C = self._matrix({"C": 1.0}, kernel)[0]
+        C = self._matrix({"C": w}, kernel)[0]
         S, diag, D = self._matrix(real, kernel)
         n, ess_list = K.Height(), mfem.intArray(ess.tolist())
         xr, br = np.zeros(n), self._rhs(self.time)
         xr[ess] = values
-        bi = -w * _mult(C, xr)   # (the fixed real values through w C into the imaginary rows)
         Xr, Br = mfem.Vector(xr), mfem.Vector(br)
         mfem.EliminateBC(K, K.EliminateRowsCols(ess_list), ess_list, Xr, Br)
-        C.EliminateRowsCols(ess_list)
+        Ce = C.EliminateCols(ess_list)
+        C.EliminateRows(ess_list)
+        bi = -_mult(Ce, xr)   # (the fixed real values through w C into the imaginary rows)
         bi[ess] = 0.0
         br = self._project(kernel, np.asarray(Br.GetDataArray()).copy(), ess)
         bi = self._project(kernel, bi, ess)
         inner = self._linear_solver(S, diag, D, real, ess)   # (eliminates S's blocks itself)
-        A, prec = _RealForm(K, C, w, ess), _BlockDiagonal(inner._prec, n)
+        # MFEM's real form of K' + j w C, [[K', -w C], [w C, K']] (rank by rank: the real rows, then the imaginary),
+        # preconditioned by diag(P, P)
+        Z = mfem.ComplexHypreParMatrix(K, C, False, False)
+        A = Z.GetSystemMatrix()
+        offsets = mfem.intArray([0, n, 2 * n])
+        prec = mfem.BlockDiagonalPreconditioner(offsets)
+        prec.SetDiagonalBlock(0, inner._prec)
+        prec.SetDiagonalBlock(1, inner._prec)
+        prec._kept = (offsets, Z, K, C, Ce, inner)
         gmres = mfem.FGMRESSolver(self.model.comm)
         gmres.SetKDim(200)
         gmres.SetMaxIter(self.max_iter)
@@ -1094,8 +1103,13 @@ class LinearSystem:
                     kept += [B, local]
                 active = np.ones(B.Height(), dtype=bool)
                 active[self.inactive[n]] = False
-                if comm.allreduce(int(not active.all())):   # (a field on part of the mesh: AMS on its own DOFs)
-                    p = _Subspace(self._ams(B, n, active, singular), active)
+                if comm.allreduce(int(not active.all())):   # (a field on part of the mesh: AMS on its own DOFs,
+                    ams = self._ams(B, n, active, singular)      # P AMS P^T - zero on the others, eliminated)
+                    ams.SetPrintLevel(0)
+                    P = ams._kept[1]
+                    Pt = P.Transpose()
+                    p = mfem.TripleProductOperator(P, ams, Pt, False, False, False)
+                    p._kept = (ams, P, Pt)
                 else:
                     p = mfem.HypreAMS(B, self.spaces[n])
                     if singular:
@@ -1107,7 +1121,8 @@ class LinearSystem:
                 p = mfem.HypreBoomerAMG(B)
                 if self._vdim(n) > 1:   # (the components as a system: byVDIM)
                     p.SetSystemsOptions(self._vdim(n), False)
-            p.SetPrintLevel(0)
+            if hasattr(p, "SetPrintLevel"):
+                p.SetPrintLevel(0)
             LOGGER.debug("Preconditioner of %s: %s.", n.name, type(p).__name__)
             groups.append(p)
         if self._n_dense:
@@ -1116,9 +1131,20 @@ class LinearSystem:
             D[fixed, :] = 0.0
             D[:, fixed] = 0.0
             D[fixed, fixed] = 1.0
-            groups.append(_Dense(D if comm.rank == 0 else np.zeros((0, 0))))
+            if comm.rank == 0:   # (MFEM's dense inverse of the first rank's block; none on the others)
+                dm = mfem.DenseMatrix(np.ascontiguousarray(D))
+                inverse = mfem.DenseMatrixInverse(dm)
+                inverse._dm = dm
+            else:
+                inverse = mfem.IdentityOperator(0)
+            groups.append(inverse)
         if len(groups) == 1:
             solver, prec = mfem.CGSolver(comm), groups[0]
+            if not isinstance(prec, mfem.Solver):   # (an operator: as MFEM's one-block preconditioner)
+                offsets = mfem.intArray([0, A.Height()])
+                prec = mfem.BlockDiagonalPreconditioner(offsets)
+                prec.SetDiagonalBlock(0, groups[0])
+                kept += [offsets, groups[0]]
         else:
             offsets = mfem.intArray(self._offsets.tolist())
             prec = mfem.BlockLowerTriangularPreconditioner(offsets)
@@ -2077,29 +2103,6 @@ def _selection(mask: np.ndarray, comm: Any) -> Any:
     return _hypre(len(mask), indptr, first + np.arange(k), np.ones(k), (first, first + k))
 
 
-class _Subspace(mfem.Solver):
-    """A preconditioner of the active rows only (the others eliminated: the identity)."""
-
-    def __init__(self, P: Any, active: np.ndarray) -> None:
-        mfem.Solver.__init__(self, len(active))
-        self.P, self.active = P, active
-        self._x, self._y = mfem.Vector(int(active.sum())), mfem.Vector(int(active.sum()))
-
-    def SetOperator(self, op: Any) -> None:   # noqa: N802 (MFEM's interface)
-        """Nothing: made for one matrix."""
-
-    def SetPrintLevel(self, level: int) -> None:   # noqa: N802
-        self.P.SetPrintLevel(level)
-
-    def Mult(self, x: Any, y: Any) -> None:   # noqa: N802
-        X, Y = np.asarray(x.GetDataArray()), y.GetDataArray()
-        self._x.GetDataArray()[:] = X[self.active]
-        self._y.Assign(0.0)
-        self.P.Mult(self._x, self._y)
-        Y[:] = X
-        Y[self.active] = self._y.GetDataArray()
-
-
 def _injection(n: int, lo: int, hi: int, span: tuple[int, int]) -> Any:
     """The injection of a field's true DOFs (their columns: span) in the rows lo..hi of a system of n local rows."""
     indptr = np.concatenate([np.zeros(lo + 1, dtype=np.int64), np.arange(1, hi - lo + 1), np.full(n - hi, hi - lo)])
@@ -2117,64 +2120,11 @@ def _from_blocks(blocks: dict[tuple[int, int], Any], n: int) -> Any:
     return A
 
 
-class _RealForm(mfem.Operator):
-    """y = [[K', -wC], [wC, K']] x, the off-diagonal blocks zero on the essential rows (K' eliminated: the identity
-    there)."""
-
-    def __init__(self, K: Any, C: Any, w: float, ess: np.ndarray) -> None:
-        self.n = K.Height()
-        mfem.Operator.__init__(self, 2 * self.n)
-        self.K, self.C, self.w, self.ess = K, C, w, ess
-
-    def Mult(self, x: Any, y: Any) -> None:   # noqa: N802 (MFEM's interface)
-        n, X, Y = self.n, np.asarray(x.GetDataArray()), y.GetDataArray()
-        xr, xi = X[:n].copy(), X[n:].copy()
-        cr, ci = _mult(self.C, xr), _mult(self.C, xi)
-        cr[self.ess] = ci[self.ess] = 0.0
-        Y[:n] = _mult(self.K, xr) - self.w * ci
-        Y[n:] = _mult(self.K, xi) + self.w * cr
-
-
-class _BlockDiagonal(mfem.Solver):
-    """diag(P, P): the real preconditioner on each part."""
-
-    def __init__(self, P: Any, n: int) -> None:
-        mfem.Solver.__init__(self, 2 * n)
-        self.P, self.n = P, n
-
-    def SetOperator(self, op: Any) -> None:   # noqa: N802
-        """Nothing: made for one matrix."""
-
-    def Mult(self, x: Any, y: Any) -> None:   # noqa: N802
-        X, Y = np.asarray(x.GetDataArray()), y.GetDataArray()
-        for part in (slice(0, self.n), slice(self.n, 2 * self.n)):
-            b = mfem.Vector(self.n)
-            b.Assign(0.0)
-            self.P.Mult(mfem.Vector(X[part].copy()), b)
-            Y[part] = b.GetDataArray()
-
-
 def _mult(A: Any, x: np.ndarray) -> np.ndarray:
     """A x, NumPy in and out."""
     y = mfem.Vector(A.Height())
     A.Mult(mfem.Vector(x), y)
     return np.asarray(y.GetDataArray()).copy()
-
-
-class _Dense(mfem.Solver):
-    """The exact inverse of the dense block (the first rank's; empty on the others)."""
-
-    def __init__(self, D: np.ndarray) -> None:
-        mfem.Solver.__init__(self, len(D))
-        self.inverse = np.linalg.inv(D) if len(D) else D
-
-    def SetOperator(self, op: Any) -> None:   # noqa: N802 (MFEM's interface)
-        """Nothing: made for one matrix."""
-
-    def Mult(self, x: Any, y: Any) -> None:   # noqa: N802
-        """y = D^-1 x."""
-        if len(self.inverse):
-            y.GetDataArray()[:] = self.inverse @ np.asarray(x.GetDataArray())
 
 
 def _coefficient(value: Any, vdim: int) -> Any:
