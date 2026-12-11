@@ -991,7 +991,10 @@ partial assembly for large ND problems.
   preconditioned by z_i = P_i^-1 (r_i - (A z)_i) over the fields in order (the diagonal blocks' AMS / BoomerAMG /
   dense inverse as before, the couplings to the earlier fields through the matrix: one product with A per field after
   the first), no knowledge of the formulation. eddy_sphere m = 16 at 1e-8: A-V 96 -> 67, T-phi 269 -> 151 iterations
-  (10.8 / 10.7 s; main 11.6 / 8.8). Both suites 1385 -> 1302 s.
+  (10.8 / 10.7 s; main 11.6 / 8.8). Both suites 1385 -> 1302 s. MFEM's BlockLowerTriangularPreconditioner then
+  replaced the class of our own (user: "stick to mfem stuff as much as possible"): its off-diagonal blocks the
+  matrix's below the diagonal with the essential rows and columns eliminated; the same iterations (67 / 151), suites
+  26/26 and 28/28 (1270 s).
 * **Loads follow the lists** (user; open point 8 of 2026-12-10): the body loads and boundary fluxes are linear forms of
   their own (no longer integrators in the formulation's F), rebuilt from ``system.body_loads`` /
   ``system.boundary_fluxes`` at a step when these changed (records, fields, sets, or a value assigned: the coefficient

@@ -879,7 +879,8 @@ class LinearSystem:
             dense: False: the mesh fields only.
 
         Returns:
-            The matrix, its diagonal blocks of the mesh fields, the dense block (on every rank).
+            The matrix, its blocks on and below the diagonal (by block row and column: the mesh fields, then the
+            dense block), the dense block (on every rank).
         """
         comm, fields = self.model.comm, self._fields
         index = {n: i for i, n in enumerate(fields)}
@@ -912,7 +913,7 @@ class LinearSystem:
                     else:
                         D[self._dense[test, m], self._dense[trial, m]] += w * value
         if not dense:
-            return _from_blocks(blocks, nf), [], D
+            return _from_blocks(blocks, nf), {k: M for k, M in blocks.items() if k[0] >= k[1]}, D
         for (form, test, trial), entries in self._stamps.items():
             w = weights.get(form, weights.get(form + "_t", 0.0))
             for r, c, value in entries:
@@ -937,7 +938,7 @@ class LinearSystem:
                     else:
                         blocks[i, nf] = M
         A = _from_blocks(blocks, nf + (1 if nd else 0))
-        return A, [blocks[i, i] for i in range(nf)], D
+        return A, {k: M for k, M in blocks.items() if k[0] >= k[1]}, D
 
     def _dense_index(self, name: Any, r: int) -> int:
         """The index in the dense block of a circuit's unknown or of an instance (by its index in its field)."""
@@ -970,18 +971,18 @@ class LinearSystem:
         out[self._slice(name)] = values
         return out
 
-    def _linear_solver(self, A: Any, diag: list[Any], D: np.ndarray, weights: dict[str, float],
+    def _linear_solver(self, A: Any, blocks: dict[tuple[int, int], Any], D: np.ndarray, weights: dict[str, float],
                        ess: np.ndarray) -> Any:
         """The Krylov solver of an eliminated matrix: one field, no dense block - CG with hypre's AMS (edge) or
-        BoomerAMG (H1); else FGMRES with the block lower-triangular preconditioner by field (each diagonal block
-        eliminated as the matrix, the dense block inverted exactly; the couplings of the earlier fields through A).
+        BoomerAMG (H1); else FGMRES with MFEM's block lower-triangular preconditioner by field (each block eliminated
+        as the matrix; the diagonal ones: AMS / BoomerAMG, the dense block inverted exactly).
         AMS: singular without a mass term on the field (C), else on its
         block with the diagonal scaled by 1 + 1e-4 (a mass term on part of the domain: SPD). Collective."""
         comm, kept = self.model.comm, []
         groups = []
         for i, n in enumerate(self._fields):
             lo, hi = self._offsets[i], self._offsets[i + 1]
-            B = mfem.HypreParMatrix(diag[i])
+            B = mfem.HypreParMatrix(blocks[i, i])
             kept += [B, B.EliminateRowsCols(mfem.intArray((ess[(ess >= lo) & (ess < hi)] - lo).tolist()))]
             if self.formulation.dof_fields[n].fec is mfem.ND_FECollection:
                 singular = not any(weights.get(c, 0.0) and (c, n, n) in self.operators
@@ -1021,7 +1022,18 @@ class LinearSystem:
         if len(groups) == 1:
             solver, prec = mfem.CGSolver(comm), groups[0]
         else:
-            prec = _Triangular(A, groups, self._offsets)
+            offsets = mfem.intArray(self._offsets.tolist())
+            prec = mfem.BlockLowerTriangularPreconditioner(offsets)
+            for k, g in enumerate(groups):
+                prec.SetDiagonalBlock(k, g)
+            local = [ess[(ess >= lo) & (ess < hi)] - lo for lo, hi in zip(self._offsets[:-1], self._offsets[1:])]
+            for (i, j), M in blocks.items():
+                if i > j:   # (the couplings to the earlier blocks, eliminated as the matrix)
+                    L = mfem.HypreParMatrix(M)
+                    L.EliminateRows(mfem.intArray(local[i].tolist()))
+                    kept += [L, L.EliminateCols(mfem.intArray(local[j].tolist()))]
+                    prec.SetBlock(i, j, L)
+            kept += [offsets, *groups]
             solver = mfem.FGMRESSolver(comm)
             solver.SetKDim(100)
         solver.SetPreconditioner(prec)
@@ -1921,37 +1933,6 @@ def _selection(mask: np.ndarray, comm: Any) -> Any:
     first = comm.scan(k) - k
     indptr = np.concatenate([[0], np.cumsum(mask)]).astype(np.int64)
     return _hypre(len(mask), indptr, first + np.arange(k), np.ones(k), (first, first + k))
-
-
-class _Triangular(mfem.Solver):
-    """The block lower-triangular preconditioner by field (a multiplicative field split, the same for any
-    formulation): z_i = P_i^-1 (r_i - (A z)_i), z holding the fields before i - one product with A per field after
-    the first. Halves the iterations of the coupled fields against the block diagonal (eddy_sphere m = 16, T-phi
-    269 -> 151, A-V 96 -> 67)."""
-
-    def __init__(self, A: Any, groups: list[Any], offsets: np.ndarray) -> None:
-        mfem.Solver.__init__(self, A.Height())
-        self.A, self.groups = A, groups
-        self.blocks = [slice(int(lo), int(hi)) for lo, hi in zip(offsets[:-1], offsets[1:])]
-        self._t = mfem.Vector(A.Height())
-        self._r = [mfem.Vector(b.stop - b.start) for b in self.blocks]
-        self._z = [mfem.Vector(b.stop - b.start) for b in self.blocks]
-
-    def SetOperator(self, op: Any) -> None:   # noqa: N802 (MFEM's interface)
-        """Nothing: made for one matrix."""
-
-    def Mult(self, x: Any, y: Any) -> None:   # noqa: N802
-        X, Y, T = x.GetDataArray(), y.GetDataArray(), self._t.GetDataArray()
-        Y[:] = 0.0
-        for k, (b, g, r, z) in enumerate(zip(self.blocks, self.groups, self._r, self._z)):
-            R = r.GetDataArray()
-            R[:] = X[b]
-            if k:
-                self.A.Mult(y, self._t)
-                R -= T[b]
-            z.Assign(0.0)
-            g.Mult(r, z)
-            Y[b] = z.GetDataArray()
 
 
 class _Subspace(mfem.Solver):
