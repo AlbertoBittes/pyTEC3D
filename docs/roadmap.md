@@ -982,3 +982,8 @@ partial assembly for large ND problems.
   iterations; main factorizes, its iterative settings 1e-6 / 1e-10): eddy_sphere m = 16 1e-10 -> 1e-8: AV 133 -> 96,
   T-phi 354 -> 269 iterations, the moment equal to 6e-9 / 2e-8 (1e-6: 58 / 173 iterations, 1e-6). The macros 1e-10
   -> 1e-8; the exactness tests (patch, periodic, Newton = linear) set 1e-12 themselves.
+* **Newton reassembles only the forms of the laws** (user: "only nonlinear ones"): a bilinear form whose domain has
+  both constant and law (point) coefficients is split by attribute in two forms, the constant one assembled once, the
+  law one at each iteration, the operator their sum; a form whose point coefficients did not change (the values
+  written only where they differ, gathered over the ranks) is not reassembled. magnet_bh assembly 12.4 -> 9.8 s;
+  formulations suite 1668 -> 1222 s with the 1e-8 tolerance.

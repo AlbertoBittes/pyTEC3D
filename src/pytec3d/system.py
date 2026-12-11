@@ -211,6 +211,12 @@ class LinearSystem:
         #: The properties given as functions of the points, at the quadrature points: (attribute, name) -> values.
         self._at_x: dict[tuple, np.ndarray] = {}
         self.forms: dict[tuple, Any] = {}
+        self._uses: dict[tuple, set[str]] = {}   # (the point coefficients of each form: reassembled when they change)
+        # (a bilinear form's integrators on the attributes of a point coefficient - a law's, f(x) -, apart: the rest is
+        # assembled once, these again when their coefficients change; the operator is the sum)
+        self._point_forms: dict[tuple, Any] = {}
+        self._parts: dict[tuple, list[Any]] = {}
+        self._changed: set[str] = set()   # (the point coefficients the last _update_points changed)
         #: The loads and boundary conditions applied, in order (pytec3d.loads).
         self.boundary_conditions: list[BoundaryCondition] = []
         self.boundary_fluxes: list[BoundaryFlux] = []
@@ -315,8 +321,26 @@ class LinearSystem:
         dc.Save()
         dc.cycle += 1
 
-    def _assemble(self, comm: Any) -> None:
-        for key, form in self.forms.items():
+    def _assemble(self, comm: Any, changed: set[str] | None = None) -> None:
+        """Assemble the forms into operators; with @p changed only those whose point coefficients are in it (the
+        others keep their operators: the laws' forms in Newton's iterations)."""
+        keys = list(self.forms) + [key for key in self._point_forms if key not in self.forms]
+        for key in keys:
+            form = self.forms.get(key)
+            if key in self._point_forms:   # (a constant part assembled once, the point part when it changes)
+                parts = self._parts.setdefault(key, [None, None])
+                if changed is not None and key in self.operators and not self._uses.get(key, set()) & changed:
+                    continue
+                for i, f in enumerate((form, self._point_forms[key])):
+                    if f is not None and (i or changed is None or parts[0] is None):
+                        f.Update()
+                        f.Assemble(0)
+                        f.Finalize(0)
+                        parts[i] = f.ParallelAssemble()
+                self.operators[key] = parts[1] if parts[0] is None else mfem.ParAdd(parts[0], parts[1])
+                continue
+            if changed is not None and key in self.operators and not self._uses.get(key, set()) & changed:
+                continue
             if isinstance(form, dict):   # (per instance: a row, a column, or the integral of scalar x scalar)
                 out = {}
                 for material, lf in form.items():
@@ -1315,6 +1339,8 @@ class LinearSystem:
 
         def make(attributes: list[int]) -> Any:
             c, point = (None, False) if coefficient is None else self._coefficient(coefficient, attributes)
+            if point:
+                self._uses.setdefault(key, set()).add(coefficient)
             obj = integ.integrator() if c is None else integ.integrator(c)
             obj = mfem.TransposeIntegrator(obj) if integ.transpose else obj
             return Native.geometry_rule(obj, self._qorder)   # (one rule for all the forms: the A-V gauge exact)
@@ -1326,11 +1352,16 @@ class LinearSystem:
         key = (form, test, trial)
         scalar = [field for field in (test, trial) if field in self.instances]
         if not scalar:
-            if key not in self.forms:
-                fi = self.spaces[test]
-                self.forms[key] = (mfem.ParLinearForm(fi) if trial is None else mfem.ParBilinearForm(fi)
-                                   if trial == test else mfem.ParMixedBilinearForm(self.spaces[trial], fi))
-            self.forms[key].AddDomainIntegrator(make(on), marker(on))
+            constant = [a for a in on if coefficient is None or coefficient in self._p[a]]
+            for part, forms in ((constant, self.forms), ([a for a in on if a not in constant],
+                                                          self.forms if trial is None else self._point_forms)):
+                if not part:
+                    continue
+                if key not in forms:
+                    fi = self.spaces[test]
+                    forms[key] = (mfem.ParLinearForm(fi) if trial is None else mfem.ParBilinearForm(fi)
+                                  if trial == test else mfem.ParMixedBilinearForm(self.spaces[trial], fi))
+                forms[key].AddDomainIntegrator(make(part), marker(part))
             return
         mesh_field = next((field for field in (test, trial) if field not in self.instances), None)
         if mesh_field is None and not hasattr(self, "_l2"):   # (scalar x scalar: integrals on L2 of order 0)
@@ -1594,9 +1625,11 @@ class LinearSystem:
                 self._field_at(term.field, term.operator, term.dt)
 
     def _update_points(self) -> None:
-        """Set the point coefficients' values from the materials, the points and the solution (the laws)."""
-        self._at = {}
+        """Set the point coefficients' values from the materials, the points and the solution (the laws); the names of
+        those whose values changed (on any rank) in _changed. Collective."""
+        self._at, changed = {}, set()
         if not self._points:
+            self._changed = set()
             return
         self._prefetch({i for laws in self._laws.values() for law in laws for i in law.inputs
                         if not isinstance(i, str)})
@@ -1613,12 +1646,19 @@ class LinearSystem:
                 v = np.asarray(p[name], dtype=float)
                 v = v[:len(idx)] if v.shape[:1] == (n,) else v
                 if len(shape) < 2:
-                    np.asarray(qfs[0].GetDataArray()).reshape(-1, max(1, int(np.prod(shape))))[idx] = \
-                        v.reshape(-1, max(1, int(np.prod(shape))))
+                    data = np.asarray(qfs[0].GetDataArray()).reshape(-1, max(1, int(np.prod(shape))))
+                    new = np.broadcast_to(v.reshape(-1, max(1, int(np.prod(shape)))), data[idx].shape)
+                    if not np.array_equal(data[idx], new):
+                        data[idx] = new
+                        changed.add(name)
                 else:
                     for k, qf in enumerate(qfs):
-                        np.asarray(qf.GetDataArray())[idx] = v[..., k // shape[0], k % shape[0]]
-
+                        data = np.asarray(qf.GetDataArray())
+                        new = np.broadcast_to(v[..., k // shape[0], k % shape[0]], data[idx].shape)
+                        if not np.array_equal(data[idx], new):
+                            data[idx] = new
+                            changed.add(name)
+        self._changed = set().union(*self.model.comm.allgather(changed))
     def _outputs(self) -> None:
         """The output fields of the formulation in their L2 grid functions: per attribute its domain's terms at the
         quadrature points, L2-projected element by element. Collective.
@@ -1965,7 +2005,9 @@ class NonlinearSystem(LinearSystem):
             self._store(x, self.solution)
             self._store(c_v * x + h, self.rate)
             self._store(c_a * x + h_a, self.acceleration)
-            self.assemble()
+            self._update_points()   # (the forms of the coefficients the solution changed: the laws')
+            with Native.assembling(comm):
+                self._assemble(comm, self._changed)
             r = _mult(self._matrix({"K": 1.0}, kernel)[0], x) - self._rhs(t)
             if c_v:
                 C = self._matrix({"C": 1.0}, kernel)[0]
