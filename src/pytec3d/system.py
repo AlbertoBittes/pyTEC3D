@@ -73,6 +73,7 @@ from ._coil_direction import coil_direction, zeta
 from ._logging import Log
 from ._mfem import MPI, attribute_marker, mfem, true_dofs
 from ._native import Native
+from ._source_field import source_field
 from .circuit import Circuit, CircuitBlock
 from .domain import Domain
 from .errors import ModelError, SolveError
@@ -90,6 +91,8 @@ from .model import Model
 from .selection import Selection
 
 LOGGER = Log.get("pytec3d.system")
+#: t0: the unknown of the carried loads, fixed to 1 (its carrier's values x' + T0 of the loads).
+SOURCES = "SOURCES"
 
 __all__ = ["LinearSystem", "NonlinearSystem"]
 
@@ -186,13 +189,27 @@ class LinearSystem:
             self._kept.append(fec)
             self.spaces[name] = fes
             self.inactive[name] = np.flatnonzero(~true_dofs(fes, np.isin(model._attributes, on)))
+        carriers = sorted({dof.name for dof, integ in f.body_loads.values() if integ is None} if f.t0 else set())
+        if len(carriers) > 1:
+            raise ModelError(f"{type(f).__name__}: the carried loads load one DOF field (not {', '.join(carriers)})")
+        if carriers:
+            self.instances[SOURCES] = [0]
 
-        #: The carried scalars (a cut's ICUT): name -> (carrier, per instance P on its true DOFs: G zeta on the
-        #: instance's elements' DOFs; the carrier's values T' + P I).
-        self._carried: dict[Any, tuple[Any, dict[int, np.ndarray]]] = {}
+        #: The carried scalars: name -> (carrier, per instance P and P_r on its true DOFs - a cut's ICUT: G zeta on the
+        #: instance's elements' DOFs; a scalar of a density, the carried loads (SOURCES): T0 of the density in its
+        #: column and row, of the loads, made by the steps -; the carrier's values T' + P I, its rows P_r^T A).
+        self._carried: dict[Any, tuple[Any, dict[Any, tuple[np.ndarray, np.ndarray]]]] = {}
+        self._t0_key: Any = None
+        self._edge: Any = None
         for name, d in f.dof_fields.items():
             if d.carrier is not None and self.instances.get(name):
-                self._carried[name] = (d.carrier, {m: self._cut(d.carrier, m) for m in self.instances[name]})
+                zero = np.zeros(self.spaces[d.carrier].GetTrueVSize())
+                self._carried[name] = (d.carrier, {m: (zero, zero) if d.density else (P := self._cut(d.carrier, m), P)
+                                                   for m in self.instances[name]})
+        if carriers:
+            carrier = F[carriers[0]]
+            zero = np.zeros(self.spaces[carrier].GetTrueVSize())
+            self._carried[SOURCES] = (carrier, {0: (zero, zero)})
 
         # ---- the unknowns: the mesh fields' true DOFs, then the dense ones on the first rank (the scalars' instances,
         # the circuit's unknowns); the state
@@ -224,8 +241,11 @@ class LinearSystem:
         #: The nonlinear laws by attribute (a LinearSystem: none).
         self._laws: dict[int, list[Any]] = self._find_laws()
         self._p: dict[int, dict[str, Any]] = {}
+        coils = [a for a in self._attributes if self._domain[a] == Domain.STRANDED_COIL]
         for a in self._attributes:
             p = {k: v for k, v in self._properties(a).items() if not callable(v)}   # (f(x): coefficients by point)
+            if f.t0 and a in coils:   # (t0: T by point, curl T0 of it)
+                p.pop("T", None)
             replaced = {n for law in self._laws.get(a, []) for n in (law.coefficient, law.coefficient + "_t")}
             for name in replaced:   # (a law's coefficients, and those made from them, vary by point)
                 p.pop(name, None)
@@ -240,13 +260,21 @@ class LinearSystem:
 
         # ---- the stranded coils' current directions at the points: 3D solved from their shapes unless the material
         # gives ``T`` (a vector, or a function of the points) - by every new system: after a refinement too
-        coils = [a for a in self._attributes if self._domain[a] == Domain.STRANDED_COIL]
         self._directed = {a for a in coils if mesh.Dimension() == 3 and "T" not in model.materials[a].properties}
         #: The current direction at each quadrature point of the 3D stranded coils it is solved for (zero elsewhere).
         self._direction = np.zeros((len(self._X), 3))
         for a in sorted(self._directed):
             m = model.materials[a]
             self._direction += coil_direction(model, a, m.entry, m.exit, m.cut, self._qf, self._point_element)
+        if f.t0:   # (t0: the direction of every coil its solenoidal part, curl T0 of it - coil by coil, all walls free)
+            direction = np.zeros((len(self._X), 3))
+            for a in coils:
+                at, j = self._points_of[a], np.zeros((len(self._X), 3))
+                given = model.materials[a].properties.get("T")
+                j[at] = (self._direction[at] if a in self._directed else
+                         given(self._X[at].copy()) if callable(given) else np.asarray(given, dtype=float))
+                direction[at] = self._curl(self._t0(self._edge_space(), j, []))[at]
+            self._direction, self._directed = direction, set(coils)
         #: The properties given as functions of the points, at the quadrature points: (attribute, name) -> values.
         self._at_x: dict[tuple, np.ndarray] = {}
         self.forms: dict[tuple, Any] = {}
@@ -301,6 +329,7 @@ class LinearSystem:
         self._applied: tuple = ()
         self._timed: set = set()
         self._load_kept: list = []
+        self._curled: list = []   # (t0: the loads replaced by curl T0, its grid function)
         #: Krylov iterations of the current step (the log).
         self._iterations = 0
         sizes = ", ".join(f"{n.name} {fes.GlobalTrueVSize():,} ({comm.allreduce(len(self.inactive[n])):,} inactive)"
@@ -402,23 +431,88 @@ class LinearSystem:
                 form.Assemble(0)
                 form.Finalize(0)
             self.operators[key] = form.ParallelAssemble()
-        for name, (carrier, cuts) in self._carried.items():   # (x_carrier = x' + P I: rows P^T A, columns A P)
+        self._carry()
+
+    def _carry(self) -> None:
+        """The carried scalars' operators (x_carrier = x' + P I: rows P_r^T A, columns A P, P_r^T A P). Collective."""
+        for name, (carrier, cuts) in self._carried.items():
             for (form, test, trial), A in list(self.operators.items()):
                 if isinstance(A, dict) or trial is None or carrier not in (test, trial):
                     continue
-                for m, P in cuts.items():
-                    v = mfem.Vector(P)
+                for m, (P, Pr) in cuts.items():
                     if test == carrier:
                         r = mfem.Vector(A.Width())
-                        A.MultTranspose(v, r)
+                        A.MultTranspose(mfem.Vector(Pr), r)
                         self.operators.setdefault((form, name, trial), {})[m] = r.GetDataArray().copy()
                     if trial == carrier:
                         c = mfem.Vector(A.Height())
-                        A.Mult(v, c)
+                        A.Mult(mfem.Vector(P), c)
                         self.operators.setdefault((form, test, name), {})[m] = c.GetDataArray().copy()
                     if test == trial:
-                        self.operators.setdefault((form, name, name), {})[m] = comm.allreduce(
-                            float(P @ np.asarray(c.GetDataArray())))
+                        self.operators.setdefault((form, name, name), {})[m] = self.model.comm.allreduce(
+                            float(Pr @ np.asarray(c.GetDataArray())))
+
+    def _sources(self, t: float) -> None:
+        """t0: P of the carried scalars of a density (T0 of it) and of the carried loads (T0 of their values at t), n x
+        T0 = 0 on the walls of the boundary conditions of ``t0_walls``: made again when these or the loads changed, at
+        every step with a load of time-dependent value; then the carried operators, the step matrix. Collective."""
+        f = self.formulation
+        if not f.t0 or not self._carried:
+            return
+        walls = sorted({a for bc in self.boundary_conditions if bc.field == f.t0_walls
+                        for a in self._set(bc.on, boundary=True)})
+        loads = [(load, load.on, load.value) for load in self.body_loads if f.body_loads[load.field][1] is None]
+        old = self._t0_key
+        same = old is not None and old[0] == walls and len(old[1]) == len(loads) and all(
+            a[0] is b[0] and a[1] == b[1] and a[2] is b[2] for a, b in zip(old[1], loads))
+        if same and not any(_timed(load.value) for load, _, _ in loads):
+            return
+        self._t0_key = (walls, loads)
+        for name, (carrier, cuts) in self._carried.items():
+            d, fes = f.dof_fields.get(name), self.spaces[carrier]
+            if name == SOURCES:
+                P = self._t0(fes, sum((self._load_at(load, t) for load, _, _ in loads),
+                                      np.zeros((len(self._X), 3))), walls)
+                cuts[0] = (P, P)
+            elif d.density and (old is None or old[0] != walls):
+                for m in cuts:
+                    at = self._points_of[m]
+                    j = [np.zeros((len(self._X), 3)) for _ in d.density]
+                    if len(at):
+                        n, p = self._at_points(m, at)
+                        for k, c in enumerate(d.density):
+                            j[k][at] = np.broadcast_to(p[c], (n, 3))[:len(at)]
+                    P = self._t0(fes, j[0], walls)
+                    same_row = self.model.comm.allreduce(int(np.array_equal(j[0], j[1])), op=MPI.MIN)
+                    cuts[m] = (P, P if same_row else self._t0(fes, j[1], walls))
+        self._carry()
+        self._cache = None
+
+    def _t0(self, fes: Any, j: np.ndarray, fixed: list[int]) -> np.ndarray:
+        """T0 of a current density at the points on an edge space (true DOFs), n x T0 = 0 on the walls fixed.
+        Collective."""
+        return source_field(fes, self._qs, j, lambda integ: Native.geometry_rule(integ, self._qorder), fixed)
+
+    def _edge_space(self) -> Any:
+        """An edge space of the order on the whole mesh (T0 not carried), made once."""
+        if self._edge is None:
+            fec = mfem.ND_FECollection(self.order, self.model.mesh.Dimension())
+            self._edge = mfem.ParFiniteElementSpace(self.model.mesh, fec)
+            self._edge._fec = fec
+        return self._edge
+
+    def _curl(self, t0: np.ndarray, fes: Any = None) -> np.ndarray:
+        """The curl of an edge field (true DOFs; default space: :meth:`_edge_space`) at the points."""
+        gf = mfem.ParGridFunction(fes or self._edge_space())
+        gf.SetFromTrueDofs(mfem.Vector(t0))
+        return self._qf(mfem.CurlGridFunctionCoefficient(gf), 3)
+
+    def _load_at(self, load: BodyLoad, t: float) -> np.ndarray:
+        """A body load's value at the points at time t (zero off its set)."""
+        load.coefficient.SetTime(t)
+        v = self._qf(load.coefficient, 3)
+        v[~np.isin(self.model._attributes[self._point_element], self._set(load.on))] = 0.0
+        return v
 
     def _cut(self, carrier: Any, material: int) -> np.ndarray:
         """A cut's P on the carrier's true DOFs: the discrete gradient of zeta (1 at the vertices of the side of the
@@ -603,6 +697,7 @@ class LinearSystem:
             raise ValueError(f"step: a transient step needs to > time ({to} > {self.time}), theta in (0, 1], "
                              "beta > 0 and gamma >= 1/2")
         self._apply_loads(to)   # (at the step's end; rebuilt if the lists changed)
+        self._sources(to)
         for load in (*self.boundary_conditions, *self.element_constraints):
             if load.coefficient is not None:
                 load.coefficient.SetTime(to)
@@ -755,6 +850,7 @@ class LinearSystem:
     def _harmonic(self, w: float) -> np.ndarray:
         """The phasors of the time-harmonic state at the angular frequency w (see :meth:`harmonic`). Collective."""
         self._apply_loads(self.time)
+        self._sources(self.time)
         for load in (*self.boundary_conditions, *self.element_constraints):
             if load.coefficient is not None:
                 load.coefficient.SetTime(self.time)
@@ -1274,6 +1370,9 @@ class LinearSystem:
             gf.ProjectCoefficient(ec.coefficient)
             idx.append(self._offsets[self._fields.index(ec.field)] + ec.dofs)
             val.append(np.asarray(gf.ParallelProject().GetDataArray())[ec.dofs].copy())
+        if SOURCES in self.instances and root:
+            idx.append(np.array([od + self._dense[SOURCES, 0]], dtype=np.int64))
+            val.append(np.ones(1))
         if self._block is not None and root:
             k, v = self._block.essential()
             idx.append(od + len(self._dense) + k)
@@ -1289,7 +1388,7 @@ class LinearSystem:
             state[n].GetTrueDofs(t)
             x[self._slice(n)] = t.GetDataArray()
         for name, (carrier, cuts) in self._carried.items():   # (x' = x_carrier - P I)
-            for m, P in cuts.items():
+            for m, (P, _) in cuts.items():
                 x[self._slice(carrier)] -= P * state[name][self.instances[name].index(m)]
         if self.model.comm.rank == 0:
             od = self._offsets[-2]
@@ -1308,7 +1407,7 @@ class LinearSystem:
         for n in self._fields:
             t = x[self._slice(n)].copy()
             for name, (carrier, cuts) in self._carried.items():
-                for m, P in cuts.items() if carrier == n else ():
+                for m, (P, _) in (cuts.items() if carrier == n else ()):
                     t += P * state[name][self.instances[name].index(m)]
             state[n].SetFromTrueDofs(mfem.Vector(t))
         if self._block is not None:
@@ -1404,15 +1503,27 @@ class LinearSystem:
         applied = tuple((load, load.field, load.on, load.value) for load in loads)   # (kept: no id reused)
         same = len(applied) == len(self._applied) and all(
             a[0] is b[0] and a[1] == b[1] and a[2] == b[2] and a[3] is b[3] for a, b in zip(applied, self._applied))
+        t0 = self.formulation.t0
         if not same:
-            start, forms, self._timed = len(self._kept), {}, set()
+            start, forms, self._timed, self._curled = len(self._kept), {}, set(), []
             for load in loads:
                 boundary = isinstance(load, BoundaryFlux)
                 dof, extra = (self.formulation.boundary_fluxes if boundary else self.formulation.body_loads)[load.field]
                 if load.coefficient is None or getattr(load, "_made_from", None) is not load.value:
                     load.coefficient, load._made_from = _coefficient(load.value, self._vdim(dof)), load.value
-                c = self._scaled(load.coefficient, dof, extra if boundary else 1)
+                if extra is None:   # (carried: _sources)
+                    continue
                 form = forms.setdefault(dof, mfem.ParLinearForm(self.spaces[dof]))
+                if t0 and not boundary:   # (curl T0 of the value, on the whole mesh)
+                    gf = mfem.ParGridFunction(self._edge_space())
+                    c = mfem.CurlGridFunctionCoefficient(gf)
+                    self._kept += [gf, c]
+                    self._curled.append((load, gf))
+                    form.AddDomainIntegrator(extra(c))
+                    if _timed(load.value):
+                        self._timed.add(dof)
+                    continue
+                c = self._scaled(load.coefficient, dof, extra if boundary else 1)
                 if boundary:
                     integ = mfem.BoundaryLFIntegrator(c) if self._vdim(dof) == 1 else mfem.VectorFEDomainLFIntegrator(c)
                     form.AddBoundaryIntegrator(integ, self._kept_marker(self._set(load.on, boundary=True), True))
@@ -1425,6 +1536,9 @@ class LinearSystem:
             self._load_forms, self._applied, self._load_vectors = forms, applied, {}
         for load in loads:
             load.coefficient.SetTime(t)
+        for load, gf in self._curled if not same or self._timed else ():
+            if not same or _timed(load.value):
+                gf.SetFromTrueDofs(mfem.Vector(self._t0(self._edge_space(), self._load_at(load, t), [])))
         for dof in self._load_forms if not same else self._timed:
             form = self._load_forms[dof]
             form.Assemble()
@@ -1432,7 +1546,8 @@ class LinearSystem:
 
     def _on(self, domains: list | None) -> list[int]:
         """The attributes of some domains (None: the formulation's)."""
-        return [a for a in self._attributes if self._domain[a] in (domains or self.formulation.domains)]
+        return [a for a in self._attributes
+                if self._domain[a] in (self.formulation.domains if domains is None else domains)]
 
     def _find_laws(self) -> dict[int, list[Any]]:
         """The nonlinear laws by attribute: a LinearSystem has none."""

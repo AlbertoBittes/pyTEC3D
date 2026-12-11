@@ -1027,7 +1027,7 @@ partial assembly for large ND problems.
   per element), normalised; a 3D StrandedCoil whose material gives ``T`` (a vector or f(x)) skips the solve. Both
   suites unchanged within tolerance.
 
-### Coil and stranded-conductor sources through T0 (2026-12-11, user; in progress)
+### Coil and stranded-conductor sources through T0 (2026-12-11, user)
 
 * **One current density per source**, at the quadrature points: a stranded coil's per unit current, (N/S) t(x) (t
   the electrokinetic direction or the material's ``T``); a stranded conductor's given J(x, t) (its body load).
@@ -1046,3 +1046,23 @@ partial assembly for large ND problems.
   -2.4 %, -0.6 %); curl T0 = J to 4e-13 when J is a discrete curl. With n x T0 = 0 on B.n = 0 walls: wrong.
 * No ampere-turns check (user). Open: T0 lives on the whole mesh - with many coils, a column per coil, reassembled
   with the laws in T-phi (a confining layer later if it matters).
+* **Done**, as data of the formulation and generic code in the system:
+  - Formulation: ``t0`` and ``t0_walls`` (TPhi 3D: True, PHI; ``AV(t0=)``, ``ReducedPhi(t0=)``: False by default);
+    ``DofField.density`` (column, row): a carried scalar's current density per unit (P = T0 of each); a body load
+    of integrator None: carried by its DOF field. TPhi 3D gains STRANDED_COIL (ICOIL carried by T, density
+    (coil_n, coil_sn); its row sym (EMF) + R I = U, U with sign +1, the circuit's coil as in AV) and
+    STRANDED_CONDUCTOR (Js carried by T); ReducedPhi(t0): Hs = T0 of Js alone (Hs inactive everywhere).
+  - System: with t0 the coils' direction T at the points is replaced by curl T0 of it (coil by coil, free walls -
+    AV's sources; harmless where T0 is carried); P of a density made at the steps (n x T0 = 0 on the walls of
+    ``t0_walls``' boundary conditions), again when those walls change; the carried loads one unknown ``SOURCES``
+    fixed to 1, P = T0 of their values, made again at every step when a value depends on time (the state
+    re-expressed with the new P: the theta and Newmark rates stay exact); AV's loads with an integrator: curl T0
+    of the value (a CurlGridFunctionCoefficient, the T0 refreshed with time). Carried rows use P_r, columns P.
+  - Suites 26/26 and 28/28 (1337 s). Checked (scratch t0b, ring coil and conductor in a box, 12^3 - 36^3, orders 1, 2): conductor energies AV, AV(t0),
+    TPhi, ReducedPhi(t0) within 0.003 % at order 2 (TPhi = ReducedPhi(t0) to all digits; ReducedPhi without t0 and
+    Hs free on the PHI = 0 walls: Bz -13 %, the wall rule); coil AV(t0) = TPhi 0.01 % at order 2 (4.5 % fewer
+    ampere-turns than the direct source on the staircase); voltage-driven coil transient AV(t0) / TPhi within
+    0.2 %; eddy plate (J(x, t) carried, coil I(t), harmonic coil and load, circuit): converging together (the plate
+    under-resolved at 12^3: the dual bracket). Tests: tests/test_sources.py (order 2 on 8^3, 1 %).
+  - T-phi needs n x T = 0 on the conductors' surfaces as before (the user's boundary condition), T' only:
+    the carried T0 stays.

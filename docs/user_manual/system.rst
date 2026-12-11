@@ -23,16 +23,23 @@ Formulations
 
    * - Formulation
      - Unknowns
-   * - ``AV(dim=3)``, ``AV(dim=3, time_integrated=True)``
+   * - ``AV(dim=3)``, ``AV(dim=3, time_integrated=True)``, ``AV(dim=3, t0=True)``
      - edge A; V of the solid conductors (H1); ICOIL of the stranded coils (time-integrated: V and ICOIL integrated
-       in time)
+       in time; ``t0``: the coils' direction and the loads Js replaced by curl T0 of them)
    * - ``AV(dim=2)``, ``AV(dim=2, axisymmetric=True)``
      - the out-of-plane A_z (H1; axisymmetric: z = -phi); V of the circuit-coupled conductors, ICOIL (one per
        material)
    * - ``TPhi(dim=3)``, ``TPhi(dim=2)``, ``TPhi(dim=2, axisymmetric=True)``
-     - edge T in the conductors, nodal PHI everywhere, ICUT of the cut layers
-   * - ``ReducedPhi()``
-     - 3D magnetostatics: nodal reduced PHI, edge source field Hs of the stranded conductors
+     - edge T in the conductors, nodal PHI everywhere, ICUT of the cut layers; 3D: ICOIL of the stranded coils and
+       the loads Js of the stranded conductors, carried by T through their source field T0
+   * - ``ReducedPhi()``, ``ReducedPhi(t0=True)``
+     - 3D magnetostatics: nodal reduced PHI, edge source field Hs of the stranded conductors (``t0``: Hs = T0 of
+       the loads)
+
+The source field T0 of a current density J (``t0``): curl T0 = J, an edge field on the whole mesh, with n x T0 = 0
+on the walls where the formulation's ``t0_walls`` field (PHI) has boundary conditions (H x n = 0 there) and free
+elsewhere - computed at the first step, again when those walls change and, for a load depending on time, at every
+step.
 
 Every formulation takes ``order=`` (any order: MFEM's collections). Their fields, properties, loads and outputs:
 :doc:`element_library`; a formulation of your own: :doc:`weak_forms`.

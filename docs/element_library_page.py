@@ -37,6 +37,7 @@ def _properties(formulation) -> dict[str, list[str]]:
     uses = [(i.coefficient, i.domains) for i in formulation.integrators]
     uses += [(t.coefficient, [d] if d is not None else None) for terms in formulation.outputs.values()
              for d, ts in terms.items() for t in ts if isinstance(t.coefficient, str)]
+    uses += [(c, dof.domains) for dof in formulation.dof_fields.values() for c in (dof.density or ())]
     for name, domains in uses:
         if name is None:
             continue

@@ -13,10 +13,16 @@ built on a model: the DOF fields give its blocks, the integrators its forms, the
 * ``constants``: by name (``mu0``);
 * ``boundary_fluxes`` / ``vertex_loads``: by the load's field, the DOF field it loads and its sign;
 * ``body_loads``: by the load's field, the DOF field it loads and the MFEM linear form integrator of its value (2D:
-  the out-of-plane component, the system multiplies it by ``dl``);
+  the out-of-plane component, the system multiplies it by ``dl``); with ``t0``, None: the value's source field T0
+  carried by the DOF field (its values T0 + its own), an integrator: the value replaced by curl T0;
+* ``t0``: the current densities through their source field T0 (curl T0 = J, edge, on the whole mesh, n x T0 = 0 on
+  the walls where ``t0_walls`` has boundary conditions, free elsewhere): the coils' direction ``T`` replaced by curl
+  T0 of it, a carried scalar of ``density`` carried with P = T0 of it, the body loads as above (3D);
 * ``dof_fields``: by field, a :class:`DofField` - the MFEM collection class (None for a scalar), the active components
   (an H1 field of a vector quantity: ``["z"]``), the domains where it is active (None: all), ``scalar``: one unknown
-  per instance (a material of its domains), not a field on the mesh;
+  per instance (a material of its domains), not a field on the mesh; ``carrier``: the edge field that carries a
+  scalar (its values x' + P x on the instance), P the gradient of a cut's zeta or, with ``density`` (the
+  coefficients of its current density per unit, in its column and in its row), T0 of it;
 * ``coefficients``: by name, functions of ``p``: the constants, the material's properties (a tensor: 3 x 3), the
   coil direction ``T``, the points ``x``, ``lz`` and the coefficients before it (evaluated
   in order, each added to ``p``); a leading axis of points when they depend on them. A material's nonlinear law
@@ -58,13 +64,14 @@ R = np.array([[0.0, 1.0], [-1.0, 0.0]])
 class DofField:
     """A DOF field: its MFEM collection class (None: scalar), active components, domains, scalar flag; a scalar's
     ``carrier``: the edge field that carries it on its instances (ICUT: T = T' + ICUT grad zeta, zeta 1 on the
-    side of each CutLayer)."""
+    side of each CutLayer; with ``density``, column and row coefficients: T = T' + ICOIL T0 of the density)."""
 
     fec: Any = None
     components: list[str] = field(default_factory=list)
     domains: list[D] | None = None
     scalar: bool = False
     carrier: F | None = None
+    density: tuple[str, str] | None = None
 
 
 @dataclass
@@ -108,10 +115,13 @@ class Formulation(ABC):
     integrators: list[Integrator]
     outputs: dict[F, dict[D | None, list[Term]]]
     scalar_outputs: set[F]
+    t0: bool
+    t0_walls: F | None
 
     @abstractmethod
     def __init__(self, order: int = 1) -> None:
         self.order = int(order)
+        self.t0, self.t0_walls = False, None
         self.constants = {"mu0": MU0}
         self.boundary_fluxes, self.vertex_loads, self.body_loads, self.dof_fields, self.outputs = {}, {}, {}, {}, {}
         self.coefficients, self.integrators, self.optional, self.scalar_outputs = {}, [], {}, set()
@@ -120,12 +130,16 @@ class Formulation(ABC):
 class AV(Formulation):
     """A-V magnetodynamics: edge A (3D) or its out-of-plane component A_z (2D, H1); V of the solid conductors (3D, H1)
     or of the circuit-coupled conductors (2D, one unknown per conductor); the current ICOIL of each stranded coil.
-    ``time_integrated``: V and ICOIL integrated in time (their coupling integrators in C)."""
+    ``time_integrated``: V and ICOIL integrated in time (their coupling integrators in C). ``t0`` (3D): the coils'
+    direction and the loads ``Js`` replaced by curl T0 of them (the solenoidal part, all walls free)."""
 
     def __init__(self, dim: int = 3, axisymmetric: bool = False, time_integrated: bool = False,
-                 order: int = 1) -> None:
+                 order: int = 1, t0: bool = False) -> None:
         super().__init__(order)
         planar, ti = dim == 2, time_integrated
+        if t0 and planar:
+            raise ValueError("AV: t0 is 3D")
+        self.t0 = t0
         coil, solid, ccc = D.STRANDED_COIL, D.SOLID_CONDUCTOR, D.CIRCUIT_COUPLED_CONDUCTOR
         A, V, ICOIL = F.A, F.V, F.ICOIL
         conductors = [solid, ccc] if planar else [solid]
@@ -234,21 +248,29 @@ class AV(Formulation):
 
 class TPhi(Formulation):
     """T-PHI eddy currents: edge T in the conductors (2D: in plane, the current out of plane), nodal PHI everywhere,
-    the loop current ICUT of each cut layer (carried by T on the layer)."""
+    the loop current ICUT of each cut layer (carried by T on the layer). 3D: the sources through T0 (``t0``, the walls
+    of PHI's boundary conditions fixed) - the current ICOIL of each stranded coil carried by T (T0 of its density;
+    its row ``R ICOIL + EMF = U``), the loads ``Js`` of the stranded conductors carried by T."""
 
     def __init__(self, dim: int = 3, axisymmetric: bool = False, order: int = 1) -> None:
         super().__init__(order)
-        planar, solid = dim == 2, D.SOLID_CONDUCTOR
-        T, PHI = F.T, F.PHI
-        magnets = [D.HARD_MAGNETIC, solid]
-        self.optional = {solid: {"M": np.zeros(3)}}   # (M: optional in the conductors)
+        planar, solid, coil, stranded = dim == 2, D.SOLID_CONDUCTOR, D.STRANDED_COIL, D.STRANDED_CONDUCTOR
+        T, PHI, ICOIL = F.T, F.PHI, F.ICOIL
+        sources = [] if planar else [stranded, coil]
+        magnets = [D.HARD_MAGNETIC, solid, *sources]
+        self.optional = {d: {"M": np.zeros(3)} for d in magnets[1:]}   # (M: optional in the conductors)
         self.time_order, self.geometry, self.axisymmetric = 1, dim, axisymmetric
-        self.domains = [D.NON_CONDUCTING, D.SOFT_MAGNETIC, D.HARD_MAGNETIC, solid, D.CUT_LAYER]
+        self.t0, self.t0_walls = not planar, PHI
+        self.domains = [D.NON_CONDUCTING, D.SOFT_MAGNETIC, D.HARD_MAGNETIC, solid, D.CUT_LAYER, *sources]
         self.boundary_fluxes = {F.B_IN: (PHI, 1)}
-        self.vertex_loads = {F.VLTG: (F.ICUT, 1)}
+        self.vertex_loads = {F.VLTG: (F.ICUT, 1)} | ({} if planar else {F.U: (ICOIL, 1)})
+        self.body_loads = {} if planar else {F.JS: (T, None)}
         self.dof_fields = {PHI: DofField(mfem.H1_FECollection),
                            T: DofField(mfem.ND_FECollection, domains=[solid]),
                            F.ICUT: DofField(None, domains=[D.CUT_LAYER], scalar=True, carrier=T)}
+        if not planar:
+            self.dof_fields[ICOIL] = DofField(None, domains=[coil], scalar=True, carrier=T,
+                                              density=("coil_n", "coil_sn"))
         c = self.coefficients
         c["mu"] = lambda p: p["mu0"] * np.asarray(p["mur"])
         c["mu_t"] = lambda p: p["mu"]
@@ -269,8 +291,12 @@ class TPhi(Formulation):
                 c["minus_mu_k" + t] = lambda p, t=t: -p["mu" + t]
                 c["rho_k" + t] = lambda p, t=t: p["rho" + t]
             c["b_m_k"] = lambda p: p["b_m"]
+            c["coil_n"] = lambda p: p["turns"] / p["cross_section"] * np.asarray(p["T"])
+            c["coil_sn"] = lambda p: p["symmetry"] * p["coil_n"]
+            c["coil_resistance"] = lambda p: p["symmetry"] * p["resistance"] / p["volume"]
         I = Integrator   # noqa: E741
         self.integrators = [
+            *([] if planar else [I("K", mfem.DomainLFIntegrator, ICOIL, ICOIL, "coil_resistance", domains=[coil])]),
             I("K", mfem.CurlCurlIntegrator, T, T, "rho_k", "rho_k_t", [solid]),
             I("K", mfem.MixedVectorGradientIntegrator, PHI, T, "minus_mu_k", "minus_mu_k_t", transpose=True),
             I("K", mfem.DiffusionIntegrator, PHI, PHI, "mu_k", "mu_k_t"),
@@ -282,23 +308,25 @@ class TPhi(Formulation):
         self.outputs[F.B] = {None: [Term("mu", "value", T), Term("minus_mu", "grad", PHI)]} | {
             d: [Term("mu", "value", T), Term("minus_mu", "grad", PHI), Term("b_m")] for d in magnets}
         self.outputs[F.H] = {None: [Term(None, "value", T), Term(-1.0, "grad", PHI)]}
-        self.outputs[F.JT] = {None: [], solid: [Term(None, "curl", T)]}
+        self.outputs[F.JT] = {None: [], solid: [Term(None, "curl", T)]} | {d: [Term(None, "curl", T)] for d in sources}
 
 
 class ReducedPhi(Formulation):
     """3D magnetostatics in the reduced scalar potential PHI (H1) and the source field Hs (edge) of the stranded
-    conductors."""
+    conductors: solved with PHI or, ``t0``, T0 of the loads ``Js`` (the walls of PHI's boundary conditions fixed)."""
 
-    def __init__(self, order: int = 1) -> None:
+    def __init__(self, order: int = 1, t0: bool = False) -> None:
         super().__init__(order)
         PHI, HS = F.PHI, F.HS
+        self.t0, self.t0_walls = t0, PHI
         magnets = [D.HARD_MAGNETIC, D.STRANDED_CONDUCTOR]
         self.optional = {D.STRANDED_CONDUCTOR: {"M": np.zeros(3)}}   # (M: optional in the conductors)
         self.time_order, self.geometry, self.axisymmetric = 0, 3, False
         self.domains = [D.NON_CONDUCTING, D.SOFT_MAGNETIC, D.HARD_MAGNETIC, D.STRANDED_CONDUCTOR]
         self.boundary_fluxes = {F.B_IN: (PHI, 1)}
-        self.dof_fields = {PHI: DofField(mfem.H1_FECollection), HS: DofField(mfem.ND_FECollection)}
-        self.body_loads = {F.JS: (HS, mfem.VectorFEDomainLFCurlIntegrator)}
+        self.dof_fields = {PHI: DofField(mfem.H1_FECollection), HS: DofField(mfem.ND_FECollection, domains=None if
+                                                                             not t0 else [])}   # (t0: T0 alone)
+        self.body_loads = {F.JS: (HS, None if t0 else mfem.VectorFEDomainLFCurlIntegrator)}
         c = self.coefficients
         c["mu"] = lambda p: p["mu0"] * np.asarray(p["mur"])
         c["mu_t"] = lambda p: p["mu"]
