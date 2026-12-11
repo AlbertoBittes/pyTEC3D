@@ -3,7 +3,8 @@
 * :class:`LinearSystem`, :class:`NonlinearSystem` (:mod:`pytec3d.system`): a formulation on a model - the
   distributed mesh, the MFEM spaces, coefficients and forms (a NonlinearSystem: with the materials' nonlinear laws);
 * :mod:`pytec3d.formulation` - :class:`Formulation` (derive it for a formulation of your own: its fields, MFEM
-  integrators, coefficients, outputs) and the formulations :class:`AV`, :class:`TPhi`, :class:`ReducedPhi`;
+  integrators, coefficients, outputs) and the formulations :class:`AV`, :class:`AStar`, :class:`TPhi`,
+  :class:`ReducedPhi`;
 * :mod:`pytec3d.domain` - Domain, the domains of the materials (also exported here);
 * :mod:`pytec3d.field` - Field, the physical fields (also exported here);
 * :mod:`pytec3d.loads_boundary_conditions` - the records of the loads and conditions a system applies
@@ -27,7 +28,7 @@ from importlib.metadata import PackageNotFoundError, version
 from ._logging import Log
 from .domain import Domain
 from .field import Field
-from .formulation import AV, DofField, Formulation, Integrator, ReducedPhi, Term, TPhi
+from .formulation import AV, AStar, DofField, Formulation, Integrator, ReducedPhi, Term, TPhi
 from .loads_boundary_conditions import (
     BodyLoad,
     BoundaryCondition,
@@ -54,6 +55,7 @@ __all__ = [
     "AV",
     "BodyLoad",
     "BoundaryCondition",
+    "AStar",
     "BoundaryFlux",
     "Curve",
     "CutLayer",

@@ -1102,8 +1102,8 @@ class LinearSystem:
         """The Krylov solver of an eliminated matrix: one field, no dense block - CG with hypre's AMS (edge) or
         BoomerAMG (H1); else FGMRES with MFEM's block lower-triangular preconditioner by field (each block eliminated
         as the matrix; the diagonal ones: AMS / BoomerAMG, the dense block inverted exactly).
-        AMS: singular without a mass term on the field (C), else on its
-        block with the diagonal scaled by 1 + 1e-4 (a mass term on part of the domain: SPD). Collective."""
+        AMS: singular unless a mass term (C, M) covers the field's whole domain, else on its block with the diagonal
+        scaled by 1 + 1e-4. Collective."""
         comm, kept = self.model.comm, []
         groups = []
         for i, n in enumerate(self._fields):
@@ -1111,9 +1111,14 @@ class LinearSystem:
             B = mfem.HypreParMatrix(blocks[i, i])
             kept += [B, B.EliminateRowsCols(mfem.intArray((ess[(ess >= lo) & (ess < hi)] - lo).tolist()))]
             if self.formulation.dof_fields[n].fec is mfem.ND_FECollection:
-                singular = not any(weights.get(c, 0.0) and (c, n, n) in self.operators
-                                   for c in ("C", "C_t", "M", "M_t"))
-                if not singular:
+                # singular (hypre's Poisson correction skipped) unless a mass term covers the field's whole domain:
+                # where it has none, AMS's G^T A G has zero rows (MFEM's joule miniapp: the same for its sigma = 0)
+                massed = {a for i in self.formulation.integrators
+                          if i.form in ("C", "M") and i.test == n and i.trial == n
+                          and (weights.get(i.form, 0.0) or weights.get(i.form + "_t", 0.0))   # (Newton: the tangents)
+                          for a in self._on(i.domains)}
+                singular = not set(self._on(self.formulation.dof_fields[n].domains)) <= massed
+                if not singular:   # (the diagonal scaled by 1 + 1e-4: robust on stiff laws - the power law's n = 100)
                     B = mfem.HypreParMatrix(B)
                     local = mfem.SparseMatrix()
                     B.GetDiag(local)   # (a view: the diagonal entries scaled in place)

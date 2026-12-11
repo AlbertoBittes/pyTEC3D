@@ -43,8 +43,8 @@ The objects
   (:class:`~pytec3d.NonlinearLaw` with a :class:`~pytec3d.Curve`: :doc:`nonlinear`).
 * :class:`~pytec3d.Selection` (:doc:`selection`): sets of elements, boundary elements or vertices made by
   ``model.select``, combined with ``| & - ~``.
-* the formulations :class:`~pytec3d.AV`, :class:`~pytec3d.TPhi`, :class:`~pytec3d.ReducedPhi` (:doc:`element_library`),
-  or one of your own derived from :class:`~pytec3d.Formulation` (:doc:`weak_forms`).
+* the formulations :class:`~pytec3d.AV`, :class:`~pytec3d.AStar`, :class:`~pytec3d.TPhi`, :class:`~pytec3d.ReducedPhi`
+  (:doc:`element_library`), or one of your own derived from :class:`~pytec3d.Formulation` (:doc:`weak_forms`).
 * :class:`~pytec3d.LinearSystem`, :class:`~pytec3d.NonlinearSystem` (:doc:`system`): the formulation on the model,
   its loads and conditions (:doc:`conditions_and_loads`), the steps, the outputs (:doc:`outputs`).
 * :class:`~pytec3d.circuit.Circuit` (:doc:`circuits_and_cuts`): coils and conductors with lumped elements.

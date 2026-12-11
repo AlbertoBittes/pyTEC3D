@@ -1,11 +1,11 @@
 """The formulations: what a system solves, as data - its fields, its MFEM integrators and their coefficients.
 
-:class:`Formulation` is abstract; :class:`AV`, :class:`TPhi`, :class:`ReducedPhi` set its attributes in their
-constructors, and so does a formulation of your own: derive :class:`Formulation`, set the attributes below in
-``__init__`` (after ``super().__init__(order)``) and give an instance to the system. Its fields and domains may be the
-members of pytec3d.field.Field / pytec3d.domain.Domain or of enums of your own. The system reads them when it is
-built on a model: the DOF fields give its blocks, the integrators its forms, the coefficients their MFEM coefficients
-(per material, from the properties of the model's materials).
+:class:`Formulation` is abstract; :class:`AV`, :class:`AStar` (AV without V), :class:`TPhi`, :class:`ReducedPhi` set its
+attributes in their constructors, and so does a formulation of your own: derive :class:`Formulation`, set the
+attributes below in ``__init__`` (after ``super().__init__(order)``) and give an instance to the system. Its fields and
+domains may be the members of pytec3d.field.Field / pytec3d.domain.Domain or of enums of your own. The system reads
+them when it is built on a model: the DOF fields give its blocks, the integrators its forms, the coefficients their
+MFEM coefficients (per material, from the properties of the model's materials).
 
 * ``order``: the order of the finite elements (any: MFEM's collections); ``time_order`` (0 static, 1 first order: C,
   2 second order: M and C),
@@ -53,7 +53,7 @@ import numpy as np
 from .domain import Domain as D
 from .field import Field as F
 
-__all__ = ["AV", "DofField", "Formulation", "Integrator", "ReducedPhi", "TPhi", "Term"]
+__all__ = ["AV", "AStar", "DofField", "Formulation", "Integrator", "ReducedPhi", "TPhi", "Term"]
 
 MU0 = 4e-7 * np.pi
 #: 2D: curl(u e_z) = R grad u.
@@ -244,6 +244,22 @@ class AV(Formulation):
         self.outputs[F.PSI_DENSITY] = {None: [], coil: [Term("coil_sn", "value", A)]}
         self.outputs[F.EMF_DENSITY] = {None: [], coil: [Term("coil_sn", "value", A, dt=True)]}
         self.scalar_outputs = {F.PSI_DENSITY, F.EMF_DENSITY}
+
+
+class AStar(AV):
+    """A*-A magnetodynamics (3D): the A-V formulation without V - edge A everywhere, E = -dA/dt and J = -sigma dA/dt in
+    the solid conductors (A* = A + grad of the time integral of V: the same E, J and B, the gradient in the edge space
+    of the order); the current ICOIL of each stranded coil. ``t0``: as AV's."""
+
+    def __init__(self, order: int = 1, t0: bool = False) -> None:
+        super().__init__(3, order=order, t0=t0)
+        V = F.V
+        del self.dof_fields[V]
+        self.boundary_fluxes = {k: v for k, v in self.boundary_fluxes.items() if v[0] != V}
+        self.vertex_loads = {k: v for k, v in self.vertex_loads.items() if v[0] != V}
+        self.integrators = [i for i in self.integrators if V not in (i.test, i.trial)]
+        self.outputs = {name: {d: [t for t in terms if t.field != V] for d, terms in by_domain.items()}
+                        for name, by_domain in self.outputs.items()}
 
 
 class TPhi(Formulation):

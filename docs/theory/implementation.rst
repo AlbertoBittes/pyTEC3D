@@ -8,8 +8,8 @@ How a formulation becomes the discrete system that MFEM [Anderson2021]_ assemble
 Formulations, integrators and forms
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A formulation (``pytec3d.formulation``: :class:`~pytec3d.AV`, :class:`~pytec3d.TPhi`, :class:`~pytec3d.ReducedPhi`,
-... or the user's own) is plain data: its DOF fields (an MFEM collection, the domains where each is active), its
+A formulation (``pytec3d.formulation``: :class:`~pytec3d.AV`, :class:`~pytec3d.AStar`, :class:`~pytec3d.TPhi`,
+:class:`~pytec3d.ReducedPhi`, ... or the user's own) is plain data: its DOF fields (an MFEM collection, the domains where each is active), its
 coefficients (functions of the material's properties, the points, the coil direction) and its integrators - an MFEM
 integrator class on a form (K stiffness, C first time derivative, M second, F right-hand side), between a test and a
 trial field, with a coefficient, on some domains:

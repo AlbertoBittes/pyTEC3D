@@ -1,5 +1,5 @@
 """The user manual's formulations page (user_manual/element_library.rst), generated from the Python formulations
-(pytec3d.AV, TPhi, ReducedPhi) by docs/conf.py at each build: their fields, domains, material properties, loads,
+(pytec3d.AV, AStar, TPhi, ReducedPhi) by docs/conf.py at each build: their fields, domains, material properties, loads,
 fluxes and outputs, always those of the code. Without PyMFEM (a documentation builder without it) the page is kept."""
 
 from __future__ import annotations
@@ -55,11 +55,12 @@ def _properties(formulation) -> dict[str, list[str]]:
 
 def write() -> None:
     try:
-        from pytec3d import AV, ReducedPhi, TPhi
+        from pytec3d import AV, AStar, ReducedPhi, TPhi
     except ImportError:   # (no PyMFEM: the page as it is)
         return
     shipped = [("AV(dim=3)", AV(dim=3)), ("AV(dim=3, time_integrated=True)", AV(dim=3, time_integrated=True)),
-               ("AV(dim=2)", AV(dim=2)), ("AV(dim=2, axisymmetric=True)", AV(dim=2, axisymmetric=True)),
+               ("AStar()", AStar()), ("AV(dim=2)", AV(dim=2)),
+               ("AV(dim=2, axisymmetric=True)", AV(dim=2, axisymmetric=True)),
                ("TPhi(dim=3)", TPhi(dim=3)), ("TPhi(dim=2)", TPhi(dim=2)),
                ("TPhi(dim=2, axisymmetric=True)", TPhi(dim=2, axisymmetric=True)), ("ReducedPhi()", ReducedPhi())]
     out = ["Formulations", "============", "",

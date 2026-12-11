@@ -30,8 +30,14 @@ Unknowns and currents
    * - ``STRANDED_COIL``
      - :math:`(N/S)\,i\,\mathbf{T}`
 
-In 3D a massive conductor always has the potential :math:`V`: charge conservation is part of the problem, and a
+In ``AV(dim=3)`` a massive conductor has the potential :math:`V`: charge conservation is part of the problem, and a
 conductor with terminals is a solid conductor where currents are injected (``AMPS``, ``J_in``) or potentials fixed.
+``AStar()`` is the A*-A formulation: the same without :math:`V`, :math:`\mathbf{E} = -\partial_t\mathbf{A}^*` and
+:math:`\mathbf{J} = -\sigma\,\partial_t\mathbf{A}^*` in the conductors, with :math:`\mathbf{A}^* = \mathbf{A} +
+\nabla\int V\,dt`. The gradient of an H1 function of the order is in the edge space of the order, so on the same mesh
+both give the same :math:`\mathbf{B}`, :math:`\mathbf{E}` and :math:`\mathbf{J}`; A* has fewer unknowns, but no
+terminals (no ``AMPS``, ``J_in``) and no potential to ground. The divergence of :math:`\sigma\mathbf{E}` is zero
+only weakly, through the gradients in the edge space of the conductor (the test functions :math:`\nabla v`).
 ``CIRCUIT_COUPLED_CONDUCTOR``, which in 2D adds the terminal voltage, is therefore not a domain of the 3D formulations
 (:doc:`domains`).
 

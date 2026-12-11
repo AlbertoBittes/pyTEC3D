@@ -26,6 +26,9 @@ Formulations
    * - ``AV(dim=3)``, ``AV(dim=3, time_integrated=True)``, ``AV(dim=3, t0=True)``
      - edge A; V of the solid conductors (H1); ICOIL of the stranded coils (time-integrated: V and ICOIL integrated
        in time; ``t0``: the coils' direction and the loads Js replaced by curl T0 of them)
+   * - ``AStar()``, ``AStar(t0=True)``
+     - A*-A: edge A everywhere, no V (E = -dA/dt in the solid conductors: no terminals, no AMPS / J_in); ICOIL of
+       the stranded coils
    * - ``AV(dim=2)``, ``AV(dim=2, axisymmetric=True)``
      - the out-of-plane A_z (H1; axisymmetric: z = -phi); V of the circuit-coupled conductors, ICOIL (one per
        material)

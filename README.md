@@ -11,12 +11,12 @@ documentation are being ported here (`examples/`, `docs/`).
 
 - `src/pytec3d/`: the package (one distribution, `pyproject.toml`). The public API: the systems (`system.py`:
   `LinearSystem`, `NonlinearSystem` - a formulation on a model: conditions, loads, steps, harmonic, outputs), the
-  formulations (`formulation.py`: `AV`, `TPhi`, `ReducedPhi`, `Formulation` - fields, MFEM integrators, coefficients),
-  the model (`model.py`: the MFEM mesh, attribute = material), the selections (`selection.py`: `Selection`, made by
-  `Model.select`), the materials (`materials.py`), the domains and fields (`domain.py`, `field.py`), the records of the
-  loads and conditions (`loads_boundary_conditions.py`), circuits (`circuit.py`), periodic boundaries (`periodic.py`),
-  mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals are private modules (`_mfem.py`,
-  `_native.py`, `_source_field.py`, `_coil_direction.py`, ...).
+  formulations (`formulation.py`: `AV`, `AStar`, `TPhi`, `ReducedPhi`, `Formulation` - fields, MFEM integrators,
+  coefficients), the model (`model.py`: the MFEM mesh, attribute = material), the selections (`selection.py`:
+  `Selection`, made by `Model.select`), the materials (`materials.py`), the domains and fields (`domain.py`,
+  `field.py`), the records of the loads and conditions (`loads_boundary_conditions.py`), circuits (`circuit.py`),
+  periodic boundaries (`periodic.py`), mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals
+  are private modules (`_mfem.py`, `_native.py`, `_source_field.py`, `_coil_direction.py`, ...).
 - `conda/`: the conda packages (recipe, build scripts, install test).
 - `tools/build_mfem.sh`: MFEM and PyMFEM from source; `tools/set_version.py`: the version copies;
   `tools/convert_examples.py`: the model files of the examples.
