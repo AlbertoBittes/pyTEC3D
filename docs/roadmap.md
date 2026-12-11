@@ -239,40 +239,32 @@ Checked against PyMFEM 4.10 (2026-12-11). Everything else uses MFEM's classes.
 
 ## 4. Open points
 
-Numerics and solvers:
+Only what needs new code. Settings, documentation, testing, builds and measurements are not listed. For example, T-phi
+with T0 and saturating iron may need ``line_search`` in its first step (closed_core TPHI3D_edge_t0_nonlinear: 6
+halvings, 26 iterations); that is a setting, not a defect.
+
+Possible defects (to investigate):
 
 1. **norris_wire** Q / Norris 1.28 / 1.19 (pymfem-api 2026-11-26: 1.22 / 1.11). Bisect pymfem-api -> api-minimal.
 2. **T-phi harmonic**: a coil fixed to 1 A vs the same current from a circuit source gives plate losses 5e-4 apart
    (A-V: identical). Is it the kernel projection of the dense column?
-3. **Newton from H = T0** (closed_core TPHI3D_edge_t0_nonlinear): T0 on the whole frame saturates the first state, and
-   line search 6 needs 26 iterations. Options: T0 confined near the coil, or a first iterate at the unsaturated secant.
-4. **Higher order**: AMS on second-order Nedelec is costly per iteration. Try MFEM `LORSolver` or p-multigrid.
-5. **No direct solver**: the PyMFEM build has no MUMPS / STRUMPACK / SuperLU / PETSc. A rebuild with MUMPS would serve
-   moderate 3D models.
-6. **Outputs at every step**: all output fields are computed even when nothing reads them. Compute on demand.
-7. **Coil direction**: an intermittent "direction vanishes" failure and an overflow warning at
+3. **Coil direction**: an intermittent "direction vanishes" failure and an overflow warning at
    `_coil_direction.py:236`, seen only under the suites' parallel load.
-8. T0 on the whole mesh: many coils mean a column each, reassembled with the laws in T-phi.
+
+Performance:
+
+4. **Higher order**: AMS on second-order Nedelec is costly per iteration. Try MFEM `LORSolver` or p-multigrid.
+5. **Outputs at every step**: all output fields are computed even when nothing reads them. Compute on demand.
+6. Partial assembly (needs matrix-free preconditioners first).
 
 Features:
 
-9. **Phase per load** in the harmonic (complex amplitudes in the loads and the circuit sources), for a full global
+7. **Phase per load** in the harmonic (complex amplitudes in the loads and the circuit sources), for a full global
    circuit representation.
-10. **Transient adaptivity**: carry the state through `Model.refine(gridfunctions=)` (MFEM's `Update`) in `adapt`.
-11. Partial assembly (needs matrix-free preconditioners first); curved high-order geometry (untested).
-12. Periodicity as DOF constraints (sector meshes with elements on the axis touching both cuts); anti-periodicity.
-13. Laws: exact slopes; anisotropic base tensors are replaced, not scaled; the axisymmetric A_z directional
-    derivative assumes a symmetric nu. The cross-coupling Jacobian is set aside (user).
-14. Features of main not ported: A*-A, the tree gauge, restart and solver states, the run log + steps CSV, OpenMP, the
-    plasma equilibrium / evolution (so the ITER suite cannot run).
-15. A system on a sub-communicator: `_hypre` sizes over COMM_WORLD.
-
-Validation and packaging:
-
-16. ring_two_sigma and coil_astar not ported. coil_core could use the T-phi coils (StrandedCoil + t0) instead of
-    the fixed T.
-17. The Windows conda package is untested.
-18. Manual: PyMFEM lifetimes (an inline FE collection freed: segfault), the one-point default rule of order-0 test
-    spaces. User guide: start from a static step (magnets switch on in the first step otherwise), what a law's curve
-    maps in each formulation, n x T = 0 on T-phi conductor surfaces.
-19. `docs/main_vs_pymfem.md`: its speed tables are of 2026-12-10 (before the solver changes); to measure again.
+8. **Transient adaptivity**: carry the state through `Model.refine(gridfunctions=)` (MFEM's `Update`) in `adapt`.
+9. Periodicity as DOF constraints (sector meshes with elements on the axis touching both cuts); anti-periodicity.
+10. Laws: exact slopes; anisotropic base tensors scaled, not replaced; a non-symmetric nu in the axisymmetric A_z
+    directional derivative.
+11. Features of main not ported: A*-A (and with it coil_astar), the tree gauge, restart and solver states, the run log
+    + steps CSV, OpenMP, the plasma equilibrium / evolution (and with it the ITER suite).
+12. A system on a sub-communicator: `_hypre` sizes over COMM_WORLD.
