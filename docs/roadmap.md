@@ -957,3 +957,13 @@ partial assembly for large ND problems.
   power_law_jb table); a law selected on cells of a type it does not apply to is a validation error. Consequence:
   closed_core's nonlinear AVA3D_edge cannot have the coil as M = T0 in the iron (no M gives H = H(B) - T0 with the
   law of B - mu0 M): it has the coil current Js, as here; linear, M = mur T0 in the iron.
+
+### Decisions (2026-12-11, user)
+
+* **One quadrature rule for every integrator** (was: only the integrators of point coefficients; the others MFEM's
+  default rule of each integrator, as before the minimal API they all had the system's rule). With different rules the
+  A-V gauge pair (grad psi, -psi / dt) is a kernel vector only to ~1e-6 on curved elements: FGMRES stalled just above
+  1e-10 (eddy_sphere m = 8: 1625 iterations in the first step, now 14; 27.1 -> 9.9 s). Meshes with pyramids: order
+  2 order + mesh order + 1 (the rational pyramid edge bases leave the forms singular at order 3:
+  coil_3D_avoltemf_edge_pyramids did not converge). Checked: the AMS regularization (unit mass, 23 November) is not
+  the cause - the same iterations with it.

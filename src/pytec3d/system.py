@@ -10,8 +10,10 @@ The constructor distributes a serial model (MFEM's partitioning) and builds:
   of its domains (one unknown each);
 * the coefficients of the integrators: piecewise constant by material (MFEM's PW coefficients) where the formulation's
   coefficient depends on the material only, else values at the quadrature points (order 2 order + mesh order; MFEM
-  quadrature functions, the integrators on that rule): from the points ``x``, the per-element current direction
-  ``T`` of the 3D stranded coils (solved from their shapes when the system is built), the laws, by NumPy;
+  quadrature functions): from the points ``x``, the per-element current direction
+  ``T`` of the 3D stranded coils (solved from their shapes when the system is built), the laws, by NumPy; every
+  integrator on that one rule (MFEM's defaults differ by integrator: on curved elements the A-V gauge pair
+  (grad psi, -psi / dt) would leave the kernel by 1e-6 and stall FGMRES);
 * ``forms``: by (form, test, trial) - a ParBilinearForm (one space) or ParMixedBilinearForm for two mesh fields, a
   ParLinearForm for F, per instance a ParLinearForm for a scalar's row or column (on the mesh field's space) or for the
   integral of scalar x scalar (on L2 of order 0);
@@ -1324,7 +1326,7 @@ class LinearSystem:
             c, point = (None, False) if coefficient is None else self._coefficient(coefficient, attributes)
             obj = integ.integrator() if c is None else integ.integrator(c)
             obj = mfem.TransposeIntegrator(obj) if integ.transpose else obj
-            return Native.geometry_rule(obj, self._qorder) if point else obj   # (the points' rules)
+            return Native.geometry_rule(obj, self._qorder)   # (one rule for all the forms: the A-V gauge exact)
 
         def marker(attributes: list[int]) -> Any:
             self._kept.append(model._marker(attributes))
@@ -1425,16 +1427,19 @@ class LinearSystem:
     # ---- the values at the quadrature points: the point coefficients, the laws, the output fields
 
     def _quadrature(self) -> None:
-        """The quadrature points: MFEM's QuadratureSpace of order 2 order + mesh order (one rule per geometry), the
+        """The quadrature points: MFEM's QuadratureSpace of order 2 order + mesh order (+ 1 with pyramids; one rule per
+        geometry, for every integrator: the A-V gauge pair exact), the
         element of each point, the points of each attribute, their coordinates."""
         mesh = self.model.mesh
         nodes = mesh.GetNodes()
         self._mixed = self.model.comm.allreduce(mesh.GetNumGeometries(mesh.Dimension()), op=MPI.MAX) > 1
         self._qorder = 2 * self.order + (nodes.FESpace().GetMaxElementOrder() if nodes is not None else 1)
-        self._qs = mfem.QuadratureSpace(mesh, self._qorder)
-        ne = mesh.GetNE()
         geometries = mfem.GeometryTypeArray()
         mesh.GetGeometries(mesh.Dimension(), geometries)
+        if self.model.comm.allreduce(int(mfem.Geometry.PYRAMID in geometries.ToList()), op=MPI.MAX):
+            self._qorder += 1   # (the rational pyramid bases: order 2 order + 1 leaves the edge forms singular)
+        self._qs = mfem.QuadratureSpace(mesh, self._qorder)
+        ne = mesh.GetNE()
         count = {g: mfem.IntRules.Get(g, self._qorder).GetNPoints() for g in geometries.ToList()}
         counts = (np.full(ne, next(iter(count.values()), 0)) if len(count) <= 1 else
                   np.fromiter((count[mesh.GetElementGeometry(e)] for e in range(ne)), np.int64, ne))
