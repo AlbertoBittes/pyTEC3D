@@ -967,3 +967,14 @@ partial assembly for large ND problems.
   2 order + mesh order + 1 (the rational pyramid edge bases leave the forms singular at order 3:
   coil_3D_avoltemf_edge_pyramids did not converge). Checked: the AMS regularization (unit mass, 23 November) is not
   the cause - the same iterations with it.
+* **Output fields as main computes them** (same path for LinearSystem and NonlinearSystem: the terms at the
+  quadrature points, L2-projected element by element - the laws' values there, no loss of precision): the value /
+  gradient / curl of a field at the points is a sparse matrix on its local DOFs made once (NumPy: reference shapes of
+  each geometry mapped by the Jacobians from the mesh nodes, the DOF signs and MFEM's DOF transformations; checked
+  against MFEM's Coefficient::Project to 3e-15 on hexahedra straight and curved, tetrahedra, wedges, pyramids,
+  quadrilaterals, triangles, orders 1 and 2), the projection a sparse matrix made once (M_e^-1 phi^T W_e). Was: MFEM's
+  point-by-point Coefficient::Project and a linear form per field at every step. MFEM has no operator to the points
+  (DiscreteLinearOperator maps to spaces; QuadratureInterpolator refuses Nedelec spaces), no C++ added. eddy_sphere
+  m = 16 AV: outputs 15.9 -> 1.4 s over 10 steps (+ ~2 s once for the operators); the run 24.6 -> 12.1 s (main 11.6).
+  The weights of the points from the same Jacobians: MFEM's QuadratureSpace::GetWeights crashes on meshes of several
+  element geometries (also in adapt).

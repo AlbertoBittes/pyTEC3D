@@ -230,30 +230,21 @@ class LinearSystem:
         self.operators: dict[tuple, Any] = {}
         # ---- the output fields: per field of the formulation an L2 grid function of the order (3 components; the
         # coil densities 1), filled by every step: its values at the points (a QuadratureFunction), L2-projected
+        # element by element by a matrix made once (_projector)
         dim = mesh.Dimension()
         self._kept.append(mfem.L2_FECollection(self.order, dim))
         l2 = {k: mfem.ParFiniteElementSpace(mesh, self._kept[-1], k, mfem.Ordering.byVDIM) for k in (1, 3)}
         self._l2_output = l2[1]
-        minv = mfem.ParBilinearForm(l2[1])
-        minv.AddDomainIntegrator(mfem.InverseIntegrator(mfem.MassIntegrator()))
-        minv.Assemble()
-        minv.Finalize()
-        self._minv = minv.SpMat()
-        self._kept += [*l2.values(), minv]
+        self._kept += list(l2.values())
+        self._projection = self._projector(l2[1])
         #: The output fields of the formulation (B, H, E, Jt, ...): L2 grid functions, set by every step.
         self.outputs: dict[Any, Any] = {}
-        self._output_parts: dict[Any, tuple] = {}
+        self._output_parts: dict[Any, Any] = {}
         for field in f.outputs:
             k = 1 if field in f.scalar_outputs else 3
-            qf = mfem.QuadratureFunction(self._qs, k)
-            c = Native.checked(qf)
-            lf = mfem.ParLinearForm(l2[k])
-            lf.AddDomainIntegrator(Native.geometry_rule(
-                mfem.DomainLFIntegrator(c) if k == 1 else mfem.VectorDomainLFIntegrator(c), self._qorder))
+            self._output_parts[field] = mfem.QuadratureFunction(self._qs, k)
             self.outputs[field] = mfem.ParGridFunction(l2[k])
             self.outputs[field].Assign(0.0)
-            self._output_parts[field] = (qf, lf)
-            self._kept += [qf, c]
         self._collections: dict[str, Any] = {}
         self.assemble()
         #: The circuit's matrix entries (pytec3d.circuit.CircuitBlock.stamps).
@@ -648,7 +639,7 @@ class LinearSystem:
             The relative error estimate of the solution before the refinement.
         """
         comm, mesh = self.model.comm, self.model.mesh
-        qf = self._output_parts[field][0]
+        qf = self._output_parts[field]
         k = qf.GetVDim()
         values = np.asarray(qf.GetDataArray()).reshape(-1, k)
         fec = mfem.H1_FECollection(self.order, mesh.Dimension())   # (the smoothed field: M x = b)
@@ -677,7 +668,7 @@ class LinearSystem:
         smooth.SetFromTrueDofs(X)
         smoothed = self._qf(mfem.GridFunctionCoefficient(smooth) if k == 1
                             else mfem.VectorGridFunctionCoefficient(smooth), k)
-        w = np.asarray(self._qs.GetWeights().GetDataArray())
+        w = self._weights()
         eta2 = np.bincount(self._point_element, w * np.sum((values - smoothed) ** 2, axis=1), minlength=mesh.GetNE())
         norm2 = comm.allreduce(float(w @ np.sum(values**2, axis=1)))
         error = float(np.sqrt(comm.allreduce(float(eta2.sum())) / norm2)) if norm2 > 0.0 else 0.0
@@ -1452,7 +1443,11 @@ class LinearSystem:
             nodes = mfem.ParGridFunction(fes)
             nodes.Assign(np.asarray(mesh.GetVertexArray(), dtype=float).ravel())
             self._kept += [fec, fes, nodes]
+        self._coordinates = nodes
         self._X = self._qf(mfem.VectorGridFunctionCoefficient(nodes), mesh.SpaceDimension())
+        self._operators: dict[tuple, Any] = {}   # (a field's value / gradient / curl at the points: _point_operator)
+        self._jacobians: dict[int, tuple] = {}   # (per element geometry: J, det J, J^-1 at the points)
+        self._geometry = np.fromiter((mesh.GetElementGeometry(e) for e in range(ne)), np.int64, ne)
         self._points: dict[str, tuple] = {}
         self._at: dict[tuple, np.ndarray] = {}
 
@@ -1538,19 +1533,26 @@ class LinearSystem:
         if key not in self._at:
             gf = (self.rate if dt else self.solution)[field]
             scalar, sdim = gf.VectorDim() == 1, self.model.mesh.SpaceDimension()
-            if operator == "value" and scalar:
-                v = np.pad(self._qf(mfem.GridFunctionCoefficient(gf), 1), ((0, 0), (2, 0)))
-            elif operator == "value":
-                v = self._qf(mfem.VectorGridFunctionCoefficient(gf), gf.VectorDim())
+            u = np.asarray(gf.GetDataArray())
+
+            def at(kind: str) -> np.ndarray:   # (the operator made once, then a product)
+                if (field, kind) not in self._operators:
+                    self._operators[field, kind] = self._point_operator(field, kind)
+                return (self._operators[field, kind] @ u).reshape(len(self._point_element),
+                                                                  self._operators[field, kind].shape[0] //
+                                                                  max(len(self._point_element), 1))
+
+            if operator == "value":
+                v = at("value")
+                v = np.pad(v, ((0, 0), (2, 0))) if scalar else v
             elif operator == "grad" or scalar:
-                v = self._qf(mfem.GradientGridFunctionCoefficient(gf), sdim)
+                v = at("grad")
                 if operator == "curl":
                     v = v[:, :2] @ R.T
                     if self.formulation.axisymmetric:
-                        u = self._qf(mfem.GridFunctionCoefficient(gf), 1)[:, 0]
-                        v[:, 1] -= u / self._X[:, 0]
+                        v[:, 1] -= at("value")[:, 0] / self._X[:, 0]
             else:
-                v = self._qf(mfem.CurlGridFunctionCoefficient(gf), 3 if sdim == 3 else 1)
+                v = at("curl")
                 v = v if sdim == 3 else np.pad(v, ((0, 0), (2, 0)))
             self._at[key] = np.pad(v, ((0, 0), (0, 3 - v.shape[1])))
         return self._at[key]
@@ -1624,7 +1626,7 @@ class LinearSystem:
         self._at = {}   # (the solution changed)
         self._prefetch(self.formulation.outputs)
         points = {a: (idx, self._at_points(a, idx)[1]) for a, idx in self._points_of.items() if len(idx)}
-        for field, (qf, lf) in self._output_parts.items():
+        for field, qf in self._output_parts.items():
             gf = self.outputs[field]
             data = np.asarray(qf.GetDataArray()).reshape(len(self._point_element), -1)
             data[:] = 0.0
@@ -1637,11 +1639,140 @@ class LinearSystem:
                     if self._domain[a] == Domain.STRANDED_CONDUCTOR and self._domain[a] not in terms and a in points:
                         idx = points[a][0]
                         data[idx, -values.shape[1]:] += values[idx]   # (2D: the out-of-plane component)
-            with Native.assembling(self.model.comm):
-                lf.Assemble()
-            b = np.asarray(lf.GetDataArray()).reshape(-1, gf.VectorDim())
-            x = np.stack([_mult(self._minv, b[:, k]) for k in range(b.shape[1])], axis=1)
-            gf.Assign(x.ravel())
+            gf.Assign(np.ascontiguousarray(self._projection @ data).ravel())   # (byVDIM: DOF-major)
+
+    # ---- the operators of the points: made once (NumPy), then a product per evaluation (as main's)
+
+    def _point_operator(self, field: Any, kind: str) -> Any:
+        """value / grad / curl of a mesh field at the quadrature points as a sparse matrix on its local DOFs (rows:
+        point x component, point-major): per element geometry the reference shapes at the rule's points, mapped by the
+        Jacobians there (from the mesh nodes) - H1 values as they are, gradients and edge values by J^-T, face values
+        by J / det J, 3D curls by J / det J, 2D curls by 1 / det J -, with the DOFs' signs and MFEM's DOF
+        transformations (tetrahedra, wedges, pyramids from order 2): GridFunction::GetValue / GetGradient / GetCurl."""
+        from scipy.sparse import csr_matrix
+        mesh, fes = self.model.mesh, self.spaces[field]
+        ne, vdim = mesh.GetNE(), fes.GetVDim()
+        start = np.concatenate([[0], np.cumsum(np.bincount(self._point_element, minlength=ne))])
+        geometry = self._geometry
+        rows, cols, vals, width = [], [], [], 1
+        array, transform = mfem.intArray(), mfem.DofTransformation()
+
+        def table(n: int, m: int, fill: Any) -> np.ndarray:
+            return _table(rule, n, m, fill)
+
+        for g in np.unique(geometry).tolist():
+            elems = np.flatnonzero(geometry == g)
+            rule, fe = mfem.IntRules.Get(g, self._qorder), fes.GetFE(int(elems[0]))
+            nq, nd, dim = rule.GetNPoints(), fe.GetDof(), fe.GetDim()
+            J, det, inv = self._jacobian(g)
+            # the mapped shapes as (element, point, component, DOF): J^-T S^T, J S^T / det J
+            if fe.GetRangeType() == mfem.FiniteElement.SCALAR and kind == "value":
+                shape, v = mfem.Vector(nd), np.zeros((nq, 1, nd))
+                for k in range(nq):
+                    fe.CalcShape(rule.IntPoint(k), shape)
+                    v[k, 0] = shape.GetDataArray()
+                values = np.broadcast_to(v, (len(elems), nq, 1, nd))
+            elif kind == "grad":
+                values = inv.transpose(0, 1, 3, 2) @ table(nd, dim, fe.CalcDShape).transpose(0, 2, 1)
+            elif kind == "value" and fe.GetMapType() == mfem.FiniteElement.H_CURL:
+                values = inv.transpose(0, 1, 3, 2) @ table(nd, dim, fe.CalcVShape).transpose(0, 2, 1)
+            elif kind == "value":
+                values = J @ table(nd, dim, fe.CalcVShape).transpose(0, 2, 1) / det[:, :, None, None]
+            elif dim == 3:
+                values = J @ table(nd, 3, fe.CalcCurlShape).transpose(0, 2, 1) / det[:, :, None, None]
+            else:
+                values = table(nd, 1, fe.CalcCurlShape).transpose(0, 2, 1)[None] / det[:, :, None, None]
+            nc = values.shape[2]
+            copies = vdim if kind == "value" and fe.GetRangeType() == mfem.FiniteElement.SCALAR else 1
+            width = nc * copies
+            blocks = np.ascontiguousarray(values).reshape(len(elems), nq * nc, nd)
+            dofs = np.empty((len(elems), copies * nd), dtype=np.int64)
+            for i, e in enumerate(elems.tolist()):
+                fes.GetElementVDofs(e, array, transform)
+                dofs[i] = array.ToList()
+                if not transform.IsIdentity():   # (the row of a value m^T T^-1 u: T^-T m)
+                    d = mfem.DenseMatrix(nd, nq * nc)
+                    d.GetDataArray()[:] = blocks[i].T
+                    transform.TransformDualCols(d)
+                    blocks[i] = d.GetDataArray().T
+            sign = np.where(dofs < 0, -1.0, 1.0)
+            dofs = np.where(dofs < 0, -1 - dofs, dofs)
+            point = start[elems][:, None] + np.arange(nq)                                   # (element, point)
+            for c in range(copies):
+                r = (point[:, :, None] * (nc * copies) + c * nc + np.arange(nc)).reshape(len(elems), nq * nc)
+                rows.append(np.broadcast_to(r[:, :, None], blocks.shape).ravel())
+                cols.append(np.broadcast_to(dofs[:, None, c * nd:(c + 1) * nd], blocks.shape).ravel())
+                vals.append((blocks * sign[:, None, c * nd:(c + 1) * nd]).ravel())
+        cat = (lambda parts: np.concatenate(parts)) if rows else (lambda parts: np.zeros(0))
+        return csr_matrix((cat(vals), (cat(rows).astype(np.int64), cat(cols).astype(np.int64))),
+                          shape=(len(self._point_element) * width, fes.GetVSize()))
+
+    def _jacobian(self, g: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The Jacobians at the quadrature points of the elements of a geometry (element, point, x, d) from the mesh
+        nodes, their determinants and inverses; made once."""
+        if g not in self._jacobians:
+            mesh, nodes = self.model.mesh, self._coordinates
+            gfes, x, sdim = nodes.FESpace(), np.asarray(nodes.GetDataArray()), mesh.SpaceDimension()
+            elems = np.flatnonzero(self._geometry == g)
+            rule, ge = mfem.IntRules.Get(g, self._qorder), gfes.GetFE(int(elems[0]))
+            gdofs, array = np.empty((len(elems), sdim * ge.GetDof()), dtype=np.int64), mfem.intArray()
+            for i, e in enumerate(elems.tolist()):
+                gfes.GetElementVDofs(e, array)
+                gdofs[i] = array.ToList()
+            X = x[gdofs].reshape(len(elems), 1, sdim, ge.GetDof())                  # (element, -, x, node)
+            J = X @ _table(rule, ge.GetDof(), ge.GetDim(), ge.CalcDShape)           # (element, point, x, d)
+            self._jacobians[g] = (J, np.linalg.det(J), np.linalg.inv(J))
+        return self._jacobians[g]
+
+    def _weights(self) -> np.ndarray:
+        """The weights of the quadrature points times |det J| (MFEM's QuadratureSpace::GetWeights crashes on a mesh of
+        several element geometries)."""
+        w = np.zeros(len(self._point_element))
+        start = np.concatenate([[0], np.cumsum(np.bincount(self._point_element, minlength=self.model.mesh.GetNE()))])
+        for g in np.unique(self._geometry).tolist():
+            rule, elems = mfem.IntRules.Get(g, self._qorder), np.flatnonzero(self._geometry == g)
+            points = start[elems][:, None] + np.arange(rule.GetNPoints())
+            w[points] = np.array([rule.IntPoint(k).weight for k in range(rule.GetNPoints())]) * \
+                np.abs(self._jacobian(g)[1])
+        return w
+
+    def _projector(self, l2: Any) -> Any:
+        """The L2 projection, element by element, of values at the quadrature points onto a scalar L2 space: the sparse
+        matrix (local L2 DOFs x points) of the blocks M_e^-1 phi^T diag(W_e), phi the basis at the rule's points, W_e
+        their weights times |J|, M_e = phi^T diag(W_e) phi (the same rule). Made once, NumPy per element geometry."""
+        from scipy.sparse import csr_matrix
+        ne, geometry, weights = self.model.mesh.GetNE(), self._geometry, self._weights()
+        q_start = np.concatenate([[0], np.cumsum(np.bincount(self._point_element, minlength=ne))])
+        d_count = np.fromiter((l2.GetFE(e).GetDof() for e in range(ne)), np.int64, ne)
+        d_start = np.concatenate([[0], np.cumsum(d_count)])
+        rows, cols, vals = [], [], []
+        for g in np.unique(geometry).tolist():
+            elems = np.flatnonzero(geometry == g)
+            rule, fe = mfem.IntRules.Get(g, self._qorder), l2.GetFE(int(elems[0]))
+            nq, nd = rule.GetNPoints(), fe.GetDof()
+            phi, shape = np.zeros((nq, nd)), mfem.Vector(nd)
+            for k in range(nq):
+                fe.CalcShape(rule.IntPoint(k), shape)
+                phi[k] = shape.GetDataArray()
+            points = q_start[elems][:, None] + np.arange(nq)
+            W = weights[points]
+            blocks = np.linalg.solve(np.einsum("qi,nq,qj->nij", phi, W, phi), phi.T[None] * W[:, None, :])
+            rows.append(np.broadcast_to((d_start[elems][:, None] + np.arange(nd))[:, :, None], blocks.shape).ravel())
+            cols.append(np.broadcast_to(points[:, None, :], blocks.shape).ravel())
+            vals.append(blocks.ravel())
+        cat = (lambda parts: np.concatenate(parts)) if rows else (lambda parts: np.zeros(0))
+        return csr_matrix((cat(vals), (cat(rows).astype(np.int64), cat(cols).astype(np.int64))),
+                          shape=(l2.GetVSize(), len(self._point_element)))
+
+
+def _table(rule: Any, n: int, m: int, fill: Any) -> np.ndarray:
+    """A reference table at a rule's points, (points, n, m): fill(point, DenseMatrix(n, m)), e.g. CalcDShape."""
+    out = np.zeros((rule.GetNPoints(), n, m))
+    for k in range(rule.GetNPoints()):
+        d = mfem.DenseMatrix(n, m)
+        fill(rule.IntPoint(k), d)
+        out[k] = d.GetDataArray()
+    return out
 
 
 def _number(value: Any, t: float) -> float:
