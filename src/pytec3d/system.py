@@ -799,19 +799,18 @@ class LinearSystem:
         return self.solution
 
     @_raising
-    def adapt(self, fraction: float = 0.5, tolerance: float = 0.0, field: Any = F.B) -> float:
+    def adapt(self, fraction: float = 0.5, tolerance: float = 0.0, field: Any = F.B, coarsen: float = 0.0) -> float:
         """Estimate the error of an output field (Zienkiewicz-Zhu: per element, the distance of the field from its
         smoothed version - its global L2 projection on continuous H1 of the order -, ``eta_e^2 = int_e |F - P F|^2``
         at the quadrature points); if the global estimate, relative to ``||F||``, exceeds ``tolerance``, refine the
-        elements whose eta_e exceeds ``fraction`` of the largest and make this system again on the refined model: same
-        formulation, circuit, lz and settings; no loads, boundary conditions nor state (the user applies them again; the
-        selections follow the refined mesh). A static adaptive loop::
+        elements whose eta_e exceeds ``fraction`` of the largest, coarsen (a non-conforming mesh) those whose eta_e is
+        below ``coarsen`` of it, rebalance the ranks (a distributed non-conforming mesh) and make this system again on
+        the new model: same formulation, circuit, lz, settings, loads and boundary conditions (the selections follow
+        the mesh); the time and the state carried (the mesh fields interpolated by MFEM), so a transient goes on::
 
-            for level in range(8):
-                apply_loads(system)
-                system.step(1.0, static=True)
-                if system.adapt(0.3, tolerance=0.01) <= 0.01:
-                    break   # (the solution of the last mesh kept)
+            for k in range(1, 101):
+                system.step(k * dt)
+                system.adapt(0.5, tolerance=0.01, coarsen=0.05)
 
         Hexahedra and quadrilaterals refine only on a non-conforming mesh (``Model.read(path, nonconforming=True)``).
         Collective.
@@ -857,12 +856,44 @@ class LinearSystem:
                     f"{comm.allreduce(mesh.GetNE()):,}")
         if error <= tolerance:
             return error
-        marked = eta2 > fraction**2 * comm.allreduce(float(eta2.max(initial=0.0)), op=MPI.MAX)
-        self.model.refine(Selection(self.model, "elements", lambda m: marked))
+        largest = comm.allreduce(float(eta2.max(initial=0.0)), op=MPI.MAX)
+        # the state kept: the mesh fields' grid functions (interpolated by MFEM), the dense values, the loads
+        grids = [state[n] for state in (self.solution, self.rate, self.acceleration) for n in self.spaces]
+        dense = [{n: np.copy(v) for n, v in state.items() if n not in self.spaces}
+                 for state in (self.solution, self.rate, self.acceleration)]
+        loads = [(self.boundary_condition, self.boundary_conditions), (self.boundary_flux, self.boundary_fluxes),
+                 (self.vertex_load, self.vertex_loads), (self.vertex_constraint, self.vertex_constraints),
+                 (self.element_constraint, self.element_constraints), (self.body_load, self.body_loads)]
+        loads = [(add, [(r.field, r.on, r.value) for r in records]) for add, records in loads]
+        t, spaces = self.time, list(self.spaces.values())   # (the old spaces alive until the state is copied)
+        l2c = mfem.L2_FECollection(0, mesh.Dimension())   # (the indicator carried: each child its parent's)
+        l2 = mfem.ParFiniteElementSpace(mesh, l2c)
+        eta = mfem.ParGridFunction(l2)
+        eta.Assign(mfem.Vector(np.sqrt(eta2)))
+        self.model.refine(Selection(self.model, "elements", lambda m: eta2 > fraction**2 * largest),
+                          gridfunctions=(*grids, eta))
+        if coarsen > 0.0 and mesh.Nonconforming() and mesh.DerefineByError(eta, coarsen * np.sqrt(largest), 0, 2):
+            self.model._updated(grids)
+        if comm.size > 1 and mesh.Nonconforming():
+            mesh.Rebalance()
+            self.model._updated(grids)
         self._cache = self._phasor = None   # (the old matrices and solvers released first)
-        for name in ("_q", "_dq", "_max_residual", "_depth", "_newton_text"):
+        for name in ("_q", "_dq", "_max_residual", "_depth", "_newton_text", "_l2_0"):
             self.__dict__.pop(name, None)
         self.__init__(self.model, self.formulation, self.lz, self.circuit, comm)
+        self.time = t
+        for old, (n, new) in zip(grids, ((n, state[n]) for state in (self.solution, self.rate, self.acceleration)
+                                         for n in self.spaces), strict=True):   # (conforming, inactive DOFs zero)
+            x = mfem.Vector(self.spaces[n].GetTrueVSize())
+            old.ParallelProject(x)
+            x.GetDataArray()[self.inactive[n]] = 0.0
+            new.SetFromTrueDofs(x)
+        for kept, state in zip(dense, (self.solution, self.rate, self.acceleration), strict=True):
+            state.update(kept)
+        for add, records in loads:
+            for record in records:
+                add(*record)
+        del spaces
         return error
 
     # ---- internal ----------------------------------------------------------------------------------------------------

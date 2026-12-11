@@ -82,19 +82,24 @@ system's preconditioner on each part. A NonlinearSystem: a linear solve with its
 Adaptive refinement
 -------------------
 
-``system.adapt(fraction=0.5, tolerance=0.0, field=Field.B)`` estimates the error of an output field (Zienkiewicz-Zhu:
-the distance of the field from its smoothed H1 projection) and, above ``tolerance``, refines the elements whose
-indicator exceeds ``fraction`` of the largest and builds the system again on the refined model (same formulation,
-circuit, settings; no loads nor state: apply them again). It returns the relative estimate:
+``system.adapt(fraction=0.5, tolerance=0.0, field=Field.B, coarsen=0.0)`` estimates the error of an output field
+(Zienkiewicz-Zhu: the distance of the field from its smoothed H1 projection) and, above ``tolerance``, refines the
+elements whose indicator exceeds ``fraction`` of the largest, coarsens those below ``coarsen`` of it (a non-conforming
+mesh), rebalances the ranks and builds the system again on the new mesh with its loads, boundary conditions, time and
+state (the mesh fields interpolated by MFEM). It returns the relative estimate. A static loop and a transient:
 
 .. code-block:: python
 
+   system.boundary_condition(Field.A, "box", [0.0, 0.0, 0.0])
+   system.body_load(Field.JS, "coil", [0.0, 0.0, 1e6])
    for level in range(8):
-       system.boundary_condition(Field.A, "box", [0.0, 0.0, 0.0])
-       system.body_load(Field.JS, "coil", [0.0, 0.0, 1e6])
        system.step(1.0, static=True)
        if system.adapt(0.3, tolerance=0.01) <= 0.01:
            break
+
+   for k in range(1, 101):
+       system.step(k * dt)
+       system.adapt(0.5, tolerance=0.01, coarsen=0.05)
 
 Hexahedra and quadrilaterals refine locally only on a non-conforming mesh (``Model.read(path, nonconforming=True)``).
 

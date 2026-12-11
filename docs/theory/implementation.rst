@@ -119,8 +119,11 @@ Adaptivity
 
 ``adapt`` estimates the error of an output field by Zienkiewicz-Zhu (per element, the distance of the field from its
 L2 projection on continuous H1), refines the elements whose estimate exceeds a fraction of the largest (MFEM's
-refinement; hexahedra and quadrilaterals on a non-conforming mesh) and makes the system again on the refined model;
-the selections follow the refined mesh, the loads and conditions are applied again by the user.
+refinement; hexahedra and quadrilaterals on a non-conforming mesh), coarsens those below another fraction (MFEM's
+``DerefineByError``, the indicator carried to the children as an order-0 L2 grid function), rebalances the ranks and
+makes the system again on the new model. The state's grid functions are carried by MFEM's space updates (interpolation
+on refinement, local projection on coarsening), then put on the new spaces through their true DOFs, the inactive DOFs
+zero; the dense values, the time and the load records are kept (the selections follow the mesh).
 
 Parallelism
 ~~~~~~~~~~~
