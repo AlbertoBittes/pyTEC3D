@@ -15,18 +15,14 @@ from typing import Any
 
 import numpy as np
 
-if sys.platform == "win32":
-    # One hypre thread per MPI rank: MSYS2's hypre is built with OpenMP (conda-forge's on Linux is not), and the sparse
-    # add of hypre < 3.0 writes out of bounds when a rank has fewer nonzero rows than threads. libgomp reads the
-    # variable when it is loaded, from the C environ, which Windows makes at the first getenv only (else ignored).
-    os.environ.setdefault("OMP_NUM_THREADS", "1")
-    ctypes.CDLL("ucrtbase").getenv(b"OMP_NUM_THREADS")
-
 from mpi4py import MPI  # noqa: F401  # isort: skip  (re-exported; initialised before mfem.par)
 
 import mfem.par as mfem  # isort: skip
 
-if sys.platform == "win32":   # (for this thread whatever the variable, or libgomp loaded before)
+if sys.platform == "win32":
+    # One hypre thread per MPI rank: MSYS2's hypre is built with OpenMP (conda-forge's on Linux is not), and the sparse
+    # add of hypre < 3.0 writes out of bounds when a rank has fewer nonzero rows than threads. For the thread that
+    # imports pytec3d: solve in it. (OMP_NUM_THREADS set here is ignored: libgomp does not see Python's environment.)
     hypre = ctypes.CDLL(os.path.join(importlib.import_module("mfem._par").__path__[0], "libHYPRE.dll"))
     hypre.hypre_SetNumThreads(1)
 
