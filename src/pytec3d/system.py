@@ -926,6 +926,8 @@ class LinearSystem:
         C = self._matrix({"C": w}, kernel)[0]
         S, diag, D = self._matrix(real, kernel)
         n, ess_list = K.Height(), mfem.intArray(ess.tolist())
+        self._project(kernel, b0, ess)   # (before the fixed values: it reads the rows as they are)
+        self._project(kernel, imag_b, ess)
         xr, xi = np.zeros(n), np.zeros(n)
         xr[ess], xi[ess] = v0, imag_v
         Xr, Br = mfem.Vector(xr), mfem.Vector(b0)
@@ -937,8 +939,6 @@ class LinearSystem:
         br = np.asarray(Br.GetDataArray()) + _mult(Ce, xi)
         bi = imag_b - _mult(Ce, xr) - _mult(Ke, xi)
         br[ess], bi[ess] = v0, imag_v
-        br = self._project(kernel, br, ess)
-        bi = self._project(kernel, bi, ess)
         inner = self._linear_solver(S, diag, D, real, ess)   # (eliminates S's blocks itself)
         # MFEM's real form of K' + j w C, [[K', -w C], [w C, K']] (rank by rank: the real rows, then the imaginary),
         # preconditioned by diag(P, P)
@@ -1334,8 +1334,10 @@ class LinearSystem:
         ones a curl-curl block without mass term leaves free (||A^T G e_i|| <= 1e-12 ||D G e_i||, D = |diag A|) and,
         with an H1 field V of the same space (A-V), the coupled vectors (G e_i, beta e_i) (<= 1e-6: the forms'
         different rules). ``each``: weights of other matrices that must leave the vectors free too (the time-harmonic
-        real form: K' and C apart - T-phi's (G e_i, c e_i), c the weight of C, is not a kernel of either). Kept per
-        (forms, essential DOFs). Collective.
+        real form: K' and C apart - T-phi's (G e_i, c e_i), c the weight of C, is not a kernel of either). A potential
+        fixed at one vertex (a vertex constraint: a gauge) counts as free: with it eliminated, the gradient of 1 on its
+        whole conductor is a kernel vector that no vertex shows, and the projection off the others would load it.
+        Kept per (forms, essential DOFs). Collective.
 
         Returns:
             Per edge field (G_k^T, M G_k, the solver of L = G_k^T M G_k, kept objects): what :meth:`_project` uses.
@@ -1344,6 +1346,12 @@ class LinearSystem:
         edges = [n for n in self._fields if self.formulation.dof_fields[n].fec is mfem.ND_FECollection]
         if not edges:
             return []
+        pins = [self._offsets[self._fields.index(c.field)] + c.dofs for c in self.vertex_constraints
+                if c.field in self._fields and comm.allreduce(len(c.dofs)) == 1]
+        fixed = [self._offsets[self._fields.index(c.field)] + c.dofs for c in self.boundary_conditions
+                 if c.field in self._fields]
+        none = np.zeros(0, dtype=np.int64)
+        ess = np.setdiff1d(ess, np.setdiff1d(np.concatenate([none, *pins]), np.concatenate([none, *fixed])))
         key = repr([sorted(f for f, w in v.items() if w) for v in (weights, *each)]).encode() + ess.tobytes()
         if comm.allreduce(int(key in self._kernels), op=MPI.MIN):
             return self._kernels[key]

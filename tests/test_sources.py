@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from pytec3d import AV, Domain, LinearSystem, Material, Model, ReducedPhi, StrandedCoil, TPhi
-from pytec3d._mfem import mfem
+from pytec3d._mfem import MPI, mfem
 from pytec3d._native import Native
 from pytec3d._source_field import source_field
 from pytec3d.circuit import Circuit
@@ -105,6 +105,31 @@ def test_coil_in_a_circuit_harmonic():
     assert abs(phasors[0].imag) > 0.1 * abs(phasors[0])   # (inductive: a phase lag)
     assert phasors[1] == pytest.approx(phasors[0], rel=0.01)
     assert phasors[2] == pytest.approx(phasors[0] * np.exp(0.4j), rel=1e-6)
+
+
+@pytest.mark.parametrize("harmonic", [False, True])
+def test_the_reference_of_v_is_a_gauge(harmonic):
+    """A-V, a conducting core in the ring, Js a function of the point (its divergence on the mesh not zero: projected
+    off the gradients; no mirror plane of the core leaves it odd, or it would not load the core as a whole): V fixed at
+    one vertex, at any value, gives the B of V floating (it did not converge before)."""
+    b = []
+    for pin in (None, 0.0, 1e-3):
+        model = ring(False)
+        core = model.select(where=lambda p: np.all(np.abs(p) < 0.25 * np.array([1.0, 1.0, 2.0]), axis=1))
+        model.set_attribute(core, 3)
+        model.materials[3] = Material(Domain.SOLID_CONDUCTOR, {"mur": np.eye(3), "rho": 1e-6 * np.eye(3)})
+        system = LinearSystem(model, AV(dim=3))
+        system.max_iter = 100
+        system.boundary_condition(F.A, "outer", [0.0, 0.0, 0.0])
+        system.body_load(F.JS, "ring", lambda x: np.array([1e3 if x[0] > 0.0 else 0.0, 0.0, 0.0]))
+        if pin is not None:
+            system.vertex_constraint(F.V, model.select(nearest=(0.0, 0.0, 0.0)), pin)
+        for k in range(1, 4):
+            (system.harmonic(5.0, 0.4) if harmonic else system.step(0.01 * k))
+        b.append(np.array(system._output_parts[F.B].GetDataArray()))
+    size = np.sqrt(MPI.COMM_WORLD.allreduce(float(b[0] @ b[0])))
+    for other in b[1:]:
+        assert np.sqrt(MPI.COMM_WORLD.allreduce(float((other - b[0]) @ (other - b[0])))) < 1e-6 * size
 
 
 def test_a_circuit_source_as_the_fixed_current():
