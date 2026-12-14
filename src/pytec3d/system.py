@@ -1891,9 +1891,7 @@ class LinearSystem:
             def at(kind: str) -> np.ndarray:   # (the operator made once, then a product)
                 if (field, kind) not in self._operators:
                     self._operators[field, kind] = self._point_operator(field, kind)
-                return (self._operators[field, kind] @ u).reshape(len(self._point_element),
-                                                                  self._operators[field, kind].shape[0] //
-                                                                  max(len(self._point_element), 1))
+                return self._operators[field, kind](u)
 
             if operator == "value":
                 v = at("value")
@@ -2008,68 +2006,79 @@ class LinearSystem:
     # ---- the operators of the points: made once (NumPy), then a product per evaluation (as main's)
 
     def _point_operator(self, field: Any, kind: str) -> Any:
-        """value / grad / curl of a mesh field at the quadrature points as a sparse matrix on its local DOFs (rows:
-        point x component, point-major): per element geometry the reference shapes at the rule's points, mapped by the
-        Jacobians there (from the mesh nodes) - H1 values as they are, gradients and edge values by J^-T, face values
-        by J / det J, 3D curls by J / det J, 2D curls by 1 / det J -, with the DOFs' signs and MFEM's DOF
-        transformations (tetrahedra, wedges, pyramids from order 2): GridFunction::GetValue / GetGradient / GetCurl."""
+        """value / grad / curl of a mesh field at the quadrature points as a function of its local DOFs, giving (points,
+        components): per element geometry the DOFs of each element (a sparse matrix: the signs, MFEM's DOF
+        transformations of tetrahedra, wedges, pyramids from order 2), times the reference shapes at the rule's points,
+        mapped by the Jacobians there - H1 values as they are, gradients and edge values by J^-T, face values by
+        J / det J, 3D curls by J / det J, 2D curls by 1 / det J -: GridFunction::GetValue / GetGradient / GetCurl."""
         from scipy.sparse import csr_matrix
         mesh, fes = self.model.mesh, self.spaces[field]
-        ne, vdim = mesh.GetNE(), fes.GetVDim()
-        start = np.concatenate([[0], np.cumsum(np.bincount(self._point_element, minlength=ne))])
-        geometry = self._geometry
-        rows, cols, vals, width = [], [], [], 1
-        array, transform = mfem.intArray(), mfem.DofTransformation()
-
-        def table(n: int, m: int, fill: Any) -> np.ndarray:
-            return _table(rule, n, m, fill)
-
-        for g in np.unique(geometry).tolist():
-            elems = np.flatnonzero(geometry == g)
+        start = np.concatenate([[0], np.cumsum(np.bincount(self._point_element, minlength=mesh.GetNE()))])
+        array, transform, parts = mfem.intArray(), mfem.DofTransformation(), []
+        for g in np.unique(self._geometry).tolist():
+            elems = np.flatnonzero(self._geometry == g)
             rule, fe = mfem.IntRules.Get(g, self._qorder), fes.GetFE(int(elems[0]))
             nq, nd, dim = rule.GetNPoints(), fe.GetDof(), fe.GetDim()
-            J, det, inv = self._jacobian(g)
-            # the mapped shapes as (element, point, component, DOF): J^-T S^T, J S^T / det J
+            copies, mapping = 1, "covariant"
             if fe.GetRangeType() == mfem.FiniteElement.SCALAR and kind == "value":
-                shape, v = mfem.Vector(nd), np.zeros((nq, 1, nd))
+                shape, shapes, copies, mapping = mfem.Vector(nd), np.zeros((nq, nd, 1)), fes.GetVDim(), "none"
                 for k in range(nq):
                     fe.CalcShape(rule.IntPoint(k), shape)
-                    v[k, 0] = shape.GetDataArray()
-                values = np.broadcast_to(v, (len(elems), nq, 1, nd))
+                    shapes[k, :, 0] = shape.GetDataArray()
             elif kind == "grad":
-                values = inv.transpose(0, 1, 3, 2) @ table(nd, dim, fe.CalcDShape).transpose(0, 2, 1)
-            elif kind == "value" and fe.GetMapType() == mfem.FiniteElement.H_CURL:
-                values = inv.transpose(0, 1, 3, 2) @ table(nd, dim, fe.CalcVShape).transpose(0, 2, 1)
+                shapes = _table(rule, nd, dim, fe.CalcDShape)
             elif kind == "value":
-                values = J @ table(nd, dim, fe.CalcVShape).transpose(0, 2, 1) / det[:, :, None, None]
-            elif dim == 3:
-                values = J @ table(nd, 3, fe.CalcCurlShape).transpose(0, 2, 1) / det[:, :, None, None]
+                shapes = _table(rule, nd, dim, fe.CalcVShape)
+                mapping = "covariant" if fe.GetMapType() == mfem.FiniteElement.H_CURL else "contravariant"
             else:
-                values = table(nd, 1, fe.CalcCurlShape).transpose(0, 2, 1)[None] / det[:, :, None, None]
-            nc = values.shape[2]
-            copies = vdim if kind == "value" and fe.GetRangeType() == mfem.FiniteElement.SCALAR else 1
-            width = nc * copies
-            blocks = np.ascontiguousarray(values).reshape(len(elems), nq * nc, nd)
-            dofs = np.empty((len(elems), copies * nd), dtype=np.int64)
+                shapes = _table(rule, nd, 3 if dim == 3 else 1, fe.CalcCurlShape)
+                mapping = "contravariant" if dim == 3 else "density"
+            dofs, local = np.empty((len(elems), copies * nd), dtype=np.int32), None
             for i, e in enumerate(elems.tolist()):
                 fes.GetElementVDofs(e, array, transform)
                 dofs[i] = array.ToList()
-                if not transform.IsIdentity():   # (the row of a value m^T T^-1 u: T^-T m)
-                    d = mfem.DenseMatrix(nd, nq * nc)
-                    d.GetDataArray()[:] = blocks[i].T
+                if not transform.IsIdentity():   # (the element's DOFs: T^-1 u)
+                    if local is None:
+                        local = np.broadcast_to(np.eye(nd), (len(elems), nd, nd)).copy()
+                    d = mfem.DenseMatrix(nd, nd)
+                    d.GetDataArray()[:] = np.eye(nd)
                     transform.TransformDualCols(d)
-                    blocks[i] = d.GetDataArray().T
-            sign = np.where(dofs < 0, -1.0, 1.0)
-            dofs = np.where(dofs < 0, -1 - dofs, dofs)
-            point = start[elems][:, None] + np.arange(nq)                                   # (element, point)
-            for c in range(copies):
-                r = (point[:, :, None] * (nc * copies) + c * nc + np.arange(nc)).reshape(len(elems), nq * nc)
-                rows.append(np.broadcast_to(r[:, :, None], blocks.shape).ravel())
-                cols.append(np.broadcast_to(dofs[:, None, c * nd:(c + 1) * nd], blocks.shape).ravel())
-                vals.append((blocks * sign[:, None, c * nd:(c + 1) * nd]).ravel())
-        cat = (lambda parts: np.concatenate(parts)) if rows else (lambda parts: np.zeros(0))
-        return csr_matrix((cat(vals), (cat(rows).astype(np.int64), cat(cols).astype(np.int64))),
-                          shape=(len(self._point_element) * width, fes.GetVSize()))
+                    local[i] = d.GetDataArray().T
+            sign, dofs = np.where(dofs < 0, -1.0, 1.0), np.where(dofs < 0, -1 - dofs, dofs)
+            if local is None:
+                entries = (sign.ravel(), dofs.ravel(), np.arange(dofs.size + 1))
+            else:
+                local *= sign[:, None, :]
+                kept = local != 0.0
+                entries = (local[kept], np.broadcast_to(dofs[:, None, :], local.shape)[kept],
+                           np.concatenate([[0], np.cumsum(kept.sum(axis=2).ravel())]))
+            gather = csr_matrix(entries, shape=(dofs.size, fes.GetVSize()))
+            parts.append((g, start[elems][:, None] + np.arange(nq), gather, shapes.transpose(1, 0, 2).reshape(nd, -1),
+                          copies, mapping))
+
+        def evaluate(u: np.ndarray) -> np.ndarray:
+            out = None
+            for g, points, gather, shapes, copies, mapping in parts:
+                n, nq = points.shape
+                v = (gather @ u).reshape(n * copies, -1) @ shapes
+                if mapping == "none":
+                    v = v.reshape(n, copies, nq).transpose(0, 2, 1)
+                else:
+                    v, (J, det, inv) = v.reshape(n, nq, -1), self._jacobian(g)
+                    if mapping == "covariant":
+                        v = np.einsum("epd,epdx->epx", v, inv)
+                    elif mapping == "contravariant":
+                        v = np.einsum("epxd,epd->epx", J, v) / det[..., None]
+                    else:
+                        v = v / det[..., None]
+                if len(parts) == 1:   # (every point, in order)
+                    return np.ascontiguousarray(v).reshape(-1, v.shape[2])
+                if out is None:
+                    out = np.empty((len(self._point_element), v.shape[2]))
+                out[points] = v
+            return out
+
+        return evaluate
 
     def _jacobian(self, g: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The Jacobians at the quadrature points of the elements of a geometry (element, point, x, d) from the mesh
