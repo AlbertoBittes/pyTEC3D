@@ -200,32 +200,12 @@ the reference shapes and the Jacobians instead of assembled matrices, and storin
 
 ## 3. Gaps
 
-### pymfem-api (to fix later)
+### pymfem-api
 
-1. **Output fields at every step**: all the output fields are computed after every step even when nothing reads them
-   (since 2026-12-11 by operators made once and an L2 projection: eddy_sphere m = 16 1.4 s of a 12 s run, was
-   40 - 80 %). On demand would remove the rest.
-2. **Linear solver**: the gauge-free A-V system stagnated below ~1e-7 with the block-diagonal preconditioner. Since
-   2026-12-11: one quadrature rule for every integrator, a tolerance of 1e-8 and MFEM's block lower-triangular
-   preconditioner (eddy_sphere m = 16: A-V 67, T-phi 151 iterations, as fast as main). Open: the A-V coupling in the
-   AMS auxiliary space, a direct solver.
-3. **No direct solver**: the PyMFEM build has no MUMPS / STRUMPACK / SuperLU / PETSc (main relies on MUMPS with BLR and
-   out of core). Rebuild MFEM with MUMPS for moderate 3D models.
-4. **Higher order**: AMS on a second-order Nedelec space costs ~0.15 s per iteration at 117k DOFs; a low-order
-   refined (MFEM `LORSolver`) or p-multigrid preconditioner is the usual fix.
-5. **Fixed costs**: PyMFEM import 1.2 s; numba compilation ~2 s per `f(x, t)` (cache them: `cache=True`, or a
-   vectorized NumPy coefficient instead of a jitted point function).
-6. **Periodicity**: MFEM's topological periodicity cannot make sector meshes with elements on the axis touching both
-   cuts periodic (coil_3D_avoltemf_edge_prisms and _prism21 skipped): periodicity as DOF constraints is missing.
-   Anti-periodicity: missing on both branches.
-7. **Features of main not ported**: nodal 3D A (`AVA3D_nodal`), A*-A (`AA3D_edge`, coil_astar), the tree gauge,
-   restart files and solver states, the run log + steps CSV, OpenMP threads, the plasma equilibrium / evolution
-   (Grad-Shafranov), boundary values on arbitrary node / edge subsets (only whole boundary attributes), the exact
-   slopes of the laws (finite differences here).
-8. **Validation coverage**: ring_two_sigma and coil_astar not ported; the nodal variants of patch3d_vector /
-   patch_quadratic and the AA3D_edge / `_o1` variants of eddy_sphere and ring not run.
-9. **Post-processing semantics**: norris_wire's loss from the quadrature of the projected E and Jt is 5 - 7 % above
-    the cell-mean product main and the tolerances use (the macro now uses cell means, as main).
+The list kept up to date is [roadmap.md](roadmap.md), section 4. Against main, what is missing: a direct solver, OpenMP
+threads, restart files and solver states, the exact slopes of the laws (finite differences here), periodicity of
+sectors whose elements on the axis touch both cuts, nodal 3D A (`AVA3D_nodal`), the tree gauge, the plasma equilibrium
+/ evolution. Fixed costs: PyMFEM's import 1.2 s, numba about 2 s per `f(x, t)`.
 
 ### main (vs pymfem-api)
 

@@ -174,8 +174,8 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   (an order-0 L2 grid function); `Rebalance` on a distributed non-conforming mesh, the fields moved
   element by element (`_mfem.rebalance`: MFEM 4.10's own transfer is wrong for edge and face fields).
 * The system is made again in place with its loads and conditions; the time and the state are carried (MFEM's space
-  updates, then the true DOFs on the new spaces, inactive DOFs zero), so a transient goes on. Tested with A-V; T-phi
-  see open point 4.
+  updates, then the true DOFs on the new spaces, inactive DOFs zero), so a transient goes on. Tested with T-phi
+  and A-V (V fixed at a vertex: a floating V drifts and slows the solver).
 
 ### Around the code
 
@@ -246,8 +246,9 @@ Checked against PyMFEM 4.10 (2026-12-11). Everything else uses MFEM's classes.
   - PyMFEM integrators take one rule, so a wrapper is needed for meshes of several geometries.
   - It checks the QuadratureFunction coefficients.
   - It projects gradients on mixed meshes.
-* **Values at the points**: sparse operators of our own. `QuadratureInterpolator` refuses ND, and
-  `DiscreteLinearOperator` maps to spaces.
+* **Values at the points**: the elements' DOFs times the reference shapes and the Jacobians (NumPy, nothing assembled).
+  `QuadratureInterpolator` refuses ND; projecting MFEM's grid-function coefficients stores nothing either but takes
+  8 times longer for A.
 * **ZZ estimator.**
   - `L2ZienkiewiczZhuEstimator` needs an RT flux for ND fields, where curl A is already H(div): zero indicator.
   - `ThresholdRefiner` needs an ErrorEstimator, which PyMFEM cannot subclass in Python.
@@ -265,30 +266,27 @@ Possible defects (to investigate):
 
 1. **T-phi harmonic**: a coil fixed to 1 A vs the same current from a circuit source gives plate losses 5e-4 apart
    (A-V: identical). Is it the kernel projection of the dense column?
-2. **Coil direction**: an intermittent "direction vanishes" failure and an overflow warning at
-   `_coil_direction.py:236`, seen only under the suites' parallel load.
-3. **A-V with a pointwise Js** f(x, t) on coil_core (conducting core, V): FGMRES stalls at 4e-4 relative residual;
+2. **A-V with a pointwise Js** f(x, t) on coil_core (conducting core, V): FGMRES stalls at 4e-4 relative residual;
    the cell values of the same Js converge, and so does the same Js with the core of air.
-4. **T-phi gradient kernel on deep non-conforming meshes**: the per-vertex detection misses kernel vectors that are
-   combinations (3 of 223 on the adaptivity test's mesh: individual uu / r up to 0.4). A solved state keeps the
-   right-hand side consistent with them; a state carried by `adapt` does not, and the next step stalls. A-V is
-   not affected.
 
 Performance:
 
-5. **Higher order** (measured 2026-12-11, curl-curl + mass, hexahedra / tetrahedra): AMS on the high-order matrix
+3. **Higher order** (measured 2026-12-11, curl-curl + mass, hexahedra / tetrahedra): AMS on the high-order matrix
    keeps its iterations up to order 4 (11-15 on hexahedra, 14-20 on tetrahedra). MFEM's LOR-AMS gives the same
    iterations on hexahedra (it needs the GLL Nedelec basis) and crashes on tetrahedra (ND LOR: tensor elements
    only). The cost is the high-order matrix itself (about 1 s per iteration at order 4, 105k DOFs): partial
    assembly with LOR on hexahedra is the route (for later).
-6. **Threading**: MFEM is built with OpenMP, but that serves only partial assembly and device kernels; conda-forge's
+4. **Threading**: MFEM is built with OpenMP, but that serves only partial assembly and device kernels; conda-forge's
    hypre 3.2 has no OpenMP. Threads now reach only MUMPS's BLAS and numba. Threaded AMG needs a hypre built with
    OpenMP (an output of our recipe; MSYS2's has it) and a thread setting.
-7. Partial assembly (needs matrix-free preconditioners first; for later).
+5. Partial assembly (needs matrix-free preconditioners first; for later).
 
 Features:
 
-8. Laws: exact slopes; anisotropic base tensors scaled, not replaced; a non-symmetric nu in the axisymmetric A_z
+6. Laws: exact slopes; anisotropic base tensors scaled, not replaced; a non-symmetric nu in the axisymmetric A_z
    directional derivative.
+7. Periodicity: sector meshes with elements on the axis touching both cuts (MFEM's topological periodicity cannot;
+   coil_3D_avoltemf_edge_prisms and _prism21 skipped); anti-periodicity (missing on main too).
+8. A direct solver setting: every solve is iterative (main has MUMPS; the package's MFEM on Linux is built with it).
 9. From main, not now: restart and solver states. Not ported by decision: the tree gauge (the iterative solvers
    work at any order), the plasma equilibrium / evolution and the ITER suite.
