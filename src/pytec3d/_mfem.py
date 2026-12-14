@@ -2,7 +2,7 @@
 
 MPI (mpi4py) is imported before ``mfem.par``, so that it is initialised first. ``CSR``: MFEM's tables (``Table``) as
 compressed sparse rows of NumPy arrays (no Python loop over entities); :func:`attribute_marker`; :func:`true_dofs`;
-:func:`rebalance`.
+:func:`rebalance`; :func:`owned`.
 """
 
 from __future__ import annotations
@@ -23,6 +23,13 @@ if sys.platform == "win32":
 from mpi4py import MPI  # noqa: F401  # isort: skip  (re-exported; initialised before mfem.par)
 
 import mfem.par as mfem  # isort: skip
+
+
+def owned(M: Any) -> Any:
+    """A matrix PyMFEM returns from a C++ function that made it new, but does not own - ParAdd, EliminateRowsCols,
+    EliminateCols, HypreParMatrixFromBlocks: freed with its Python object from here on (else never)."""
+    M.thisown = True
+    return M
 
 
 class CSR:

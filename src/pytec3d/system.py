@@ -71,7 +71,7 @@ import numpy as np
 
 from ._coil_direction import coil_direction, zeta
 from ._logging import Log
-from ._mfem import MPI, attribute_marker, mfem, rebalance, true_dofs
+from ._mfem import MPI, attribute_marker, mfem, owned, rebalance, true_dofs
 from ._native import Native
 from ._source_field import source_field
 from .circuit import Circuit, CircuitBlock
@@ -428,7 +428,7 @@ class LinearSystem:
                         f.Assemble(0)
                         f.Finalize(0)
                         parts[i] = f.ParallelAssemble()
-                self.operators[key] = parts[1] if parts[0] is None else mfem.ParAdd(parts[0], parts[1])
+                self.operators[key] = parts[1] if parts[0] is None else owned(mfem.ParAdd(parts[0], parts[1]))
                 continue
             if changed is not None and key in self.operators and not self._uses.get(key, set()) & changed:
                 continue
@@ -928,9 +928,9 @@ class LinearSystem:
         xr, xi = np.zeros(n), np.zeros(n)
         xr[ess], xi[ess] = v0, imag_v
         Xr, Br = mfem.Vector(xr), mfem.Vector(b0)
-        Ke = K.EliminateRowsCols(ess_list)
+        Ke = owned(K.EliminateRowsCols(ess_list))
         mfem.EliminateBC(K, Ke, ess_list, Xr, Br)
-        Ce = C.EliminateCols(ess_list)
+        Ce = owned(C.EliminateCols(ess_list))
         C.EliminateRows(ess_list)
         # the fixed values through [[K', -w C], [w C, K']] into the right-hand side
         br = np.asarray(Br.GetDataArray()) + _mult(Ce, xi)
@@ -978,7 +978,7 @@ class LinearSystem:
             C = self._matrix({"C": 1.0}, kernel)[0] if c_v else None
             M = self._matrix({"M": 1.0}, kernel)[0] if c_a else None
             ess_list = mfem.intArray(ess.tolist())
-            Ae = A.EliminateRowsCols(ess_list)
+            Ae = owned(A.EliminateRowsCols(ess_list))
             self._cache = (key, A, Ae, ess_list, C, M, kernel, self._linear_solver(A, diag, D, weights, ess))
         _, A, Ae, ess_list, C, M, kernel, solver = self._cache
         b = self._rhs(t)
@@ -1058,7 +1058,7 @@ class LinearSystem:
         blocks: dict[tuple[int, int], Any] = {}
 
         def add(i: int, j: int, M: Any) -> None:
-            blocks[i, j] = M if (i, j) not in blocks else mfem.ParAdd(blocks[i, j], M)
+            blocks[i, j] = M if (i, j) not in blocks else owned(mfem.ParAdd(blocks[i, j], M))
 
         for i, n in enumerate(fields):   # (structural zeros on the diagonal: inactive DOFs, the elimination)
             lo, hi, _ = self._range(n)
@@ -1155,7 +1155,8 @@ class LinearSystem:
         for i, n in enumerate(self._fields):
             lo, hi = self._offsets[i], self._offsets[i + 1]
             B = mfem.HypreParMatrix(blocks[i, i])
-            kept += [B, B.EliminateRowsCols(mfem.intArray((ess[(ess >= lo) & (ess < hi)] - lo).tolist()))]
+            owned(B.EliminateRowsCols(mfem.intArray((ess[(ess >= lo) & (ess < hi)] - lo).tolist())))
+            kept.append(B)
             if self.formulation.dof_fields[n].fec is mfem.ND_FECollection:
                 # singular (hypre's Poisson correction skipped) unless a mass term covers the field's whole domain:
                 # where it has none, AMS's G^T A G has zero rows (MFEM's joule miniapp: the same for its sigma = 0)
@@ -1225,7 +1226,8 @@ class LinearSystem:
                 if i > j:   # (the couplings to the earlier blocks, eliminated as the matrix)
                     L = mfem.HypreParMatrix(M)
                     L.EliminateRows(mfem.intArray(local[i].tolist()))
-                    kept += [L, L.EliminateCols(mfem.intArray(local[j].tolist()))]
+                    owned(L.EliminateCols(mfem.intArray(local[j].tolist())))
+                    kept.append(L)
                     prec.SetBlock(i, j, L)
             kept += [offsets, *groups]
             solver = mfem.FGMRESSolver(comm)
@@ -1268,8 +1270,8 @@ class LinearSystem:
             c.GetDataArray()[:] = np.asarray(coordinates.ParallelProject().GetDataArray())[vertices]
             parts.append(c)
         ams = mfem.HypreAMS(A_sub, G_sub, *parts)
-        for owned in (G_sub, *parts):   # (AMS owns them)
-            owned.thisown = False
+        for taken in (G_sub, *parts):   # (AMS owns them)
+            taken.thisown = False
         if singular:
             ams.SetSingularProblem()
         ams._kept = (A_sub, P, Q, G, grad, h1, fec)
@@ -1298,7 +1300,7 @@ class LinearSystem:
         A = self._matrix(weights, dense=False)[0]
         n = A.Height()
         mesh_ess = ess[ess < n]
-        A.EliminateRowsCols(mfem.intArray(mesh_ess.tolist()))
+        owned(A.EliminateRowsCols(mfem.intArray(mesh_ess.tolist())))
         A = A.Transpose()
         diag = mfem.Vector(n)
         A.GetDiag(diag)
@@ -1308,7 +1310,7 @@ class LinearSystem:
         others = []
         for w in each:
             B = self._matrix(w, dense=False)[0]
-            B.EliminateRowsCols(mfem.intArray(mesh_ess.tolist()))
+            owned(B.EliminateRowsCols(mfem.intArray(mesh_ess.tolist())))
             others.append(B.Transpose())
         parts = []
         for name in edges:
@@ -1374,13 +1376,11 @@ class LinearSystem:
             Q = _hypre(len(kernel), indptr, kfirst + np.arange(nk), np.ones(nk), (kfirst, kfirst + nk))
             GQ = mfem.ParMult(G, Q)
             Gk = mfem.ParMult(S, GQ)
-            keep = [Q, h1c, h1, grad, G, S, GQ, Gk]
             if coupled is not None:
                 SV, alpha, mask = coupled
                 Qa = _hypre(len(kernel), indptr, kfirst + np.arange(nk), np.where(mask, alpha, 0.0)[kernel],
                             (kfirst, kfirst + nk))
-                Gk = mfem.ParAdd(Gk, mfem.ParMult(SV, Qa))
-                keep += [Qa, SV, Gk]
+                Gk = owned(mfem.ParAdd(Gk, mfem.ParMult(SV, Qa)))
             mass = mfem.ParBilinearForm(fes)
             mass.AddDomainIntegrator(mfem.VectorFEMassIntegrator())
             mass.Assemble()
@@ -1397,7 +1397,7 @@ class LinearSystem:
             cg.SetAbsTol(0.0)
             cg.SetMaxIter(1000)
             cg.SetPrintLevel(-1)   # (a consistent source: below round-off at once)
-            parts.append((Gk.Transpose(), MG, cg, (keep, mass, M, L, amg)))
+            parts.append((Gk.Transpose(), MG, cg, (L, amg)))   # (the products are copies: the rest released)
         if len(self._kernels) >= 4:   # (boundary conditions changing from step to step: the oldest dropped)
             self._kernels.pop(next(iter(self._kernels)))
         self._kernels[key] = parts
@@ -2154,14 +2154,12 @@ def _injection(n: int, lo: int, hi: int, span: tuple[int, int]) -> Any:
 
 
 def _from_blocks(blocks: dict[tuple[int, int], Any], n: int) -> Any:
-    """One HypreParMatrix of n x n blocks (MFEM's HypreParMatrixFromBlocks; None: zero), keeping them alive."""
+    """One HypreParMatrix of n x n blocks (MFEM's HypreParMatrixFromBlocks: a copy; None: zero)."""
     array = mfem.HypreParMatrixArray2D(n, n)
     for i in range(n):
         for j in range(n):
             array[i, j] = blocks.get((i, j))
-    A = mfem.HypreParMatrixFromBlocks(array)
-    A._blocks = blocks
-    return A
+    return owned(mfem.HypreParMatrixFromBlocks(array))
 
 
 def _mult(A: Any, x: np.ndarray) -> np.ndarray:
@@ -2253,7 +2251,7 @@ class NonlinearSystem(LinearSystem):
                 break
             J, diag, D = self._matrix(tangent, kernel)
             ess_list = mfem.intArray(ess.tolist())
-            Je = J.EliminateRowsCols(ess_list)
+            Je = owned(J.EliminateRowsCols(ess_list))
             dx, b = mfem.Vector(len(x)), mfem.Vector(-r)
             dx.Assign(0.0)
             mfem.EliminateBC(J, Je, ess_list, dx, b)
