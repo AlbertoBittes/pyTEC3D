@@ -19,10 +19,12 @@ NU = 1.0 / (4e-7 * np.pi)
 
 comm = MPI.COMM_WORLD
 model = Model(mfem.Mesh.MakeCartesian2D(4, 4, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))
-model.materials = {1: Material(Domain.STRANDED_CONDUCTOR)}
+model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+model.add_set("all", [1])
+model.add_set("sides", [2, 4], boundary=True)
 system = LinearSystem(model, AV(dim=2, order=2))
-system.boundary_condition(Field.A, model.select(attribute=[2, 4], kind="boundary"), 0.0)
-system.body_load(Field.JS, model.select(), lambda x, t: 2.0 * NU * t)
+system.boundary_condition(Field.A, "sides", 0.0)
+system.body_load(Field.JS, "all", lambda x, t: 2.0 * NU * t)
 failed = False
 for t in (1.0, 2.0):
     system.step(t, static=True)
