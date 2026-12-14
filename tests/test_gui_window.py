@@ -1,0 +1,127 @@
+"""The window of the viewer (pytec3d.gui.window), off-screen: an analysis by its forms, its circuit drawn; the script
+saved."""
+
+import os
+import runpy
+
+import numpy as np
+import pytest
+
+from pytec3d import Field
+from pytec3d._mfem import MPI
+
+if MPI.COMM_WORLD.size > 1:
+    pytest.skip("the viewer is serial", allow_module_level=True)
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+for module in ("pygfx", "PySide6", "qtconsole", "ipykernel"):
+    pytest.importorskip(module)
+
+from PySide6 import QtCore, QtTest, QtWidgets  # noqa: E402
+
+from pytec3d.gui import forms  # noqa: E402
+from pytec3d.gui import window as gui  # noqa: E402
+from pytec3d.gui.objects import children  # noqa: E402
+
+COIL = ('{"mur": np.eye(3), "turns": 10.0, "symmetry": 1.0, "T": [0.0, 0.0, 1.0], "cross_section": 0.5, '
+        '"resistance": 2.0}')
+
+
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui, "SESSION", tmp_path / "session.py")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    w = gui.Window()
+    w.show()
+    yield w
+    w.close()
+    app.processEvents()
+
+
+def run(form, **values):
+    """Fill a form and run its line."""
+    for name, text in values.items():
+        form.boxes[name].setCurrentText(text)
+    form.accept()
+    QtWidgets.QApplication.processEvents()
+
+
+def test_the_whole_api_has_a_form():
+    """Every class the user makes and every method of a system gives a line; a missing argument is told."""
+    for name in forms.classes():
+        values = {p.name: "x" for p in forms.parameters(forms.PUBLIC[name]) if p.default is p.empty}
+        compile(forms.call(name, forms.PUBLIC[name], values, "y"), name, "exec")
+    step = forms.PUBLIC["LinearSystem"].step
+    assert forms.call("system.step", step, {"to": "0.1", "theta": "0.5"}) == "system.step(0.1, theta=0.5)"
+    with pytest.raises(ValueError, match="to: required"):
+        forms.call("system.step", step, {})
+
+
+def test_an_analysis_by_the_forms(window):
+    """A mesh, its materials, a circuit drawn with the mouse, a step: I = U / (R + R2); the script saved too."""
+    names = window.names
+    run(window.new("Model"), mesh="mfem.Mesh.MakeCartesian2D(4, 4, mfem.Element.QUADRILATERAL, True, 1.0, 1.0)")
+    model = names["model"]
+    assert window.view.model is model   # (the first model: shown)
+    run(window.form("model.select", model.select, model, "view.selection"), where="lambda p: p[:, 0] < 0.5")
+    run(window.form("model.set_attribute", model.set_attribute, model), selection="view.selection", value="2")
+    run(window.form("model.add_set", model.add_set, model), name="outer", on="[1, 2, 3, 4]", boundary="True")
+    run(window.new("Material"), domain="Domain.NON_CONDUCTING", properties='{"mur": np.eye(3)}')
+    run(window.new("StrandedCoil"), properties=COIL)
+    assert sorted(model.materials) == [1, 2]
+
+    window.new("Circuit")
+    s, opened = window.schematic, []
+    s.drawn.disconnect()
+    s.drawn.connect(lambda a, b: opened.append(window.add_branch(a, b)))
+
+    def draw(element, a, b, **values):
+        window.element.setCurrentText(element)
+        left, none = QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier
+        start, end = (s.mapFromScene(QtCore.QPointF(90.0, s.rails[n])) for n in (a, b))
+        QtTest.QTest.mousePress(s.viewport(), left, none, start)
+        QtTest.QTest.mouseRelease(s.viewport(), left, none, end)
+        run(opened.pop(), **values)
+    draw("Source", 1, 0, voltage="10.0", name="supply")
+    draw("Resistor", 1, 2, R="3.0")
+    draw("Coil", 2, 0)   # (its material: the only coil, suggested)
+    assert [(b.kind, b.nodes) for b in names["circuit"].branches] == [("source", (1, 0)), ("resistor", (1, 2)),
+                                                                      ("coil", (2, 0))]
+    run(window.new("LinearSystem"), formulation="AV(dim=2, order=2)", circuit="circuit")
+    system = names["system"]
+    assert window.view.system is system
+    run(window.form("system.boundary_condition", system.boundary_condition, system), field="Field.A", on="outer",
+        value="0.0")
+    run(window.form("system.step", system.step, system), to="1.0", static="True")
+    assert names["circuit"].values(system)["currents"]["coil_2"] == pytest.approx(10.0 / (3.0 + 2.0))
+
+    assert not window.run("system.step()") and not window.run("no_such_name")   # (errors: not in the script)
+    window.run("circuit.branches[1].value = 4.0")
+    assert "new system" in window.network.text()   # (the network is built with the system)
+    window.save(gui.SESSION)
+    replay = runpy.run_path(str(gui.SESSION))
+    np.testing.assert_allclose(replay["system"].solution[Field.ICOIL], system.solution[Field.ICOIL])
+
+
+def test_the_objects(window):
+    """The settings of an object, with their defaults, are in its tree; a value changed there is a line."""
+    run(window.new("Curve"), axes="(np.array([0.0, 1.0]),)", values="np.array([0.0, 2.0])")
+    assert [name for name, _, _ in children("curve", window.names["curve"])] == ["function", "axes", "values"]
+    window.run("formulation = AV(dim=2)")
+    tree = window.objects
+    item = next(tree.topLevelItem(k) for k in range(tree.topLevelItemCount())
+                if tree.topLevelItem(k).text(0) == "formulation")
+    item.setExpanded(True)
+    order = next(item.child(k) for k in range(item.childCount()) if item.child(k).text(0) == "order")
+    order.setText(1, "3")
+    QtTest.QTest.qWait(50)
+    assert window.names["formulation"].order == 3 and window.lines[-1] == "formulation.order = 3"
+
+
+def test_open_a_script(window, tmp_path):
+    """A script is run in the console, with its own ``__file__``; its model is shown."""
+    script = tmp_path / "macro.py"
+    script.write_text("from pathlib import Path\nhere = Path(__file__).parent\n"
+                      "plate = Model(mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.TRIANGLE, True, 1.0, 1.0))\n")
+    window.open(str(script))
+    QtTest.QTest.qWait(50)
+    assert window.names["here"] == tmp_path and window.view.model is window.names["plate"]

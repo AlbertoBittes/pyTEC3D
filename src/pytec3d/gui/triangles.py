@@ -109,6 +109,16 @@ class Tessellation:
         #: The degrees of the geometry and of the field.
         self.order = 1 if self._nodes is None else self._nodes[0].GetMaxElementOrder()
         self.degree = 0 if self._field is None else self._field[0].GetMaxElementOrder()
+        #: The positions (element, vertex, 3) of the vertices of each element: by the element's own nodes in a periodic
+        #: mesh, whose identified vertices have the position of one side.
+        self._periodic = self._nodes is not None and self._nodes[0].IsDGSpace()
+        self.points = {g: np.pad(self.vertices[v], ((0, 0), (0, 0), (0, 3 - self.sdim))) if not self._periodic else
+                       self.positions(g, np.arange(len(v)), np.array(_VERTICES[g], dtype=float))
+                       for g, v in self.corners.items()}
+        #: The centers of the elements.
+        self.centers = np.zeros((mesh.GetNE(), 3))
+        for g, e in self.elements.items():
+            self.centers[e] = self.points[g].mean(axis=1)
         self._auto = refinement is None
         self.refinement = refinement or (2 * self.order if self.order > 1 else 4 if self._skewed() else 1)
 
@@ -205,10 +215,22 @@ class Tessellation:
         if self.dim == 2:
             return self._tessellate(lambda g, k: shown[self.elements[g]], None)
         faces = self._faces()
-        count = np.bincount(faces.entries(shown), minlength=self.mesh.GetNumFaces())
+        outer = np.bincount(faces.entries(shown), minlength=self.mesh.GetNumFaces()) == 1
+        if self._periodic:
+            outer |= self._apart(faces)
         return self._tessellate(
-            lambda g, k: shown[self.elements[g]] & (count[faces.indices[faces.indptr[self.elements[g]] + k]] == 1),
-            faces)
+            lambda g, k: shown[self.elements[g]] & outer[faces.indices[faces.indptr[self.elements[g]] + k]], faces)
+
+    def _apart(self, faces: CSR) -> np.ndarray:
+        """The faces identified by a periodicity: interior, with two positions."""
+        low = np.full((self.mesh.GetNumFaces(), 3), np.inf)
+        high = -low
+        for g, e in self.elements.items():
+            for k, f in enumerate(_FACES[g]):
+                at, x = faces.indices[faces.indptr[e] + k], self.points[g][:, list(f)].mean(axis=1)
+                np.minimum.at(low, at, x)
+                np.maximum.at(high, at, x)
+        return (high - low).max(axis=1) > 1e-6 * np.ptp(self.centers, axis=0).max()
 
     def boundary(self, shown: np.ndarray) -> tuple[Patches, np.ndarray]:
         """Some boundary elements (a mask) and their segments (2D: the edges' segments alone)."""
@@ -322,10 +344,9 @@ class Tessellation:
 
     def crossed(self, plane: Any) -> np.ndarray:
         """Mask of the elements a plane (point, normal) may cross: by their vertices, with a margin for curved ones."""
-        d = side(plane, self.vertices)
         mask = np.zeros(self.mesh.GetNE(), dtype=bool)
         for g, e in self.elements.items():
-            x = d[self.corners[g]]
+            x = side(plane, self.points[g])
             low, high = x.min(axis=1), x.max(axis=1)
             margin = 1e-9 if self._nodes is None else 0.3 * (high - low)
             mask[e] = (low - margin <= 0) & (high + margin >= 0)

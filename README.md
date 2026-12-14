@@ -15,7 +15,8 @@ documentation are being ported here (`examples/`, `docs/`).
   coefficients), the model (`model.py`: the MFEM mesh, attribute = material), the selections (`selection.py`:
   `Selection`, made by `Model.select`), the materials (`materials.py`), the domains and fields (`domain.py`,
   `field.py`), the records of the loads and conditions (`loads_boundary_conditions.py`), circuits (`circuit.py`),
-  periodic boundaries (`periodic.py`), mesh conversion (`convert.py`) and the exceptions (`errors.py`). The internals
+  periodic boundaries (`periodic.py`), mesh conversion (`convert.py`), the optional viewer (`gui/`, `pytec3d-gui`) and
+  the exceptions (`errors.py`). The internals
   are private modules (`_mfem.py`, `_native.py`, `_source_field.py`, `_coil_direction.py`, ...).
 - `conda/`: the conda packages (recipe, build scripts, install test).
 - `tools/build_mfem.sh`: MFEM and PyMFEM from source; `tools/set_version.py`: the version copies;

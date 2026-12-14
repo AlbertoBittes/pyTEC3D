@@ -48,6 +48,13 @@ chosen when installing (OpenBLAS by default; ``conda install "libblas=*=*mkl"`` 
 
    conda install -c conda-forge vtk pyvista       # in the pytec3d environment
 
+The viewer (``pytec3d-gui``, :doc:`user_manual/viewer`) needs a graphics driver with Vulkan (Linux), Direct3D 12
+(Windows) - or Mesa's software one, slower - and:
+
+.. code-block:: bash
+
+   conda install -c conda-forge "pygfx>=0.18,<0.19" rendercanvas pyside6 qtconsole-base ipykernel
+
 The results are files (:doc:`user_manual/outputs`): any ParaView or VisIt opens them, no need to install it in the
 pyTEC3D environment.
 

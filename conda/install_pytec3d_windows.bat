@@ -17,7 +17,7 @@ cd pytec3d
 if errorlevel 1 exit 1
 :: pip's launcher names this prefix's python.exe and is never relocated: rattler-build writes its own (recipe
 :: build.python.entry_points)
-del /F /Q "%PREFIX%\Scripts\pytec3d-convert.exe" "%PREFIX%\Scripts\pytec3d-convert-script.py" 2>nul
+del /F /Q "%PREFIX%\Scripts\pytec3d-convert.exe" "%PREFIX%\Scripts\pytec3d-convert-script.py" "%PREFIX%\Scripts\pytec3d-gui.exe" "%PREFIX%\Scripts\pytec3d-gui-script.py" 2>nul
 copy /Y "%STAGE%\pytec3d\_pytec3d_native*.pyd" "%SP_DIR%\pytec3d\"
 if errorlevel 1 exit 1
 exit 0

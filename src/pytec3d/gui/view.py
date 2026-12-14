@@ -105,8 +105,7 @@ class View:
         shown = np.ones(model.mesh.GetNE(), dtype=bool) if self.hidden is None else ~self.hidden.mask
         surface, edges = None, np.zeros((0, 2, 3))
         if self.plane is not None and self.cut == "elements":
-            centers = model.select().positions
-            shown &= side(self.plane, np.pad(centers, ((0, 0), (0, 3 - centers.shape[1])))) <= 0
+            shown &= side(self.plane, t.centers) <= 0
         section = self.plane is not None and self.cut != "elements"
         if not (section and self.cut == "slice"):
             surface, edges = t.surface(shown)
@@ -142,10 +141,9 @@ class View:
         if self.vectors:
             near = shown
             if section:   # (on the section; a clip: on the side kept too)
-                x = model.select().positions
                 near = t.crossed(self.plane)
                 if self.cut == "clip":
-                    near = near | (side(self.plane, np.pad(x, ((0, 0), (0, 3 - x.shape[1])))) <= 0)
+                    near = near | (side(self.plane, t.centers) <= 0)
             self._arrows(*t.vectors(shown & near, self.vectors))
         self._highlight(t)
         if self._fitted is not model:
@@ -160,9 +158,9 @@ class View:
             direction = "z" if flat else "iso"
         if not self._shown.children or self._tessellation is None:
             return
-        x = self._tessellation.vertices
-        x = np.pad(x, ((0, 0), (0, 3 - x.shape[1])))
-        low, high = x.min(axis=0), x.max(axis=0)
+        x = self._tessellation.points.values()
+        low = np.min([p.min(axis=(0, 1)) for p in x], axis=0)
+        high = np.max([p.max(axis=(0, 1)) for p in x], axis=0)
         sight = np.array(DIRECTIONS[direction], dtype=float) if direction else self._sight()
         up = None
         if direction:
@@ -308,7 +306,7 @@ class View:
         t, element, face = self._tessellation, int(patches.element[i]), int(patches.face[i])
         g, row = next((g, int(np.flatnonzero(e == element)[0])) for g, e in t.elements.items() if element in e)
         corners = t.corners[g][row]
-        nearest = np.linalg.norm(t.vertices[corners] - at[: t.sdim], axis=1).argmin()
+        nearest = np.linalg.norm(t.points[g][row] - at[:3], axis=1).argmin()
         field = self._grid_function()
         return {"element": element, "attribute": int(t.attributes[element]),
                 "boundary": int(t.of_face()[face]) if face >= 0 else -1, "vertex": int(corners[nearest]),
@@ -319,7 +317,9 @@ class View:
         """The indices of the entities of a kind shown whose position is inside a rectangle of the view, at any
         depth."""
         model = self._model()
-        x = model.select(kind=kind).positions
+        t = self._tessellation
+        x = t.centers if kind == "elements" and t is not None and t.mesh is model.mesh \
+            else model.select(kind=kind).positions
         shown = np.ones(len(x), dtype=bool)
         if self.hidden is not None:
             rest = ~self.hidden

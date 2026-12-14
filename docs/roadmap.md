@@ -34,7 +34,7 @@ measurements behind the choices) is in git: the previous roadmap and the transit
   - Methods: `read` / `write` (MFEM `.mesh` only: attributes, boundary elements, attribute sets), `select`,
     `set_attribute`, `add_set` / `sets` (MFEM attribute sets), `generate_boundary`, `make_periodic` (MFEM's
     `MakePeriodic` with the vertex mapping of a `PeriodicBoundary`; the periodic harmonic solve is verified),
-    `refine` (MFEM `GeneralRefinement`).
+    `refine` (MFEM `GeneralRefinement`, conforming or with hanging nodes by MFEM's choice).
   - Curved meshes (MFEM nodes of order 2 / 3, isoparametric) are supported: the curved patch tests are exact.
   - Mesh conversion: `python -m pytec3d.convert` (ANSYS .cdb, VTU, Gmsh -> .mesh).
 * `Selection`: entities of one kind (elements, boundary elements, vertices) by a rule on the model, made by
@@ -180,6 +180,19 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   updates, then the true DOFs on the new spaces, inactive DOFs zero), so a transient goes on. Tested with T-phi
   and A-V (V fixed at a vertex: a floating V drifts and slows the solver).
 
+### The viewer
+
+`pytec3d.gui` (optional, serial; `docs/user_manual/viewer.rst`): the live MFEM mesh and grid functions, no VTK.
+
+* `View`: plain attributes and `replot()`. `triangles.py` takes the faces, sections and isosurfaces from MFEM;
+  `field_mesh.py` extends pygfx's mesh shader: each pixel evaluates the element's polynomial (Legendre coefficients,
+  any order).
+* `Window` (Qt): the view, the lists, an in-process IPython console. Widgets only run lines in the console.
+* Forms (`forms.py`) and the object tree (`objects.py`) are made from the signatures, documentation and attributes of
+  the public API: a new class, method or argument appears by itself.
+* `circuit_view.py`: the schematic, a rail per node and a column per branch.
+* GLVis was the alternative: it draws linear colors on subdivided elements, has no picking and sends nothing back.
+
 ### Around the code
 
 * Logging as on main (`PYTEC3D_LOG_LEVEL`, `set_log_level`); `set_log_file(path)` also writes it to a file with
@@ -224,7 +237,9 @@ These were taken autonomously and are still live. The user's own decisions are n
 12. **adapt** remakes the system in place and carries the loads, the time and the state; `coarsen` is a fraction of
     the largest indicator, like `fraction`.
 13. **Outputs are zero where the formulation has no term.**
-14. **Linear tolerance 1e-8** (relative to the right-hand side; `rel_tol`); exactness tests set 1e-12.
+14. **The viewer's toolkit**: pygfx (WebGPU) + Qt + qtconsole, in the solver's process: a solve blocks the window. It
+    depends on the text of pygfx's shader, hence the pinned version (an error tells if it changed).
+15. **Linear tolerance 1e-8** (relative to the right-hand side; `rel_tol`); exactness tests set 1e-12.
 
 ## 3. Own code instead of MFEM, and why
 
@@ -279,6 +294,8 @@ Features:
 3. Periodicity: sector meshes with elements on the axis touching both cuts (MFEM's topological periodicity cannot;
    coil_3D_avoltemf_edge_prisms and _prism21 skipped); anti-periodicity (missing on main too).
 4. From main, not now: restart and solver states.
+5. Viewer: several ranks; MFEM's errors as Python exceptions (an MFEM built with `MFEM_USE_EXCEPTIONS`, with the abort
+   kept as the default on several ranks): now they end the program.
 
 Left out by decision:
 

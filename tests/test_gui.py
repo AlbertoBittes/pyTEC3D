@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from pytec3d import Model, PeriodicBoundary
 from pytec3d._mfem import MPI, mfem
 from pytec3d.gui.triangles import Tessellation, first_hit, side
 
@@ -200,3 +201,17 @@ def test_pixels_and_picks():
     assert hit["element"] == 0 and hit["attribute"] == 1 and hit["boundary"] >= 0
     assert np.linalg.norm(x - hit["position"], axis=1).argmin() == hit["vertex"]
     assert len(view.box(0, 0, 300, 300, "vertices")) == 8
+
+
+def test_periodic():
+    """Two sides identified by a periodicity: inside the mesh for MFEM, drawn at their own places all the same."""
+    mesh = box("hexahedra", n=4)
+    model = Model(mesh)
+    bottom = model.select(where=lambda p: np.isclose(p[:, 2], 0.0), kind="vertices")
+    assert model.make_periodic(PeriodicBoundary("translation", (0.0, 0.0, 1.0)), bottom) == 25
+    t = Tessellation(model.mesh)
+    surface, _ = t.surface(np.ones(64, dtype=bool))
+    assert np.linalg.norm(area(surface.corners), axis=1).sum() == pytest.approx(6.0)
+    assert np.unique(t.centers[:, 2]) == pytest.approx([0.125, 0.375, 0.625, 0.875])
+    top = t.section(np.ones(64, dtype=bool), ((0.0, 0.0, 0.9), (0.0, 0.0, 1.0)))
+    assert sum(np.linalg.norm(area(p.corners), axis=1).sum() for p in top) == pytest.approx(1.0)

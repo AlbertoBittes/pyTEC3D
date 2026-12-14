@@ -16,5 +16,6 @@ together.
    frames_and_periodicity
    system
    outputs
+   viewer
    element_library
    weak_forms

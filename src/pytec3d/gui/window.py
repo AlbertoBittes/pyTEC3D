@@ -15,12 +15,21 @@ from qtconsole.rich_jupyter_widget import RichJupyterWidget
 from rendercanvas.qt import QRenderWidget
 
 from .. import Model
+from ..circuit import Circuit
 from ..system import LinearSystem
+from .circuit_view import ELEMENTS, Schematic
+from .forms import PUBLIC, Form, classes, methods, parameters
+from .objects import Objects
 from .view import DIRECTIONS, PALETTE, View
 
-IMPORTS = "import numpy as np\nfrom pytec3d import *\nfrom pytec3d._mfem import mfem"
+IMPORTS = "import numpy as np\nfrom pytec3d import *\nfrom pytec3d.circuit import Circuit\n" \
+          "from pytec3d._mfem import mfem"
 KINDS = {"Elements": "elements", "Boundary elements": "boundary", "Vertices": "vertices", "Attributes": "attribute",
          "Boundary attributes": "boundary attribute"}
+#: The lines of the last session.
+SESSION = Path.home() / ".cache" / "pytec3d" / "session.py"
+#: The names given to the new objects.
+NAMES = {"LinearSystem": "system", "NonlinearSystem": "system", "NonlinearLaw": "law", "PeriodicBoundary": "periodic"}
 
 
 class Window(QtWidgets.QMainWindow):
@@ -36,6 +45,8 @@ class Window(QtWidgets.QMainWindow):
         self._refreshing = False
         self._console()
         self._lists()
+        self._circuits()
+        self._menus()
         self._buttons()
         self._refresh()
         self.statusBar().showMessage("Click: pick; Ctrl + click: add; Shift + drag: select by a box; drag: rotate; "
@@ -51,6 +62,7 @@ class Window(QtWidgets.QMainWindow):
         manager = QtInProcessKernelManager()
         manager.start_kernel(show_banner=False)
         self.shell = manager.kernel.shell
+        self.shell.reset(new_session=False)   # (IPython's shell is one per process: the variables of a closed window)
         #: The variables of the console.
         self.names: dict[str, Any] = self.shell.user_ns
         client = manager.client()
@@ -60,6 +72,11 @@ class Window(QtWidgets.QMainWindow):
         self.console.banner = "pyTEC3D: view.replot() draws again; every button writes its line here\n"
         self.names.update(view=self.view, window=self)
         self.shell.run_cell(IMPORTS, store_history=False)
+        self.shell.display_formatter.formatters["text/plain"].for_type(
+            Circuit, lambda c, p, cycle: p.text(f"Circuit of {len(c.branches)} branches"))
+        self._bound: dict[str, Any] = {}
+        #: The lines that ran without an error.
+        self.lines: list[str] = []
         self.shell.events.register("post_run_cell", self._ran)
         replot = self.view.replot
 
@@ -70,21 +87,54 @@ class Window(QtWidgets.QMainWindow):
         dock = self._dock("Console", self.console, QtCore.Qt.DockWidgetArea.BottomDockWidgetArea)
         self.resizeDocks([dock], [230], QtCore.Qt.Orientation.Vertical)
 
-    def run(self, code: str) -> None:
-        """Run a line in the console, as if typed."""
-        self.console.execute(code)
+    def closeEvent(self, event: QtGui.QCloseEvent) -> None:   # noqa: N802  (Qt's name)
+        """The console no longer tells this window its lines."""
+        self.shell.events.unregister("post_run_cell", self._ran)
+        super().closeEvent(event)
 
-    def _ran(self, _: Any = None) -> None:
-        """After each line: the lists and, when automatic, the view as the objects are now."""
-        if self.view.model is None and self.view.system is None:   # (the first model or system made)
-            for value in list(self.names.values()):
-                if isinstance(value, LinearSystem):
-                    self.view.system = value
-                elif isinstance(value, Model) and self.view.system is None:
-                    self.view.model = value
+    def run(self, code: str) -> bool:
+        """Run a line in the console, as if typed.
+
+        Returns:
+            Whether it ran without an error.
+        """
+        self.console.execute(code)
+        return bool(self.shell.last_execution_succeeded)
+
+    def _ran(self, result: Any) -> None:
+        """After each line: the lists and, when automatic, the view as the objects are now; the lines saved (an error
+        inside MFEM ends the program)."""
+        if result.success and result.info.raw_cell.strip():
+            self.lines.append(result.info.raw_cell.rstrip())
+        SESSION.parent.mkdir(parents=True, exist_ok=True)
+        self.save(SESSION)
+        line = self._follow()
+        if line:
+            QtCore.QTimer.singleShot(0, lambda: self.run(line))
+            return
         if self.automatic.isChecked():
             self._try(self.view.replot)
         self._refresh()
+
+    def _follow(self) -> str:
+        """The line showing the system, the model or the circuit that the last line made: the first one, or the one
+        that took the name of the one shown."""
+        kinds = (LinearSystem, Model, Circuit)
+        bound = {n: v for n, v in self.names.items() if not n.startswith("_") and isinstance(v, kinds)}
+        new = {n: v for n, v in bound.items() if self._bound.get(n) is not v}
+        before, self._bound = self._bound, bound
+        view, shown = self.view, self.view._model()
+        for name in [n for n, v in new.items() if isinstance(v, Circuit)]:
+            self.circuit_name = name
+        for name, value in reversed(new.items()):
+            if isinstance(value, LinearSystem) and value is not view.system and (
+                    shown is None or value.model is shown or before.get(name) is view.system is not None):
+                return f"view.system = {name}" if view.model in (None, value.model) else \
+                    f"view.model, view.system = None, {name}"
+        for name, value in reversed(new.items()):
+            if isinstance(value, Model) and value is not shown and (shown is None or before.get(name) is shown):
+                return f"view.model = {name}" if view.system is None else f"view.model, view.system = {name}, None"
+        return ""
 
     def _try(self, action: Any) -> None:
         try:
@@ -121,6 +171,11 @@ class Window(QtWidgets.QMainWindow):
         self.tree.itemClicked.connect(self._clicked)
         self.tree.itemChanged.connect(self._checked)
         dock = self._dock("Model", self.tree, QtCore.Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.tree.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.objects = Objects(self)
+        self.tabifyDockWidget(dock, self._dock("Objects", self.objects, QtCore.Qt.DockWidgetArea.LeftDockWidgetArea))
+        dock.raise_()
         self.resizeDocks([dock], [290], QtCore.Qt.Orientation.Horizontal)
 
     def _refresh(self) -> None:
@@ -152,7 +207,10 @@ class Window(QtWidgets.QMainWindow):
                                                 for a in np.unique(boundary).tolist()])
             self._group("Boundary attribute sets", [(n, str(len(a)), ("boundary set", n))
                                                     for n, a in model.sets(boundary=True).items()])
+            self._group("Loads and Boundary Conditions", self._loads())
             self._group("Fields", [("(attributes)", "", ("field", "None")), *self._fields(mesh)])
+        self.objects.refresh()
+        self._schematic()
         v = self.view   # (the widgets as the values typed in the console)
         self.component.setCurrentIndex(0 if v.component is None else v.component + 1)
         self.contours.setValue(v.contours)
@@ -167,6 +225,7 @@ class Window(QtWidgets.QMainWindow):
 
     def _group(self, title: str, rows: list[tuple[str, str, Any]]) -> QtWidgets.QTreeWidgetItem:
         group = QtWidgets.QTreeWidgetItem(self.tree, [title, ""])
+        group.setFirstColumnSpanned(True)
         for text, number, data in rows:
             item = QtWidgets.QTreeWidgetItem(group, [text, number])
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, data)
@@ -195,6 +254,20 @@ class Window(QtWidgets.QMainWindow):
                 rows.append((name, "", ("field", name)))
         return rows
 
+    def _loads(self) -> list[tuple[str, str, Any]]:
+        """The loads and conditions of the system shown, the set or the selection each is on."""
+        rows: list[tuple[str, str, Any]] = []
+        system = self.view.system
+        for table in ("boundary_conditions", "boundary_fluxes", "body_loads", "vertex_loads", "vertex_constraints",
+                      "element_constraints") if system is not None else ():
+            for k, load in enumerate(getattr(system, table)):
+                named = isinstance(load.on, str)
+                data = ("set" if table == "body_loads" or load.field.name in ("ICOIL", "ICUT") else "boundary set",
+                        load.on) if named else ("selection", f"{self.name(system)}.{table}[{k}].on")
+                rows.append((f"{load.field.name} on {load.on if named else f'{load.on.count()} {load.on.kind}'}",
+                             table.rstrip("s").replace("fluxe", "flux").replace("_", " "), data))
+        return rows
+
     def _clicked(self, item: QtWidgets.QTreeWidgetItem, _: int) -> None:
         data = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
         if not data:
@@ -202,6 +275,8 @@ class Window(QtWidgets.QMainWindow):
         kind, value = data
         if kind == "field":
             self.run(f"view.field = {value}")
+        elif kind == "selection":
+            self.run(f"view.selection = {value}")
         else:
             on = ', kind="boundary"' if kind.startswith("boundary") else ""
             self.run(f"view.selection = {self.model}.select(attribute={value!r}{on})".replace("'", '"'))
@@ -213,6 +288,182 @@ class Window(QtWidgets.QMainWindow):
         off = [group.child(i).data(0, QtCore.Qt.ItemDataRole.UserRole)[1] for i in range(group.childCount())
                if group.child(i).checkState(0) == QtCore.Qt.CheckState.Unchecked]
         self.run(f"view.hidden = {self.model}.select(attribute={off})" if off else "view.hidden = None")
+
+    def _tree_menu(self, at: QtCore.QPoint) -> None:
+        """On an attribute: its material."""
+        item = self.tree.itemAt(at)
+        data = item.data(0, QtCore.Qt.ItemDataRole.UserRole) if item is not None else None
+        if data and data[0] == "attribute":
+            menu = QtWidgets.QMenu(self)
+            for name in ("Material", "StrandedCoil", "CutLayer"):
+                menu.addAction(f"{name}...", lambda n=name: self.form(n, PUBLIC[n], result=f"{self.model}.materials["
+                                                                      f"{data[1]}]"))
+            menu.exec(self.tree.viewport().mapToGlobal(at))
+
+    # ---- the public API ----------------------------------------------------------------------------------------------
+
+    def _menus(self) -> None:
+        """The whole public API: the classes, and the methods of the objects shown."""
+        bar = self.menuBar()
+        file = bar.addMenu("File")
+        file.addAction("Open...", self._open)
+        file.addAction("Save script...", self._save)
+        file.addAction("Picture...", self._picture)
+        file.addSeparator()
+        for name in ("set_log_level", "set_log_file"):
+            file.addAction(f"{name}...", lambda n=name: self.form(n, PUBLIC[n]))
+        new, module = bar.addMenu("New"), None
+        for name in sorted(classes(), key=lambda n: PUBLIC[n].__module__):
+            if module not in (None, PUBLIC[name].__module__):
+                new.addSeparator()
+            module = PUBLIC[name].__module__
+            new.addAction(f"{name}...", lambda n=name: self.new(n))
+        for title, target in (("Model", lambda: (self.model, self.view._model())),
+                              ("Selection", lambda: ("view.selection", self.view.selection)),
+                              ("System", lambda: (self.name(self.view.system), self.view.system)),
+                              ("Circuit", lambda: (self.circuit_name, self.names.get(self.circuit_name)))):
+            menu = bar.addMenu(title)
+            menu.aboutToShow.connect(lambda m=menu, t=title, of=target: self._fill_menu(m, t, of))
+        self.docks = bar.addMenu("Window")
+        for dock in self.findChildren(QtWidgets.QDockWidget):
+            self.docks.addAction(dock.toggleViewAction())
+
+    def _fill_menu(self, menu: QtWidgets.QMenu, title: str, target: Any) -> None:
+        menu.clear()
+        if title == "Model":
+            menu.addAction("read...", lambda: self.form("Model.read", Model.read, result="model"))
+        path, value = target()
+        if value is not None:
+            self.methods_menu(menu, path, value)
+        elif title == "Circuit":
+            menu.addAction("New circuit", lambda: self.new("Circuit"))
+        elif title != "Model":
+            menu.addAction(f"(no {title.lower()})").setEnabled(False)
+
+    def methods_menu(self, menu: QtWidgets.QMenu, path: str, value: Any) -> None:
+        """Add the methods of an object to a menu: each by its form, or run at once if it takes nothing."""
+        for name in methods(value):
+            function = getattr(value, name)
+            if name == "read":
+                continue
+            target = f"{path}.{name}"
+            selects = name == "select" or (path == "view.selection" and name != "count")
+            if parameters(function):
+                menu.addAction(f"{name}...", lambda t=target, f=function, s=selects: self.form(
+                    t, f, value, "view.selection" if s else ""))
+            else:
+                menu.addAction(name, lambda t=target, s=selects: self.run(f"{'view.selection = ' if s else ''}{t}()"))
+
+    def form(self, target: str, function: Any, owner: Any = None, result: str = "", **values: str) -> Form:
+        """Open the form of a call."""
+        form = Form(self, target, function, owner, result, **values)
+        form.show()
+        return form
+
+    def new(self, name: str) -> Form | None:
+        """Make an object of the public API: its form (at once if it takes nothing: a circuit)."""
+        cls = PUBLIC[name]
+        if name == "Circuit":
+            self.run("circuit = Circuit()")
+            return None
+        result = NAMES.get(name, "formulation" if issubclass(cls, PUBLIC["Formulation"]) else name.lower())
+        model = self.view._model()
+        if issubclass(cls, PUBLIC["Material"]) and model is not None:
+            free = np.setdiff1d(model.select().attributes, list(model.materials))
+            if len(free):
+                result = f"{self.model}.materials[{free[0]}]"
+        return self.form(name, cls, None, result)
+
+    # ---- the circuit -------------------------------------------------------------------------------------------------
+
+    def _circuits(self) -> None:
+        """The schematic of the circuit, shown once there is one."""
+        #: The name of the circuit drawn.
+        self.circuit_name = "circuit"
+        self.schematic = Schematic()
+        self.schematic.picked.connect(self._branch_picked)
+        self.schematic.edited.connect(self.edit_branch)
+        self.schematic.drawn.connect(self.add_branch)
+        bar = QtWidgets.QToolBar()
+        bar.addAction("New circuit", lambda: self.new("Circuit"))
+        bar.addWidget(QtWidgets.QLabel(" Draw "))
+        self.element = QtWidgets.QComboBox()
+        self.element.addItems(list(ELEMENTS))
+        self.element.setToolTip("The element added by drawing a line from a node to another (dashed: a new node)")
+        bar.addWidget(self.element)
+        bar.addAction("Value...", lambda: self.edit_branch(self.schematic.marked))
+        bar.addAction("Delete", self._delete_branch)
+        self.network = QtWidgets.QLabel()
+        bar.addWidget(self.network)
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(bar)
+        layout.addWidget(self.schematic)
+        self._networks: tuple[Any, Any] = (None, None)
+        self.circuit_dock = self._dock("Circuit", page, QtCore.Qt.DockWidgetArea.RightDockWidgetArea)
+        self.circuit_dock.hide()
+
+    def _schematic(self) -> None:
+        """Draw the circuit as it is now: with its solution, if the system shown was made with it."""
+        circuit, system = self.names.get(self.circuit_name), self.view.system
+        if not isinstance(circuit, Circuit):
+            circuit = None if system is None else system.circuit
+            if circuit is not None:
+                self.circuit_name = f"{self.name(system)}.circuit"
+        values, message = None, ""
+        if circuit is not None and system is not None and system.circuit is circuit:
+            network = [(b.kind, b.name, b.nodes, b.material, b.value if b.kind in ("resistor", "inductor", "capacitor")
+                        else None) for b in circuit.branches]
+            if self._networks[0] is not system:
+                self._networks = (system, network)
+            if network == self._networks[1]:
+                values = circuit.values(system)
+            else:
+                message = " Changed: make a new system"
+        self.network.setText(message)
+        if circuit is not None and self.schematic.circuit is None:
+            self.circuit_dock.show()
+            self.resizeDocks([self.circuit_dock], [self.width() // 3], QtCore.Qt.Orientation.Horizontal)
+        self.schematic.show_circuit(circuit, values)
+
+    def add_branch(self, a: int, b: int) -> Form:
+        """The form of a new element between two nodes."""
+        method = ELEMENTS[self.element.currentText()]
+        circuit = self.schematic.circuit
+        return self.form(f"{self.circuit_name}.{method}", getattr(circuit, method), circuit, nodes=f"({a}, {b})")
+
+    def edit_branch(self, index: int | None) -> Form | None:
+        """Change the value of a branch: a source's by its form, another's in place."""
+        circuit = self.schematic.circuit
+        if index is None or circuit is None:
+            return None
+        branch = circuit.branches[index]
+        method = {"voltage": "set_source", "current": "set_source", "source": f"set_{branch.mode}"}.get(branch.kind)
+        if method is not None:
+            return self.form(f"{self.circuit_name}.{method}", getattr(circuit, method), circuit, name=branch.name)
+        what = "material" if branch.kind == "coil" else "value"
+        text, ok = QtWidgets.QInputDialog.getText(self, branch.name, f"{branch.kind}: its {what}",
+                                                  text=f"{getattr(branch, what)}")
+        if ok and text.strip():
+            self.run(f"{self.circuit_name}.branches[{index}].{what} = {text.strip()}")
+        return None
+
+    def _branch_picked(self, index: int) -> None:
+        """A branch marked; a coil: its elements selected in the view."""
+        self.schematic.marked = index
+        branch, model = self.schematic.circuit.branches[index], self.view._model()
+        if branch.kind == "coil" and model is not None:
+            QtCore.QTimer.singleShot(0, lambda: self.run(
+                f"view.selection = {self.model}.select(attribute={branch.material})"))
+        else:
+            QtCore.QTimer.singleShot(0, self._schematic)
+
+    def _delete_branch(self) -> None:
+        if self.schematic.marked is not None:
+            index, self.schematic.marked = self.schematic.marked, None
+            self.run(f"del {self.circuit_name}.branches[{index}]")
 
     # ---- the buttons -------------------------------------------------------------------------------------------------
 
@@ -325,7 +576,7 @@ class Window(QtWidgets.QMainWindow):
         path = Path(path).resolve().as_posix()
         if path.endswith(".py"):
             self.view.model = self.view.system = None
-            self.run(f'exec(open("{path}").read())')
+            self.run(f'__file__ = "{path}"\nexec(open(__file__, encoding="utf-8").read())')
         else:
             self.run(f'model = Model.read("{path}")\nview.model = model\nview.system = None')
 
@@ -335,11 +586,10 @@ class Window(QtWidgets.QMainWindow):
         if path:
             self.save(path)
 
-    def save(self, path: str) -> None:
-        """Save the lines run in the console as a script (it also runs without the window, by a :class:`View`)."""
-        lines = [line for line in self.shell.history_manager.input_hist_raw[1:] if line.strip()]
-        Path(path).write_text("\n".join([IMPORTS, "from pytec3d.gui import View", "", "view = View()", *lines, ""]),
-                              encoding="utf-8")
+    def save(self, path: str | Path) -> None:
+        """Save the lines that ran in the console as a script (it also runs without the window, by a :class:`View`)."""
+        Path(path).write_text("\n".join([IMPORTS, "from pytec3d.gui import View", "", "view = View()", *self.lines,
+                                         ""]), encoding="utf-8")
 
     def _picture(self) -> None:
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save the view", "view.png", "Picture (*.png)")

@@ -176,6 +176,8 @@ outputs:
         entry_points:
           - if: win
             then: pytec3d-convert = pytec3d.convert:main
+          - if: win
+            then: pytec3d-gui = pytec3d.gui.window:main
     requirements:
       build:
         - if: unix
