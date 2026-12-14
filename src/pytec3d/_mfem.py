@@ -8,6 +8,7 @@ compressed sparse rows of NumPy arrays (no Python loop over entities); :func:`at
 from __future__ import annotations
 
 import ctypes
+import importlib
 import os
 import sys
 from typing import Any
@@ -15,14 +16,19 @@ from typing import Any
 import numpy as np
 
 if sys.platform == "win32":
-    # MSYS2's hypre is built with OpenMP (conda-forge's on Linux is not), and its sparse add and product read out of
-    # bounds when a rank has fewer nonzero rows than threads: one thread per MPI rank, unless the user sets it. Before
-    # mfem.par, whose DLLs read the variable when they are loaded.
+    # One hypre thread per MPI rank: MSYS2's hypre is built with OpenMP (conda-forge's on Linux is not), and the sparse
+    # add of hypre < 3.0 writes out of bounds when a rank has fewer nonzero rows than threads. libgomp reads the
+    # variable when it is loaded, from the C environ, which Windows makes at the first getenv only (else ignored).
     os.environ.setdefault("OMP_NUM_THREADS", "1")
+    ctypes.CDLL("ucrtbase").getenv(b"OMP_NUM_THREADS")
 
 from mpi4py import MPI  # noqa: F401  # isort: skip  (re-exported; initialised before mfem.par)
 
 import mfem.par as mfem  # isort: skip
+
+if sys.platform == "win32":   # (for this thread whatever the variable, or libgomp loaded before)
+    hypre = ctypes.CDLL(os.path.join(importlib.import_module("mfem._par").__path__[0], "libHYPRE.dll"))
+    hypre.hypre_SetNumThreads(1)
 
 
 def owned(M: Any) -> Any:

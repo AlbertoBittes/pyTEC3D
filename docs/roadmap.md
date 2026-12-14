@@ -186,7 +186,7 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   the run's wall time and warning / error counts at exit.
 * Tests: `tests/`, serial and 2 ranks.
 * Docs: user manual and theory manual on the current API; the formulations page generated.
-* conda recipe: Linux + Windows; Windows untested.
+* conda recipe: Linux + Windows, both tested by the workflow (serial and 2 ranks).
 * Benchmarks (pyTEC3D_APDL_benchmarks, branch pymfem-api): simple suite 26/26 and formulations suite 28/28 (with
   closed_core's t0 variants, the AA3D_edge variants of ring and eddy_sphere, the PHI3D_nodal curved and high-order
   patch tests). The sphere_coil_3D* fields stay reported, not asserted: the e_theta Js of the faceted coarse ring
@@ -269,7 +269,8 @@ Performance:
 
 1. **Threading**: MFEM is built with OpenMP, but that serves only partial assembly and device kernels; conda-forge's
    hypre 3.2 has no OpenMP. Threads now reach only MUMPS's BLAS and numba. Threaded AMG needs a hypre built with
-   OpenMP (an output of our recipe; MSYS2's has it) and a thread setting.
+   OpenMP (an output of our recipe) and a thread setting. MSYS2's has it, but its 2.33 writes out of bounds in the
+   sparse add with more threads than nonzero rows (fixed in hypre 3.0): `_mfem` sets one thread on Windows.
 
 Features:
 
