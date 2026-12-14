@@ -171,7 +171,8 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
 
 * eta_e = || F - P F ||_e, P the global L2 projection on continuous H1 (ParBilinearForm mass, CG + Jacobi).
 * Threshold marking, `Model.refine`; `coarsen`: MFEM `DerefineByError` with the indicator carried to the children
-  (an order-0 L2 grid function); `Rebalance` on a distributed non-conforming mesh.
+  (an order-0 L2 grid function); `Rebalance` on a distributed non-conforming mesh, the fields moved
+  element by element (`_mfem.rebalance`: MFEM 4.10's own transfer is wrong for edge and face fields).
 * The system is made again in place with its loads and conditions; the time and the state are carried (MFEM's space
   updates, then the true DOFs on the new spaces, inactive DOFs zero), so a transient goes on. Tested with A-V; T-phi
   see open point 4.

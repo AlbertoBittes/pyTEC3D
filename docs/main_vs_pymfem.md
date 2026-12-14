@@ -26,7 +26,7 @@ with phase timers on the pymfem side.
   DOFs). Not the same discretization: see the scaling table.
 * Main's direct solver (MUMPS) makes every step one factorization reuse; pymfem-api is iterative only.
 * **A 1.1 M-DOF transient** (coil_core, A-V order 1, same mesh and DOFs): pymfem-api is **1.5x faster** than main
-  (1.7x per step), with twice the memory.
+  (1.7x per step), with 0.6x the memory (7.8 GB against 12.7; since 2026-12-14).
 
 ### Whole cases (validation runs, 2026-12-10)
 
@@ -142,11 +142,12 @@ the shared machine (load ~98 on 96 cores by other users: the ratios count, not t
 | set-up and first step | 73 s (factorization) | 57 s (9.6 s set-up, 47 s step: AMS set-up, kernel) |
 | each later step | 12.8 - 13.5 s | 7.1 - 8.1 s (7 - 9 CG iterations) |
 | 10 steps from the solver session / system | 200 s | 134 s |
-| peak memory | 12.7 GB | 24.0 GB |
+| peak memory | 12.7 GB | 7.8 GB (24.0 before 2026-12-14) |
 
 The cell means of B and of Jt in the core agree to better than 5e-6 at every step. At this size pymfem-api is
-**1.5x faster** overall and **1.7x per step**; it takes twice the memory (the matrices of every form kept, the
-operators to the points, the output fields).
+**1.5x faster** overall and **1.7x per step**; it takes **0.6x the memory**: 24 GB went down to
+7.8 (2026-12-14) by freeing the matrices PyMFEM returns without owning them, evaluating the fields at the points from
+the reference shapes and the Jacobians instead of assembled matrices, and storing no zeros in the A-V couplings.
 
 ## 2. Key behavioural differences
 
