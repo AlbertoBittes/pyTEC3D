@@ -58,9 +58,8 @@ def test_a_function_is_evaluated_once_at_the_quadrature_points():
     system = system_with(rho)
     for t in (0.01, 0.02, 0.03):
         system.step(t)
-    assert len(calls) == 1   # (cached: not per assembly nor per step)
     points = system._points_of[CONDUCTOR]
-    assert calls[0] == len(points)
+    assert calls == ([len(points)] if len(points) else [])   # (cached: not per assembly nor per step)
     _, p = system._at_points(CONDUCTOR, points)
     x = system._X[points]
     np.testing.assert_allclose(p["rho_k"][:, 0, 0], 1e-6 * (1.0 + x[:, 0]), rtol=1e-14)

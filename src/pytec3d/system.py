@@ -1722,16 +1722,20 @@ class LinearSystem:
         if name in self._points:
             self._points[name][2].update(attributes)
             return self._points[name][3], True
-        local = None   # (its shape: from the points of an attribute of this rank)
+        local = error = None   # (its shape: from the points of an attribute of this rank)
         for a in attributes:
             if len(self._points_of[a]):
                 n, p = self._at_points(a, self._points_of[a][:1])
                 if name not in p:
-                    raise ModelError(f"MATERIAL {a}: the coefficient {name!r} needs {self._missing(name, p)!r}")
+                    error = f"MATERIAL {a}: the coefficient {name!r} needs {self._missing(name, p)!r}"
+                    break
                 v = np.asarray(p[name], dtype=float)
                 local = v.shape[1:] if v.shape[:1] == (n,) else v.shape
                 break
-        shape = next((s for s in self.model.comm.allgather(local) if s is not None), ())
+        shapes, errors = zip(*self.model.comm.allgather((local, error)), strict=True)
+        if any(errors):   # (raised on every rank)
+            raise ModelError(next(e for e in errors if e))
+        shape = next((s for s in shapes if s is not None), ())
         qfs = [mfem.QuadratureFunction(self._qs, int(np.prod(shape)) if len(shape) < 2 else 1)
                for _ in range(shape[0] ** 2 if len(shape) == 2 else 1)]
         if len(shape) < 2:
@@ -1877,6 +1881,8 @@ class LinearSystem:
         (2D: a scalar value or curl along z; the curl of A_z: R grad, plus u (0, -1/r) axisymmetric); kept until the
         next update."""
         key = (field, operator, dt)
+        if not len(self._point_element):   # (a rank without elements)
+            return np.zeros((0, 3))
         if key not in self._at:
             gf = (self.rate if dt else self.solution)[field]
             scalar, sdim = gf.VectorDim() == 1, self.model.mesh.SpaceDimension()
@@ -1984,7 +1990,7 @@ class LinearSystem:
         points = {a: (idx, self._at_points(a, idx)[1]) for a, idx in self._points_of.items() if len(idx)}
         for field, qf in self._output_parts.items():
             gf = self.outputs[field]
-            data = np.asarray(qf.GetDataArray()).reshape(len(self._point_element), -1)
+            data = np.asarray(qf.GetDataArray()).reshape(-1, qf.GetVDim())
             data[:] = 0.0
             for a, (idx, p) in points.items():
                 data[idx] = self._output_points(field, p, a, idx)[:len(idx)].reshape(len(idx), -1)

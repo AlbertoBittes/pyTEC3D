@@ -28,9 +28,12 @@ def test_every_shipped_formulation_builds(formulation):
 
 
 def test_a_missing_property_is_an_error():
-    """No default: a property a coefficient reads (mur) must be given."""
+    """No default: a property a coefficient reads (mur) must be given; the error on every rank, also on those without
+    the material's elements (here one element's)."""
     model = Model(mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))
-    model.materials = {1: Material(Domain.NON_CONDUCTING)}
+    model.mesh.SetAttribute(0, 2)
+    model.mesh.SetAttributes()
+    model.materials = {1: Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)}), 2: Material(Domain.NON_CONDUCTING)}
     with pytest.raises(ModelError, match="needs 'mur'"):
         LinearSystem(model, AV(dim=2))
 
