@@ -212,15 +212,14 @@ def _cut_source(c: Any, fes: Any, coil: np.ndarray) -> tuple[Any, np.ndarray]:
     # the cut's faces (centres, normals; MFEM's orientation of the boundary elements), on every rank
     battr = np.asarray(mesh.GetBdrAttributeArray(), dtype=np.int64).reshape(-1)
     centres, normals = [], []
-    normal, centre = mfem.Vector(3), mfem.Vector(3)
+    normal = mfem.Vector(3)
     for i in np.nonzero(np.isin(battr, c.cut))[0]:       # (the cut's faces only: a surface)
         T = mesh.GetBdrElementTransformation(int(i))      # (the geometry with its nodes: a periodic mesh's
         ip = mfem.Geometries.GetCenter(T.GetGeometryType())   # vertices are identified, its nodes are not)
         T.SetIntPoint(ip)
         mfem.CalcOrtho(T.Jacobian(), normal)
-        T.Transform(ip, centre)
         n = np.asarray(normal.GetDataArray()).copy()
-        centres.append(np.asarray(centre.GetDataArray()).copy())
+        centres.append(T.Transform(ip))   # (PyMFEM returns the point)
         normals.append(n / np.linalg.norm(n))
     parts = comm.allgather((np.asarray(centres).reshape(-1, 3), np.asarray(normals).reshape(-1, 3)))
     face_c = np.concatenate([c for c, _ in parts])
