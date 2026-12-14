@@ -113,7 +113,7 @@ class Model:
         return hasattr(self.mesh, "GetComm")
 
     def select(self, attribute: Any = None, where: Any = None, nearest: Any = None,
-               kind: str | None = None) -> Selection:
+               kind: str | None = None, indices: Any = None) -> Selection:
         """A selection of the model's entities of a kind (``"elements"``, ``"boundary"``, ``"vertices"``; default:
         vertices for ``nearest``, else elements), by one of:
 
@@ -122,6 +122,7 @@ class Model:
         * ``where``: a predicate of the positions (vertices; elements, boundary elements: the averages of their
           vertices), shape (n, space dimension), giving n booleans;
         * ``nearest``: a point - the one entity nearest it over all the ranks (ties: the lowest rank; collective);
+        * ``indices``: their local indices on the mesh as it is (picked in the viewer; meaningless after a refinement);
         * none of them: every entity of the kind.
 
         The selection follows the model: its rule is evaluated again after the entities of its kind changed.
@@ -149,6 +150,9 @@ class Model:
                 if rank == m.comm.rank and np.isfinite(best[rank]):
                     mask[k] = True
                 return mask
+        elif indices is not None:
+            def rule(m: Model) -> np.ndarray:
+                return np.isin(np.arange(_count(m.mesh, kind)), indices)
         else:
             def rule(m: Model) -> np.ndarray:
                 return np.ones(_count(m.mesh, kind), dtype=bool)

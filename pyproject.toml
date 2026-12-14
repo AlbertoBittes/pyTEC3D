@@ -24,6 +24,7 @@ dependencies = [
 
 [project.scripts]
 pytec3d-convert = "pytec3d.convert:main"
+pytec3d-gui = "pytec3d.gui.window:main"
 
 [project.urls]
 Repository = "https://github.com/AlbertoBittes/pyTEC3D"
@@ -33,6 +34,8 @@ Repository = "https://github.com/AlbertoBittes/pyTEC3D"
 dev = ["pytest", "ruff", "mypy", "swig==4.5.1"]
 # mesh conversion (pytec3d.convert)
 convert = ["vtk>=9.5", "pyvista"]
+# the viewer (pytec3d.gui): pygfx draws, its mesh shader extended (0.18: checked when it is used); the window
+gui = ["pygfx>=0.18,<0.19", "rendercanvas", "PySide6-Essentials", "qtconsole", "ipykernel"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }
