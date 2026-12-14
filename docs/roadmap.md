@@ -137,10 +137,7 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   - the harmonic keeps only the vectors free in K' and C apart.
 * Preconditioners by space: ND `HypreAMS` (`TripleProductOperator(P, AMS, P^T)` on a field's active DOFs; singular
   unless a mass term covers the field's whole domain, else its diagonal scaled by 1 + 1e-4), RT
-  `HypreADS` (3D), H1 / L2 `HypreBoomerAMG`, the dense block `DenseMatrixInverse` (rank 0)
-  of its Schur complement (`_schur`).
-  - The dense rows are scaled to the load their unknown puts on the fields: FGMRES stops on the norm of the whole
-    residual, and a circuit's volts and amperes would hide T-phi's rows (about mu0).
+  `HypreADS` (3D), H1 / L2 `HypreBoomerAMG`, the dense block `DenseMatrixInverse` (rank 0).
   - One field: CG.
   - Several: FGMRES with `BlockLowerTriangularPreconditioner`.
 * Newton is our own loop:
@@ -286,6 +283,8 @@ Left out by decision:
 
 * **A direct solver**: it needs a gauge, and there is none for order > 1. The iterative solvers work at any order.
 * The tree gauge, for the same reason.
+* Scaling the circuit's rows against the fields' in the solve's tolerance: harmonic T-phi with a current source is within
+  5e-4 (losses) of the same current fixed at ``rel_tol`` 1e-8, 2e-5 at 1e-10. Lower ``rel_tol`` if it matters.
 * **Partial assembly**: the cost of order 3 and above is that of its many DOFs; AMS keeps its iterations up to order 4
   (11-15 on hexahedra, 14-20 on tetrahedra), so nothing is wrong with the solver. MFEM's LOR-AMS gives the same
   iterations on hexahedra and crashes on tetrahedra.
