@@ -202,10 +202,11 @@ the reference shapes and the Jacobians instead of assembled matrices, and storin
 
 ### pymfem-api
 
-The list kept up to date is [roadmap.md](roadmap.md), section 4. Against main, what is missing: a direct solver, OpenMP
-threads, restart files and solver states, the exact slopes of the laws (finite differences here), periodicity of
-sectors whose elements on the axis touch both cuts, nodal 3D A (`AVA3D_nodal`), the tree gauge, the plasma equilibrium
-/ evolution. Fixed costs: PyMFEM's import 1.2 s, numba about 2 s per `f(x, t)`.
+The list kept up to date is [roadmap.md](roadmap.md), section 4. Against main, what is missing: OpenMP threads, restart
+files and solver states, the exact slopes of the laws (finite differences here), periodicity of sectors whose elements
+on the axis touch both cuts, nodal 3D A (`AVA3D_nodal`), the plasma equilibrium / evolution. Left out by decision: a
+direct solver and the tree gauge (no gauge for order > 1). Fixed costs: PyMFEM's import 1.2 s, numba about 2 s per `f(x,
+t)`.
 
 ### main (vs pymfem-api)
 

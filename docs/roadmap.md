@@ -131,10 +131,16 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   - the kernel gradients found from the matrix (coupled with the scalar fields);
   - the right-hand side, the Newton residual and the dense rows and columns projected M-orthogonally off them;
   - one gradient left out when all are in the kernel;
+  - a potential fixed at one vertex counts as free (a gauge): eliminated, it would hide the gradient of 1 on its
+    conductor, which the projection would then load;
+  - the fixed values are eliminated after the projection;
   - the harmonic keeps only the vectors free in K' and C apart.
 * Preconditioners by space: ND `HypreAMS` (`TripleProductOperator(P, AMS, P^T)` on a field's active DOFs; singular
   unless a mass term covers the field's whole domain, else its diagonal scaled by 1 + 1e-4), RT
-  `HypreADS` (3D), H1 / L2 `HypreBoomerAMG`, the dense block `DenseMatrixInverse` (rank 0).
+  `HypreADS` (3D), H1 / L2 `HypreBoomerAMG`, the dense block `DenseMatrixInverse` (rank 0)
+  of its Schur complement (`_schur`).
+  - The dense rows are scaled to the load their unknown puts on the fields: FGMRES stops on the norm of the whole
+    residual, and a circuit's volts and amperes would hide T-phi's rows (about mu0).
   - One field: CG.
   - Several: FGMRES with `BlockLowerTriangularPreconditioner`.
 * Newton is our own loop:
@@ -262,31 +268,25 @@ Only what needs new code. Settings, documentation, testing, builds and measureme
 with T0 and saturating iron may need ``line_search`` in its first step (closed_core TPHI3D_edge_t0_nonlinear: 6
 halvings, 26 iterations); that is a setting, not a defect.
 
-Possible defects (to investigate):
-
-1. **T-phi harmonic**: a coil fixed to 1 A vs the same current from a circuit source gives plate losses 5e-4 apart
-   (A-V: identical). Is it the kernel projection of the dense column?
-2. **A-V with a pointwise Js** f(x, t) on coil_core (conducting core, V): FGMRES stalls at 4e-4 relative residual;
-   the cell values of the same Js converge, and so does the same Js with the core of air.
-
 Performance:
 
-3. **Higher order** (measured 2026-12-11, curl-curl + mass, hexahedra / tetrahedra): AMS on the high-order matrix
-   keeps its iterations up to order 4 (11-15 on hexahedra, 14-20 on tetrahedra). MFEM's LOR-AMS gives the same
-   iterations on hexahedra (it needs the GLL Nedelec basis) and crashes on tetrahedra (ND LOR: tensor elements
-   only). The cost is the high-order matrix itself (about 1 s per iteration at order 4, 105k DOFs): partial
-   assembly with LOR on hexahedra is the route (for later).
-4. **Threading**: MFEM is built with OpenMP, but that serves only partial assembly and device kernels; conda-forge's
+1. **Threading**: MFEM is built with OpenMP, but that serves only partial assembly and device kernels; conda-forge's
    hypre 3.2 has no OpenMP. Threads now reach only MUMPS's BLAS and numba. Threaded AMG needs a hypre built with
    OpenMP (an output of our recipe; MSYS2's has it) and a thread setting.
-5. Partial assembly (needs matrix-free preconditioners first; for later).
 
 Features:
 
-6. Laws: exact slopes; anisotropic base tensors scaled, not replaced; a non-symmetric nu in the axisymmetric A_z
+2. Laws: exact slopes; anisotropic base tensors scaled, not replaced; a non-symmetric nu in the axisymmetric A_z
    directional derivative.
-7. Periodicity: sector meshes with elements on the axis touching both cuts (MFEM's topological periodicity cannot;
+3. Periodicity: sector meshes with elements on the axis touching both cuts (MFEM's topological periodicity cannot;
    coil_3D_avoltemf_edge_prisms and _prism21 skipped); anti-periodicity (missing on main too).
-8. A direct solver setting: every solve is iterative (main has MUMPS; the package's MFEM on Linux is built with it).
-9. From main, not now: restart and solver states. Not ported by decision: the tree gauge (the iterative solvers
-   work at any order), the plasma equilibrium / evolution and the ITER suite.
+4. From main, not now: restart and solver states.
+
+Left out by decision:
+
+* **A direct solver**: it needs a gauge, and there is none for order > 1. The iterative solvers work at any order.
+* The tree gauge, for the same reason.
+* **Partial assembly**: the cost of order 3 and above is that of its many DOFs; AMS keeps its iterations up to order 4
+  (11-15 on hexahedra, 14-20 on tetrahedra), so nothing is wrong with the solver. MFEM's LOR-AMS gives the same
+  iterations on hexahedra and crashes on tetrahedra.
+* The plasma equilibrium / evolution and the ITER suite.
