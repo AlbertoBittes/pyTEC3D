@@ -35,7 +35,8 @@ def convert(name: str) -> None:
         vtu = os.path.join(tmp, f"{name}.vtu")
         linear.save(vtu, binary=True, compression=None)   # (MFEM cannot read pyvista's compressed blocks)
         root = MeshConverter.to_mfem(vtu, os.path.join(folder, name))
-    print(f"{name}: {linear.n_cells} cells, materials {sorted(set(material.tolist()))} -> {os.path.relpath(root, ROOT)}")
+    print(f"{name}: {linear.n_cells} cells, materials {sorted(set(material.tolist()))} -> "
+          f"{os.path.relpath(root, ROOT)}")
 
 
 if __name__ == "__main__":
