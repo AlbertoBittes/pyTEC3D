@@ -79,6 +79,11 @@ def test_refine():
     model.mesh.EnsureNCMesh()
     model.refine(model.select(where=lambda p: np.all(p < 0.25, axis=1)))
     assert model.mesh.GetNE() == 64 + 7 and model.mesh.Nonconforming()
+    model = cube(2)   # (a conforming mesh of hexahedra: hanging nodes, no bisection)
+    with pytest.raises(ModelError, match="refine"):
+        model.refine(model.select(indices=[0]), nonconforming=False)
+    model.refine(model.select(indices=[0]))
+    assert model.mesh.GetNE() == 8 + 7 and model.mesh.Nonconforming()
 
 
 def test_a_domain_the_formulation_lacks():

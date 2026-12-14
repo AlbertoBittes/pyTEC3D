@@ -101,7 +101,8 @@ state (the mesh fields interpolated by MFEM). It returns the relative estimate. 
        system.step(k * dt)
        system.adapt(0.5, tolerance=0.01, coarsen=0.05)
 
-Hexahedra and quadrilaterals refine locally only on a non-conforming mesh (``Model.read(path, nonconforming=True)``).
+Hexahedra and quadrilaterals refine locally, once a system is made, only on a non-conforming mesh
+(``Model.read(path, nonconforming=True)``).
 
 Settings
 --------

@@ -284,15 +284,24 @@ class Model:
 
         Args:
             elements: The elements to refine; None: all (uniform refinement).
-            nonconforming: Refine non-conformingly (a mesh read with ``nonconforming=True``); else conformingly.
+            nonconforming: Some elements: MFEM's choice, with hanging nodes (quadrilaterals, hexahedra, wedges, a mesh
+                read with ``nonconforming=True``) or by bisection (a conforming mesh of triangles or tetrahedra);
+                False: by bisection.
             gridfunctions: Other grid functions to carry (e.g. a solution).
+
+        Raises:
+            ModelError: If a conforming mesh cannot be refined so: not simplices by bisection, or distributed already.
         """
         sets = [(boundary, self.sets(boundary)) for boundary in (False, True)]
         if elements is None:
             self.mesh.UniformRefinement()
         else:
-            marked = mfem.intArray(elements.indices.tolist())
-            self.mesh.GeneralRefinement(marked, 1 if nonconforming and self.mesh.Nonconforming() else 0, 0)
+            if not self.mesh.Nonconforming() and self.mesh.MeshGenerator() != 1 and (self.distributed or
+                                                                                     not nonconforming):
+                raise ModelError("refine: some elements of a conforming mesh that are not triangles or tetrahedra: "
+                                 "before the system is made and with nonconforming=True (or read the mesh with "
+                                 "nonconforming=True)")
+            self.mesh.GeneralRefinement(mfem.intArray(elements.indices.tolist()), -1 if nonconforming else 0, 0)
         for boundary, named in sets:   # (MFEM's refined serial non-conforming mesh lacks them)
             for name, attributes in named.items():
                 self.add_set(name, attributes, boundary)
