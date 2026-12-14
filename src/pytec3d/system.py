@@ -418,6 +418,7 @@ class LinearSystem:
         keys = list(self.forms) + [key for key in self._point_forms if key not in self.forms]
         for key in keys:
             form = self.forms.get(key)
+            skip = int(key[1] != key[2])   # (a coupling: no zeros stored where no integrator acts)
             if key in self._point_forms:   # (a constant part assembled once, the point part when it changes)
                 parts = self._parts.setdefault(key, [None, None])
                 if changed is not None and key in self.operators and not self._uses.get(key, set()) & changed:
@@ -425,8 +426,8 @@ class LinearSystem:
                 for i, f in enumerate((form, self._point_forms[key])):
                     if f is not None and (i or changed is None or parts[0] is None):
                         f.Update()
-                        f.Assemble(0)
-                        f.Finalize(0)
+                        f.Assemble(skip)
+                        f.Finalize(skip)
                         parts[i] = f.ParallelAssemble()
                 self.operators[key] = parts[1] if parts[0] is None else owned(mfem.ParAdd(parts[0], parts[1]))
                 continue
@@ -443,10 +444,10 @@ class LinearSystem:
                 continue
             if key[2] is None:
                 form.Assemble()
-            else:   # (Assemble adds to the matrix: zero it; keep the zeros: the pattern is reused)
+            else:   # (Assemble adds to the matrix: zero it; a field's own: keep the zeros, the pattern is reused)
                 form.Update()
-                form.Assemble(0)
-                form.Finalize(0)
+                form.Assemble(skip)
+                form.Finalize(skip)
             self.operators[key] = form.ParallelAssemble()
         self._carry()
 
