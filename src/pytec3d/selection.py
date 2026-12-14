@@ -184,18 +184,15 @@ def _vertices(mesh: Any, kind: str) -> CSR:
 
 
 def _any_rank(mesh: Any, vertices: np.ndarray) -> np.ndarray:
-    """A vertex mask made consistent over the ranks (a vertex shared by ranks: selected on all if on one), by an
-    order-1 H1 space (one DOF per vertex). Collective on a ParMesh."""
+    """A vertex mask made consistent over the ranks (a vertex shared by ranks: selected on all if on one), by MFEM on
+    an order-1 H1 space (one DOF per vertex). Collective on a ParMesh."""
     if not hasattr(mesh, "GetComm"):
         return vertices
     fec = mfem.H1_FECollection(1, mesh.Dimension())
     fes = mfem.ParFiniteElementSpace(mesh, fec)
-    P = fes.GetProlongationMatrix()
-    x = mfem.Vector(np.ascontiguousarray(vertices, dtype=float))
-    t = mfem.Vector(fes.GetTrueVSize())
-    P.MultTranspose(x, t)   # the sums on the owners
-    P.Mult(t, x)            # back on every rank sharing a vertex
-    return np.asarray(x.GetDataArray()) > 0.5
+    marker = mfem.intArray(vertices.astype(int).tolist())
+    fes.Synchronize(marker)
+    return np.array(marker.ToList(), dtype=bool)
 
 
 def _face_vertices(mesh: Any, faces: np.ndarray) -> CSR:

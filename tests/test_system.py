@@ -80,6 +80,7 @@ def test_planar_potential():
     system = LinearSystem(model, AV(dim=2, order=2))
     system.body_load(Field.JS, "all", J)
     system.boundary_condition(Field.A, "ends", 0.0)
+    system.rel_tol = 1e-12
     system.step(1.0, static=True)
     for y in (0.2, 0.5, 0.9):
         assert np.isclose(at(system.solution[Field.A], [0.3, y]), MU0 * J * y * (1 - y) / 2, rtol=1e-9)
@@ -125,7 +126,7 @@ def test_a_failing_function_raises():
     model = square(2, 4)
     model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
     system = LinearSystem(model, AV(dim=2, order=2))
-    with pytest.raises(ModelError, match="ZeroDivisionError"):
+    with pytest.raises(ModelError, match="ZeroDivisionError|failed on another rank"):
         system.boundary_condition(Field.A, "ends", lambda x, t: 1.0 / (x[0] - x[0]))
         system.step(1.0, static=True)
 
@@ -230,6 +231,7 @@ def test_raviart_thomas_div_div(dim):
     """An RT field: hypre's ADS in 3D, AMS in 2D; the normal trace fixed on the boundary."""
     system = LinearSystem(square(2, 2) if dim == 2 else cube(2), DivDiv(dim))
     system.boundary_condition(Field.B, "boundary", lambda x: x[:dim].copy())
+    system.rel_tol = 1e-12
     system.step(1.0, static=True)
     p = [0.3, 0.6, 0.7][:dim]
     assert np.allclose(at(system.solution[Field.B], p), p, rtol=1e-8)

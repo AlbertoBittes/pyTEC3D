@@ -283,20 +283,22 @@ class Model:
             nonconforming: Refine non-conformingly (a mesh read with ``nonconforming=True``); else conformingly.
             gridfunctions: Other grid functions to carry (e.g. a solution).
         """
+        sets = [(boundary, self.sets(boundary)) for boundary in (False, True)]
         if elements is None:
             self.mesh.UniformRefinement()
         else:
             marked = mfem.intArray(elements.indices.tolist())
             self.mesh.GeneralRefinement(marked, 1 if nonconforming and self.mesh.Nonconforming() else 0, 0)
+        for boundary, named in sets:   # (MFEM's refined serial non-conforming mesh lacks them)
+            for name, attributes in named.items():
+                self.add_set(name, attributes, boundary)
         self._updated(gridfunctions)
 
     def _updated(self, gridfunctions: tuple = ()) -> None:
-        """The mesh changed (refined, coarsened, rebalanced): the grid functions carried to it (their spaces updated
-        once each), the selections made again."""
-        spaces = {id(gf.FESpace()): gf.FESpace() for gf in gridfunctions}
-        for fes in spaces.values():
-            fes.Update()
+        """The mesh changed (refined, coarsened, rebalanced): the grid functions carried to it, each after its space (an
+        update of a space already up to date does nothing), the selections made again. Collective."""
         for gf in gridfunctions:
+            gf.FESpace().Update()
             gf.Update()
         self._version = {k: v + 1 for k, v in self._version.items()}
 

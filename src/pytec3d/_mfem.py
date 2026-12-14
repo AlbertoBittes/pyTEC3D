@@ -1,7 +1,8 @@
 """PyMFEM (parallel) and MPI, imported in one place, and MFEM data as NumPy arrays. Internal.
 
 MPI (mpi4py) is imported before ``mfem.par``, so that it is initialised first. ``CSR``: MFEM's tables (``Table``) as
-compressed sparse rows of NumPy arrays (no Python loop over entities); :func:`attribute_marker`; :func:`true_dofs`.
+compressed sparse rows of NumPy arrays (no Python loop over entities); :func:`attribute_marker`; :func:`true_dofs`;
+:func:`rebalance`.
 """
 
 from __future__ import annotations
@@ -129,7 +130,8 @@ def attribute_marker(attributes: Any, n: int) -> mfem.intArray:
 
 def true_dofs(fes: Any, elements: np.ndarray) -> np.ndarray:
     """The true DOFs of a parallel space (one component) on some local elements (a mask): those of MFEM's element DOF
-    tables, over the ranks (summed on their owners by the prolongation's transpose). Collective.
+    tables, over the ranks (summed on their owners by the prolongation's transpose, in magnitude: at hanging
+    nodes its entries have both signs). Collective.
 
     Returns:
         One boolean per local true DOF.
@@ -137,5 +139,49 @@ def true_dofs(fes: Any, elements: np.ndarray) -> np.ndarray:
     x = np.zeros(fes.GetVSize())
     x[CSR.of_table(fes.GetElementToDofTable()).entries(elements)] = 1.0
     t = mfem.Vector(fes.GetTrueVSize())
-    fes.GetProlongationMatrix().MultTranspose(mfem.Vector(x), t)
+    fes.Dof_TrueDof_Matrix().AbsMultTranspose(mfem.Vector(x), t)
     return np.asarray(t.GetDataArray()) > 0.0
+
+
+def rebalance(mesh: Any, gridfunctions: Any) -> None:
+    """Rebalance a distributed non-conforming mesh and carry grid functions (one component) and their spaces to it: the
+    DOF values of each element moved with it, as an order-0 field. (MFEM 4.10's own transfer is wrong for edge and
+    face elements: their DOF numbers are sent with the orientation's encoding.) Collective."""
+    def of_elements(fes: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:   # (place by element, DOF, orientation)
+        table = fes.GetElementToDofTable()
+        starts = CSR._ints(table.GetI(), table.Size() + 1)
+        dofs = CSR._ints(table.GetJ(), int(starts[-1]))
+        place = np.arange(len(dofs)) + np.repeat(width * np.arange(table.Size()) - starts[:-1], np.diff(starts))
+        return place, np.where(dofs < 0, -1 - dofs, dofs), np.where(dofs < 0, -1.0, 1.0)
+
+    def transform(fes: Any, values: Any, inverse: bool) -> None:
+        """Order-2 edge elements with triangular faces: their values on the faces by MFEM's transformation."""
+        if not fes.FEColl().Name().startswith("ND") or fes.FEColl().GetOrder() < 2:
+            return
+        rows = values.GetDataArray().reshape(-1, width)
+        for e in range(mesh.GetNE()):
+            if (t := fes.GetElementDofTransformation(e)) is not None:
+                v = mfem.Vector(rows[e, :t.Size()].copy())
+                (t.InvTransformPrimal if inverse else t.TransformPrimal)(v)
+                rows[e, :t.Size()] = v.GetDataArray()
+
+    width = mesh.GetComm().allreduce(max(int(CSR.of_table(gf.ParFESpace().GetElementToDofTable()).sizes.max(initial=1))
+                                         for gf in gridfunctions), op=MPI.MAX)
+    fec = mfem.L2_FECollection(0, mesh.Dimension())
+    l2 = mfem.ParFiniteElementSpace(mesh, fec, width, mfem.Ordering.byVDIM)
+    moved = [mfem.ParGridFunction(l2) for _ in gridfunctions]
+    for gf, values in zip(gridfunctions, moved, strict=True):
+        values.Assign(0.0)
+        place, dofs, sign = of_elements(gf.ParFESpace())
+        values.GetDataArray()[place] = sign * gf.GetDataArray()[dofs]
+        transform(gf.ParFESpace(), values, True)
+    mesh.Rebalance()
+    l2.Update()
+    for gf, values in zip(gridfunctions, moved, strict=True):
+        values.Update()
+        gf.ParFESpace().Update(False)
+        gf.Update()
+        gf.Assign(0.0)
+        transform(gf.ParFESpace(), values, False)
+        place, dofs, sign = of_elements(gf.ParFESpace())
+        gf.GetDataArray()[dofs] = sign * values.GetDataArray()[place]

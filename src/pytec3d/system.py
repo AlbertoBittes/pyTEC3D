@@ -71,7 +71,7 @@ import numpy as np
 
 from ._coil_direction import coil_direction, zeta
 from ._logging import Log
-from ._mfem import MPI, attribute_marker, mfem, true_dofs
+from ._mfem import MPI, attribute_marker, mfem, rebalance, true_dofs
 from ._native import Native
 from ._source_field import source_field
 from .circuit import Circuit, CircuitBlock
@@ -875,8 +875,8 @@ class LinearSystem:
         if coarsen > 0.0 and mesh.Nonconforming() and mesh.DerefineByError(eta, coarsen * np.sqrt(largest), 0, 2):
             self.model._updated(grids)
         if comm.size > 1 and mesh.Nonconforming():
-            mesh.Rebalance()
-            self.model._updated(grids)
+            rebalance(mesh, grids)
+            self.model._updated()
         self._cache = self._phasor = None   # (the old matrices and solvers released first)
         for name in ("_q", "_dq", "_max_residual", "_depth", "_newton_text", "_l2_0"):
             self.__dict__.pop(name, None)
@@ -1251,7 +1251,7 @@ class LinearSystem:
         G = grad.ParallelAssemble()
         # the vertices of the active edges: |G|^T 1_active on the local DOFs, summed on the owners
         edges, ends, touched = mfem.Vector(fes.GetVSize()), mfem.Vector(h1.GetVSize()), mfem.Vector(h1.GetTrueVSize())
-        fes.GetProlongationMatrix().Mult(mfem.Vector(active.astype(float)), edges)
+        fes.Dof_TrueDof_Matrix().AbsMult(mfem.Vector(active.astype(float)), edges)
         local = mfem.SparseMatrix(grad.SpMat())
         np.abs(np.asarray(local.GetDataArray()), out=np.asarray(local.GetDataArray()))
         local.MultTranspose(edges, ends)
