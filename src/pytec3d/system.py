@@ -942,6 +942,9 @@ class LinearSystem:
         inner = self._linear_solver(S, diag, D, real, ess)   # (eliminates S's blocks itself)
         # MFEM's real form of K' + j w C, [[K', -w C], [w C, K']] (rank by rank: the real rows, then the imaginary),
         # preconditioned by diag(P, P)
+        if inner._scale is not None:   # (the dense rows, as the preconditioner's)
+            K.ScaleRows(mfem.Vector(inner._scale))
+            C.ScaleRows(mfem.Vector(inner._scale))
         Z = mfem.ComplexHypreParMatrix(K, C, False, False)
         A = Z.GetSystemMatrix()
         offsets = mfem.intArray([0, n, 2 * n])
@@ -955,6 +958,7 @@ class LinearSystem:
         gmres.SetPrintLevel(-1)
         gmres.SetPreconditioner(prec)
         gmres.SetOperator(A)
+        gmres._scale = None if inner._scale is None else np.tile(inner._scale, 2)
         X = mfem.Vector(np.concatenate([np.asarray(Xr.GetDataArray()), xi]))
         self._krylov(gmres, mfem.Vector(np.concatenate([br, bi])), X, np.concatenate([ess, ess + n]))
         x = np.asarray(X.GetDataArray())
@@ -1007,6 +1011,8 @@ class LinearSystem:
             SolveError: If the solve does not converge.
         """
         comm = self.model.comm
+        if solver._scale is not None:   # (the dense rows scaled as the matrix's)
+            b = mfem.Vector(np.asarray(b.GetDataArray()) * solver._scale)
         free = np.array(b.GetDataArray(), copy=True)
         free[ess] = 0.0
         if isinstance(solver, mfem.CGSolver):
@@ -1148,10 +1154,11 @@ class LinearSystem:
                        ess: np.ndarray) -> Any:
         """The Krylov solver of an eliminated matrix: one field, no dense block - CG with hypre's AMS (edge) or
         BoomerAMG (H1); else FGMRES with MFEM's block lower-triangular preconditioner by field (each block eliminated
-        as the matrix; the diagonal ones: AMS / BoomerAMG, the dense block inverted exactly).
+        as the matrix; the diagonal ones: AMS / BoomerAMG, the dense block: the inverse of its Schur
+        complement, :meth:`_schur` - the matrix's dense rows scaled in place, the right-hand side's by ``_scale``).
         AMS: singular unless a mass term (C, M) covers the field's whole domain, else on its block with the diagonal
         scaled by 1 + 1e-4. Collective."""
-        comm, kept = self.model.comm, []
+        comm, kept, scale = self.model.comm, [], None
         groups = []
         for i, n in enumerate(self._fields):
             lo, hi = self._offsets[i], self._offsets[i + 1]
@@ -1198,18 +1205,12 @@ class LinearSystem:
             LOGGER.debug("Preconditioner of %s: %s.", n.name, type(p).__name__)
             groups.append(p)
         if self._n_dense:
-            fixed = ess[ess >= self._offsets[-2]] - self._offsets[-2]
+            fixed = comm.bcast(ess[ess >= self._offsets[-2]] - self._offsets[-2], root=0)
             D = D.copy()
             D[fixed, :] = 0.0
             D[:, fixed] = 0.0
             D[fixed, fixed] = 1.0
-            if comm.rank == 0:   # (MFEM's dense inverse of the first rank's block; none on the others)
-                dm = mfem.DenseMatrix(np.ascontiguousarray(D))
-                inverse = mfem.DenseMatrixInverse(dm)
-                inverse._dm = dm
-            else:
-                inverse = mfem.IdentityOperator(0)
-            groups.append(inverse)
+            groups.append(mfem.IdentityOperator(self._n_dense if comm.rank == 0 else 0))   # (until _schur)
         if len(groups) == 1:
             solver, prec = mfem.CGSolver(comm), groups[0]
             if not isinstance(prec, mfem.Solver):   # (an operator: as MFEM's one-block preconditioner)
@@ -1222,6 +1223,7 @@ class LinearSystem:
             prec = mfem.BlockLowerTriangularPreconditioner(offsets)
             for k, g in enumerate(groups):
                 prec.SetDiagonalBlock(k, g)
+            lower = []
             local = [ess[(ess >= lo) & (ess < hi)] - lo for lo, hi in zip(self._offsets[:-1], self._offsets[1:])]
             for (i, j), M in blocks.items():
                 if i > j:   # (the couplings to the earlier blocks, eliminated as the matrix)
@@ -1229,7 +1231,22 @@ class LinearSystem:
                     L.EliminateRows(mfem.intArray(local[i].tolist()))
                     owned(L.EliminateCols(mfem.intArray(local[j].tolist())))
                     kept.append(L)
+                    if i == len(self._fields):
+                        lower.append(L)
                     prec.SetBlock(i, j, L)
+            if self._n_dense:
+                D, dense = self._schur(A, prec, D, fixed)
+                scale = np.ones(A.Height())
+                if comm.rank == 0:
+                    scale[self._offsets[-2]:] = dense
+                A.ScaleRows(mfem.Vector(scale))
+                for L in lower:   # (the preconditioner's dense rows)
+                    L.ScaleRows(mfem.Vector(dense if comm.rank == 0 else np.zeros(0)))
+                if comm.rank == 0:   # (MFEM's dense inverse of the first rank's block; none on the others)
+                    dm = mfem.DenseMatrix(np.ascontiguousarray(dense[:, None] * D))
+                    groups[-1] = mfem.DenseMatrixInverse(dm)
+                    groups[-1]._dm = dm
+                    prec.SetDiagonalBlock(len(groups) - 1, groups[-1])
             kept += [offsets, *groups]
             solver = mfem.FGMRESSolver(comm)
             solver.SetKDim(100)
@@ -1237,8 +1254,40 @@ class LinearSystem:
         solver.SetOperator(A)
         solver.SetMaxIter(self.max_iter)
         solver.SetPrintLevel(-1)   # (convergence reported by _krylov)
-        solver._prec, solver._kept = prec, kept
+        solver._prec, solver._kept, solver._scale = prec, kept, scale
         return solver
+
+    def _schur(self, A: Any, prec: Any, D: np.ndarray, fixed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The Schur complement of the dense block, D - R P^-1 C (R, C: its rows and columns of the eliminated matrix A,
+        P the fields' preconditioner, applied once per dense unknown that loads the fields: a coil's inductance), and
+        the scale of each dense row: the norm of the fields' load per unit of its right-hand side (volts or amperes
+        against the fields' units: the residual measures the fields too, whatever the units). Collective."""
+        comm, nd, first = self.model.comm, len(D), int(self._offsets[-2])
+        C, schur = {}, D.copy()
+        for k in range(nd):
+            e = np.zeros(A.Height())
+            if comm.rank == 0:
+                e[first + k] = 1.0
+            c = _mult(A, e)
+            c[first:] = 0.0
+            if not comm.allreduce(int(c.any())):   # (fixed, or a circuit's unknown apart from the fields)
+                continue
+            z = mfem.Vector(len(c))
+            prec.Mult(mfem.Vector(c), z)
+            z.GetDataArray()[first:] = 0.0
+            reaction = _mult(A, z.GetDataArray())[first:]
+            schur[:, k] -= comm.bcast(reaction if comm.rank == 0 else None, root=0)
+            C[k] = c
+        if not C:
+            return schur, np.ones(nd)
+        G = np.zeros((nd, nd))
+        for k, c in C.items():
+            G[k, list(C)] = [comm.allreduce(float(c @ other)) for other in C.values()]
+        inverse = np.linalg.pinv(schur)
+        load = np.sqrt(np.maximum(np.einsum("kj,kl,lj->j", inverse, G, inverse), 0.0))
+        scale = np.maximum(load, 1e-6 * load.max())
+        scale[fixed] = 1.0
+        return schur, scale
 
     def _ams(self, B: Any, n: Any, active: np.ndarray, singular: bool) -> Any:
         """hypre's AMS on the active true DOFs of an edge field (B restricted to them: P^T B P), from the discrete

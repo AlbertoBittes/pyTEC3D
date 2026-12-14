@@ -107,5 +107,32 @@ def test_coil_in_a_circuit_harmonic():
     assert phasors[2] == pytest.approx(phasors[0] * np.exp(0.4j), rel=1e-6)
 
 
+def test_a_circuit_source_as_the_fixed_current():
+    """Harmonic T-phi, a plate under the coil: the losses with the current of a circuit source as with the same current
+    fixed (the solve's tolerance measures the fields, not the source's amperes: 5e-4 apart before)."""
+    losses, rho = [], 5e-7
+    for source in (False, True):
+        model = ring(True)
+        model.set_attribute(model.select(where=lambda p: (np.hypot(p[:, 0], p[:, 1]) < 0.7) & (p[:, 2] > -0.75)
+                                         & (p[:, 2] < -0.3)), 3)
+        model.generate_boundary(40, model.select(attribute=3))
+        model.add_set("surface", [40], boundary=True)
+        model.materials[3] = Material(Domain.SOLID_CONDUCTOR, {"mur": np.eye(3), "rho": rho * np.eye(3)})
+        circuit = Circuit().current_source((0, 2), 1.0).coil(2, (2, 0)) if source else None
+        system = LinearSystem(model, TPhi(dim=3), circuit=circuit)
+        system.boundary_condition(F.T, "surface", [0.0, 0.0, 0.0])
+        system.vertex_constraint(F.PHI, model.select(nearest=(-1.0, -1.0, -1.0)), 0.0)
+        if not source:
+            system.boundary_condition(F.ICOIL, "ring", 1.0)
+        losses.append(0.0)
+        for phase in (0.0, -np.pi / 2):
+            system.harmonic(50.0, phase)
+            j = np.asarray(system._output_parts[F.JT].GetDataArray()).reshape(-1, 3)
+            plate = system._points_of[3]
+            losses[-1] += 0.5 * rho * float(system._weights()[plate] @ (j[plate] ** 2).sum(axis=1))
+        losses[-1] = model.comm.allreduce(losses[-1])
+    assert losses[0] > 0.0 and losses[1] == pytest.approx(losses[0], rel=5e-6)
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
