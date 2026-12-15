@@ -9,7 +9,8 @@ import numpy as np
 
 from ._logging import Log
 from ._mfem import MPI, mfem, owned
-from .circuit import CircuitBlock
+from .circuit import _CircuitBlock
+from .selection import _positions
 
 LOGGER = Log.get("pytec3d.system")
 
@@ -126,7 +127,7 @@ class _Blocks:
 
     def _dense_index(self, name: Any, r: int) -> int:
         """The index in the dense block of a circuit's unknown or of an instance (by its index in its field)."""
-        if name == CircuitBlock.NAME:
+        if name == _CircuitBlock.NAME:
             return len(self._dense) + r
         return self._dense[name, self.instances[name][r]]
 
@@ -154,7 +155,7 @@ class _Blocks:
         AMS: singular unless a mass term (C, M) covers the field's whole domain, else on its block with the diagonal
         scaled by 1 + 1e-4. Collective."""
         comm, kept = self.model.comm, []
-        groups = []
+        groups, singular_any, regularized = [], False, False
         for i, n in enumerate(self._fields):
             lo, hi = self._offsets[i], self._offsets[i + 1]
             B = mfem.HypreParMatrix(blocks[i, i])
@@ -175,6 +176,11 @@ class _Blocks:
                     r = np.repeat(np.arange(local.Height()), np.diff(np.asarray(local.GetIArray())))
                     np.asarray(local.GetDataArray())[np.asarray(local.GetJArray()) == r] *= 1.0 + 1e-4
                     kept += [B, local]
+                elif self._regularize:   # (AMS broke down on it: on B + eps M, M the edge mass, eps 1e-3 of B's scale)
+                    B = self._regularized(B, self.spaces[n], ess[(ess >= lo) & (ess < hi)] - lo)
+                    kept.append(B)
+                    singular, regularized = False, True
+                singular_any |= singular
                 active = np.ones(B.Height(), dtype=bool)
                 active[self.inactive[n]] = False
                 if comm.allreduce(int(not active.all())):   # (a field on part of the mesh: AMS on its own DOFs,
@@ -235,12 +241,32 @@ class _Blocks:
             kept += [offsets, *groups]
             solver = mfem.FGMRESSolver(comm)
             solver.SetKDim(100)
-        solver.SetPreconditioner(prec)
-        solver.SetOperator(A)
+        if regularized:   # (the operator first: MFEM's SetOperator sets the preconditioner's too - AMS on A again)
+            solver.SetOperator(A)
+            solver.SetPreconditioner(prec)
+        else:
+            solver.SetPreconditioner(prec)
+            solver.SetOperator(A)
         solver.SetMaxIter(self.max_iter)
         solver.SetPrintLevel(-1)   # (convergence reported by _krylov)
-        solver._prec, solver._kept = prec, kept
+        solver._prec, solver._kept, solver._singular, solver._op = prec, kept, singular_any, A
         return solver
+
+    @staticmethod
+    def _regularized(B: Any, fes: Any, ess: np.ndarray) -> Any:
+        """B + eps M: M the edge mass of a space (its rows and columns ess eliminated, as B's), eps 1e-3 of their
+        diagonals' ratio - for AMS, broken down on a singular B (also the source field T0's). Collective."""
+        m = mfem.ParBilinearForm(fes)
+        m.AddDomainIntegrator(mfem.VectorFEMassIntegrator())
+        m.Assemble()
+        m.Finalize()
+        M = m.ParallelAssemble()
+        owned(M.EliminateRowsCols(mfem.intArray(ess.tolist())))
+        diagonals = [mfem.Vector() for _ in range(2)]
+        B.GetDiag(diagonals[0])
+        M.GetDiag(diagonals[1])
+        sb, sm = (fes.GetComm().allreduce(float(np.asarray(d.GetDataArray()).sum())) for d in diagonals)
+        return mfem.Add(1.0, B, 1e-3 * sb / sm, M)
 
     def _gradient(self, name: Any, order: int) -> tuple[Any, Any, Any]:
         """The discrete gradient from H1 of an order into an edge field's space: the assembled operator (local), the H1
@@ -275,7 +301,7 @@ class _Blocks:
         P, Q = (_selection(mask, comm) for mask in (active, vertices))
         A_sub, G_sub = mfem.RAP(B, P), mfem.RAP(P, G, Q)
         coordinates = mfem.ParGridFunction(h1)
-        xyz = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(-1, mesh.SpaceDimension())
+        xyz = _positions(mesh, "vertices")
         parts = []
         for d in range(mesh.SpaceDimension()):
             coordinates.Assign(np.ascontiguousarray(xyz[:, d]))

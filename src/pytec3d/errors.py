@@ -14,20 +14,8 @@ class ModelError(PyTEC3DError, ValueError):
     """A model the solver cannot build: its mesh, data, materials or loads."""
 
 
-class LibraryError(PyTEC3DError, ValueError):
-    """An element library definition the solver cannot use."""
 
 
-class ExpressionError(PyTEC3DError, ValueError):
-    """An expression that cannot be compiled or evaluated."""
-
-
-class LayoutError(PyTEC3DError, ValueError):
-    """A model whose fields cannot be laid out in blocks."""
-
-
-class LoweringError(PyTEC3DError, ValueError):
-    """A kernel of the formulation without an MFEM integrator for its operands."""
 
 
 class SolveError(PyTEC3DError, RuntimeError):

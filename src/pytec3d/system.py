@@ -84,7 +84,7 @@ from ._mfem import MPI, attribute_marker, mfem, owned, rebalance, set_threads, t
 from ._native import Native
 from ._points import _Points
 from ._source_field import source_field
-from .circuit import Circuit, CircuitBlock
+from .circuit import Circuit, _CircuitBlock
 from .domain import Domain
 from .errors import ModelError, SolveError
 from .field import Field as F
@@ -105,6 +105,11 @@ LOGGER = Log.get("pytec3d.system")
 SOURCES = "SOURCES"
 
 __all__ = ["LinearSystem", "NonlinearSystem"]
+
+class _Breakdown(SolveError):
+    """A Krylov solve failed with hypre's AMS on a singular problem: solved again with its matrix regularized
+    (:attr:`LinearSystem._regularize`)."""
+
 
 _caught: list | None = None   # (while a system's call runs: the errors of the user's numba functions)
 
@@ -198,6 +203,10 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         self._q = self._dq = self._qx = None
         self._max_residual, self._depth, self._newton_text = 0.0, 0, ""
         self._phasor: tuple | None = None
+        #: AMS on a singular curl-curl block broke down (hypre: first order tetrahedra, no essential boundary): from
+        #: then on built on the block plus a small edge mass (the operator unchanged).
+        self._regularize = False
+        self._static_free: np.ndarray | None = None   # (the unknowns without a static equation: step)
         self._l2_0 = self._l2 = None
 
         # ---- the blocks: the spaces of the mesh fields, their inactive true DOFs, the instances of the scalars
@@ -242,7 +251,10 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         self._fields = list(self.spaces)
         self._dense = {(n, m): k for k, (n, m) in enumerate((n, m) for n in self.instances for m in self.instances[n])}
         self.circuit = circuit
-        self._block = None if circuit is None else CircuitBlock(circuit, frozenset(self.instances.get(F.ICOIL, [])))
+        self._block = None if circuit is None else _CircuitBlock(circuit, frozenset(self.instances.get(F.ICOIL, [])))
+        # (the instance unknowns are time integrals: a time-integrated formulation - their diagonal forms are C)
+        self._integrated = any(i.form == "C" and i.test == i.trial and i.test in (F.ICOIL, F.V) and i.test in
+                               self.instances for i in f.integrators)
         self._n_dense = len(self._dense) + (self._block.size if self._block else 0)
         sizes = [fes.GetTrueVSize() for fes in self.spaces.values()] + [self._n_dense if comm.rank == 0 else 0]
         self._offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
@@ -292,6 +304,16 @@ class LinearSystem(_Points, _Blocks, _Kernel):
 
         # ---- the quadrature points (the point coefficients), the forms (the tangent forms with laws)
         self._quadrature()
+        if mesh.Dimension() == mesh.SpaceDimension():   # (inverted elements: MFEM integrates |det J|, silently)
+            bad = np.concatenate([np.flatnonzero(self._geometry == g)[(self._jacobian(g)[1] <= 0).any(axis=1)]
+                                  for g in np.unique(self._geometry).tolist()] or [np.zeros(0, np.int64)])
+            count = model.comm.allreduce(len(bad))
+            if count:
+                where = model.comm.allgather(self._X.reshape(len(self._point_element), -1)[
+                    np.searchsorted(self._point_element, bad[0])].tolist() if len(bad) else None)
+                raise ModelError(f"{count} inverted element(s) (a Jacobian determinant not positive), e.g. at "
+                                 f"{next(w for w in where if w is not None)}: the vertex order of the mesh file "
+                                 "(e.g. a VTK wedge: the normal of its vertices 0, 1, 2 away from 3, 4, 5)")
 
         # ---- the stranded coils' current directions at the points: 3D solved from their shapes unless the material
         # gives ``T`` (a vector, or a function of the points) - by every new system: after a refinement too
@@ -372,7 +394,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             self.outputs[field].Assign(0.0)
         self._collections: dict[str, Any] = {}
         self.assemble()
-        #: The circuit's matrix entries (pytec3d.circuit.CircuitBlock.stamps).
+        #: The circuit's matrix entries (pytec3d.circuit._CircuitBlock.stamps).
         self._stamps = {} if self._block is None else self._block.stamps(self._instance)
         #: The body loads and boundary fluxes: per DOF field the assembled vector (true DOFs), the lists they were
         #: built from, the fields of time-dependent value (assembled at every step), what they keep alive.
@@ -806,6 +828,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             if load.coefficient is not None:
                 load.coefficient.SetTime(to)
         if self.circuit is not None:
+            if not order and self._integrated:
+                raise ModelError("step: a static step of a time-integrated formulation with a circuit - its currents "
+                                 "are rates, zero in a static step, against its sources and resistors: transient steps")
             self.circuit.at(to)
             self.circuit._check_topology(order == 0)
         x, v, a = (self._vector(state) for state in (self.solution, self.rate, self.acceleration))
@@ -821,6 +846,15 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             c_v = c_a = hv = 0.0
             h_v = h_a = np.zeros_like(x)
         ess, values = self._essential(to)
+        if not order:   # (the unknowns whose rows of K are zero - only rates, as a time-integrated formulation's
+            if self._static_free is None:   # integrated potential and circuit unknowns: kept, their rate zero)
+                A = self._matrix({"K": 1.0})[0]
+                r = mfem.Vector(A.Height())
+                A.AbsMult(mfem.Vector(np.ones(A.Width())), r)
+                self._static_free = np.flatnonzero(np.asarray(r.GetDataArray()) == 0.0).astype(np.int64)
+            kept = np.setdiff1d(self._static_free, ess)
+            ess, values = np.concatenate([ess, kept]), np.concatenate([values, x[kept]])
+            ess, values = ess[np.argsort(ess, kind="stable")], values[np.argsort(ess, kind="stable")]
         guess = x + (dt * v + (0.5 * dt * dt * a if order == 2 else 0.0) if order else 0.0)
         guess[ess] = values
         saved = (x, v, a, self._q, self._dq, self._max_residual)
@@ -1016,6 +1050,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
                              "from a circuit source, or give the load a constant value")
         self._sources(self.time)
         if self.circuit is not None:
+            if w == 0.0 and self._integrated:
+                raise ModelError("harmonic: frequency 0 of a time-integrated formulation with a circuit - its currents "
+                                 "are rates, zero at frequency 0: a frequency > 0")
             self.circuit._check_topology(w == 0.0)
 
         def data(t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:   # (the right-hand side, the essential values)
@@ -1050,6 +1087,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         br = np.asarray(Br.GetDataArray()) + _mult(Ce, xi)
         bi = imag_b - _mult(Ce, xr) - _mult(Ke, xi)
         br[ess], bi[ess] = v0, imag_v
+        owned(S.EliminateRowsCols(ess_list))   # (the preconditioner's matrix as the steps': the solver sets it on S)
         inner = self._linear_solver(S, diag, D, real, ess)   # (eliminates S's blocks itself)
         # MFEM's K' + j w C as the operator of its real form, [[K', -w C], [w C, K']] (on each rank: the real rows,
         # then the imaginary; no 2n matrix made), preconditioned by diag(P, P)
@@ -1065,8 +1103,14 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         gmres.SetPrintLevel(-1)
         gmres.SetPreconditioner(prec)
         gmres.SetOperator(Z)
+        gmres._prec, gmres._op = prec, Z
         X = mfem.Vector(np.concatenate([np.asarray(Xr.GetDataArray()), xi]))
-        self._krylov(gmres, mfem.Vector(np.concatenate([br, bi])), X, np.concatenate([ess, ess + n]))
+        gmres._singular = inner._singular
+        try:
+            self._krylov(gmres, mfem.Vector(np.concatenate([br, bi])), X, np.concatenate([ess, ess + n]))
+        except _Breakdown:
+            self._regularize = True
+            return self._harmonic(w)
         x = np.asarray(X.GetDataArray())
         return x[:n] + 1j * x[n:]
 
@@ -1098,9 +1142,13 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         if M is not None:
             b -= self._product({"M": 1.0}, h_a, M)
         self._project(kernel, b, ess)
-        X, B = mfem.Vector(x), mfem.Vector(b)
+        X, B = mfem.Vector(x.copy()), mfem.Vector(b)   # (a Vector of an array is a view of it: x kept for a retry)
         mfem.EliminateBC(A, Ae, ess_list, X, B)
-        self._krylov(solver, B, X, ess)
+        try:
+            self._krylov(solver, B, X, ess)
+        except _Breakdown:
+            self._regularize, self._cache = True, None
+            return self._solve(x, scheme, ess, t)
         return np.asarray(X.GetDataArray()).copy()
 
     def _krylov(self, solver: Any, b: Any, x: Any, ess: np.ndarray, floor: float | None = None) -> None:
@@ -1122,12 +1170,29 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             raise SolveError("the right-hand side is not finite: a load, a boundary value or a source gives NaN or inf "
                              "(a function of x, t?)")
         free[ess] = 0.0
-        if isinstance(solver, mfem.CGSolver):
-            z = mfem.Vector(len(free))
-            solver._prec.Mult(mfem.Vector(free), z)
-            reference = np.sqrt(max(comm.allreduce(float(free @ np.asarray(z.GetDataArray()))), 0.0))
-        else:
-            reference = np.sqrt(comm.allreduce(float(free @ free)))
+        def residual() -> np.ndarray:   # (b - A x on the free rows)
+            r = mfem.Vector(len(free))
+            solver._op.Mult(x, r)
+            r = free - np.asarray(r.GetDataArray())
+            r[ess] = 0.0
+            return r
+
+        # (the initial residual: a guess far from the solution - a right-hand side near zero, the previous state to
+        # undo - is measured against it)
+        r0 = residual() if solver._op is not None else None
+
+        def norm(r: np.ndarray) -> float:   # (CG: in its preconditioned norm; FGMRES: the true one - and the
+            z = mfem.Vector(len(r))          # preconditioner checked: MFEM's FGMRES aborts on a NaN)
+            solver._prec.Mult(mfem.Vector(r), z)
+            if not comm.allreduce(bool(np.isfinite(z.GetDataArray()).all()), op=MPI.LAND):
+                return np.nan
+            if isinstance(solver, mfem.CGSolver):
+                return float(np.sqrt(max(comm.allreduce(float(r @ np.asarray(z.GetDataArray()))), 0.0)))
+            return float(np.sqrt(comm.allreduce(float(r @ r))))
+
+        reference = norm(free)
+        if r0 is not None and np.isfinite(reference) and reference > 0.0:
+            reference = max(reference, norm(r0))
         if not np.isfinite(reference):
             raise SolveError("the preconditioned right-hand side is not finite: the matrix has NaN or inf (a material "
                              "property, a nonlinear law's curve?)")
@@ -1137,18 +1202,42 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             x.GetDataArray()[ess] = keep
             return
         if floor and isinstance(solver, mfem.CGSolver):   # (Newton's floor, in the 2-norm: in CG's norm)
-            floor *= reference / np.sqrt(comm.allreduce(float(free @ free)))
+            floor *= reference / max(np.sqrt(comm.allreduce(float(free @ free))), np.finfo(float).tiny)
         solver.iterative_mode = True
         solver.SetRelTol(0.0)
         target = max(self.rel_tol * reference, floor or 0.0)
         solver.SetAbsTol(target)
-        solver.Mult(b, x)
-        self._iterations += solver.GetNumIterations()
+
+        bound = None
+        if floor is None and solver._op is not None:   # (a solver that reports convergence must have it: the true
+            scale = np.sqrt(comm.allreduce(float(free @ free)))   # residual within 1e3 (CG: its norm) / 10 of the
+            if r0 is not None:                                    # target, else solved on from there, twice)
+                scale = max(scale, float(np.sqrt(comm.allreduce(float(r0 @ r0)))))
+            bound = (1e3 if isinstance(solver, mfem.CGSolver) else 10.0) * self.rel_tol * scale
+        for attempt in range(3):
+            solver.Mult(b, x)
+            self._iterations += solver.GetNumIterations()
+            if bound is None or not solver.GetConverged():
+                break
+            r = residual()
+            true = float(np.sqrt(comm.allreduce(float(r @ r))))
+            if true <= bound:
+                break
+            LOGGER.info("%s reported convergence but the true residual is %.3e (bound %.3e)%s.",
+                        type(solver).__name__, true, bound, ": solved on" if attempt < 2 else "")
+        else:
+            raise SolveError(f"the linear solve reported convergence, but its true residual {true:.3e} exceeds "
+                             f"{bound:.3e}: a poor preconditioner (a singular block?)")
         LOGGER.debug("%s: %d iteration(s), residual %.3e (target %.3e, right-hand side %.3e).", type(solver).__name__,
                      solver.GetNumIterations(), solver.GetFinalNorm(), target, reference)
         if not solver.GetConverged() and floor is not None and solver.GetFinalNorm() < reference:
             LOGGER.debug("Inexact Newton step kept: the linear solve stopped short of its target.")
-        if not solver.GetConverged() and (floor is None or not solver.GetFinalNorm() < reference):
+        failed = not solver.GetConverged() and (floor is None or not solver.GetFinalNorm() < reference)
+        if failed and getattr(solver, "_singular", False) and not self._regularize:
+            LOGGER.info("The solve with AMS on a singular problem failed (hypre: first order tetrahedra?): solved "
+                        "again with its matrix regularized.")
+            raise _Breakdown("AMS broke down")
+        if failed:
             hint = "" if np.isfinite(solver.GetFinalNorm()) else (": a singular system? (a field without a boundary "
                                                                   "condition in a static step, a floating potential)")
             raise SolveError(f"the linear solve did not converge: {solver.GetNumIterations()} iterations, "
@@ -1649,7 +1738,12 @@ class NonlinearSystem(LinearSystem):
             dx, b = mfem.Vector(len(x)), mfem.Vector(-r)
             dx.Assign(0.0)
             mfem.EliminateBC(J, Je, ess_list, dx, b)
-            self._krylov(self._linear_solver(J, diag, D, tangent, ess), b, dx, ess, floor=0.1 * target)
+            try:
+                self._krylov(self._linear_solver(J, diag, D, tangent, ess), b, dx, ess, floor=0.1 * target)
+            except _Breakdown:
+                self._regularize = True
+                dx.Assign(0.0)
+                self._krylov(self._linear_solver(J, diag, D, tangent, ess), b, dx, ess, floor=0.1 * target)
             step, start = np.asarray(dx.GetDataArray()).copy(), x
             for halving in range(self.line_search + 1):
                 x = start + step / 2 ** halving

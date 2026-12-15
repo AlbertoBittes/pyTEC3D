@@ -24,9 +24,12 @@ cuts, loads and conditions belong to the system, which distributes a serial mode
 
 from __future__ import annotations
 
+import base64
 import gzip
 import os
+import re
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -380,6 +383,10 @@ MESH_HEADERS = ("MFEM mesh v1.0", "MFEM mesh v1.1", "MFEM mesh v1.2", "MFEM mesh
                 "TrueGrid", "$MeshFormat")
 
 
+#: The VTK cell types MFEM's reader takes: linear, full quadratic, Lagrange (vertex 1, line 3 / 21 / 68).
+_VTK_TYPES = {1, 3, 5, 9, 10, 12, 13, 14, 21, 22, 24, 28, 29, 32, *range(68, 75)}
+
+
 def _check_format(path: Path) -> None:
     """Raise a ModelError for a file MFEM would not read (MFEM aborts on it): by its first lines (gzip read
     through)."""
@@ -389,6 +396,52 @@ def _check_format(path: Path) -> None:
         lines = [f.readline(256).decode("latin-1").rstrip("\r\n") for _ in range(2)]
     first = lines[0]
     if first.startswith(("# vtk DataFile Version", "<VTKFile ", "<?xml")):
+        with (gzip.open(path, "rb") if gzipped else path.open("rb")) as f:
+            data = f.read()
+        types = np.zeros(0, np.int64)   # (the cell types: legacy ASCII / binary; XML ascii, binary or appended, zlib or
+        if first.startswith("# vtk"):   # not; none if not found)
+            m = re.search(rb"CELL_TYPES\s+(\d+)\s*\n", data)
+            if m:
+                n, rest = int(m.group(1)), data[m.end():]
+                types = (np.frombuffer(rest[:4 * n], dtype=">i4") if re.search(rb"^\s*BINARY", data[:512], re.M)
+                         else np.array(rest.split(maxsplit=n)[:n], dtype=np.int64))
+        elif m := re.search(rb'<DataArray[^>]*Name="types"[^>]*>', data):
+            attr = {k.decode(): v.decode() for k, v in re.findall(rb'(\w+)="([^"]*)"', m.group(0))}
+            dtype = np.dtype({"Int8": "i1", "UInt8": "u1", "Int32": "i4", "Int64": "i8", "UInt32": "u4"}.get(
+                attr.get("type", "UInt8"), "u1")).newbyteorder("<" if b'"LittleEndian"' in data[:512] else ">")
+            header = np.dtype("u8" if b'header_type="UInt64"' in data[:512] else "u4")
+            size, fmt = header.itemsize, attr.get("format", "ascii")
+            appended = re.search(rb"<AppendedData[^>]*encoding=\"(\w+)\"[^>]*>\s*_", data)
+            text = raw = None   # (base64: the header and the data encoded apart when compressed)
+            if fmt == "ascii":
+                types = np.array(data[m.end():data.index(b"<", m.end())].split(), dtype=np.int64)
+            elif fmt == "binary":
+                text = data[m.end():data.index(b"<", m.end())].strip()
+            elif appended:   # (from the offset after the '_' of <AppendedData>)
+                raw = data[appended.end() + int(attr.get("offset", 0)):]
+                if appended.group(1) == b"base64":
+                    text = raw[:raw.index(b"<")].strip()
+            if text is not None or raw is not None:
+                if b"vtkZLibDataCompressor" not in data[:512]:
+                    raw = base64.b64decode(text + b"==") if text is not None else raw
+                    n = int(np.frombuffer(raw[:size], dtype=header)[0])
+                    types = np.frombuffer(raw[size:size + n], dtype=dtype)
+                else:
+                    if text is not None:
+                        blocks = int(np.frombuffer(base64.b64decode(text[:-(-3 * size // 3) * 4]), dtype=header)[0])
+                        chars = -(-(3 + blocks) * size // 3) * 4
+                        raw = base64.b64decode(text[:chars]) + base64.b64decode(text[chars:] + b"==")
+                    blocks = int(np.frombuffer(raw[:size], dtype=header)[0])
+                    sizes = np.frombuffer(raw[size * 3:size * (3 + blocks)], dtype=header).astype(np.int64)
+                    start = size * (3 + blocks)
+                    types = np.frombuffer(b"".join(zlib.decompress(raw[start + o:start + o + c]) for o, c in
+                                                   zip(np.cumsum(sizes) - sizes, sizes)), dtype=dtype)
+        bad = sorted(set(types.astype(np.int64).tolist()) - _VTK_TYPES)
+        if bad:
+            raise ModelError(f"{path}: VTK cell types {bad} MFEM does not read (it aborts): linear cells, the full "
+                             "quadratic ones (tri6 22, tet10 24, quad9 28, hex27 29, wedge18 32) and the Lagrange "
+                             "cells (68-74) - not the serendipity ones (quad8 23, hex20 25, wedge15 26, pyramid13 27): "
+                             "convert them (e.g. meshio, ParaView)")
         return
     if first not in MESH_HEADERS:
         raise ModelError(f"{path}: not a mesh MFEM reads (first line {first[:40]!r}); the formats: MFEM (.mesh), Gmsh "

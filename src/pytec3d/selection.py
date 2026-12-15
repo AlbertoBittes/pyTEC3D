@@ -159,9 +159,18 @@ def _matches(values: np.ndarray, value: Any) -> np.ndarray:
 
 
 def _positions(mesh: Any, kind: str) -> np.ndarray:
-    """The vertex positions (MFEM's vertex array); elements and boundary elements: the averages of their vertices."""
+    """The vertex positions (a curved mesh's from its nodes - an H1 vertex DOF is the vertex's index - as MFEM keeps
+    the vertex array of before a Transform; a periodic mesh's discontinuous nodes: MFEM's vertex array); elements and
+    boundary elements: the averages of their vertices."""
     sdim = mesh.SpaceDimension()
-    x = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(-1, sdim)   # (a rank without vertices: (0, sdim))
+    nodes = mesh.GetNodes()
+    if nodes is None or nodes.FESpace().IsDGSpace():
+        x = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(-1, sdim)   # (a rank without vertices: (0, sdim))
+    else:
+        fes, v = nodes.FESpace(), np.arange(mesh.GetNV())
+        x = np.asarray(nodes.GetDataArray())[v[:, None] * sdim + np.arange(sdim)
+                                             if fes.GetOrdering() == mfem.Ordering.byVDIM else
+                                             np.arange(sdim) * fes.GetNDofs() + v[:, None]]
     if kind == "vertices":
         return x
     rows = _vertices(mesh, kind)

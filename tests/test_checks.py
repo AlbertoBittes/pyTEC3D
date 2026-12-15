@@ -34,7 +34,8 @@ def shared(tmp_path):
 
 
 def test_files(tmp_path):
-    """A file MFEM does not read, a Gmsh version it does not, a gzipped mesh; a folder made, one that cannot be."""
+    """A file MFEM does not read, a Gmsh version it does not, VTK cells it does not (legacy, XML), a gzipped mesh; a
+    folder made, one that cannot be."""
     folder = shared(tmp_path)
     if COMM.rank == 0:
         (folder / "notes.txt").write_text("hello\n")
@@ -44,6 +45,24 @@ def test_files(tmp_path):
         Model.read(folder / "notes.txt")
     with pytest.raises(ModelError, match="Gmsh version"):
         Model.read(folder / "old.msh")
+    points = "0 0 0 1 0 0 1 1 0 0 1 0 0.5 0 0 1 0.5 0 0.5 1 0 0 0.5 0 0.5 0.5 0"   # (a quad8, a quad9: a centre)
+    legacy = "# vtk DataFile Version 4.2\nq\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 9 double\n{}\nCELLS 1 {}\n{}\n" \
+             "CELL_TYPES 1\n{}\n"
+    xml = ('<VTKFile type="UnstructuredGrid"><UnstructuredGrid><Piece NumberOfPoints="9" NumberOfCells="1"><Points>'
+           '<DataArray type="Float64" NumberOfComponents="3" format="ascii">{}</DataArray></Points><Cells>'
+           '<DataArray type="Int64" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7</DataArray>'
+           '<DataArray type="Int64" Name="offsets" format="ascii">8</DataArray>'
+           '<DataArray type="UInt8" Name="types" format="ascii">23</DataArray></Cells></Piece></UnstructuredGrid>'
+           '</VTKFile>\n')
+    if COMM.rank == 0:
+        (folder / "quad8.vtk").write_text(legacy.format(points, 9, "8 0 1 2 3 4 5 6 7", 23))
+        (folder / "quad9.vtk").write_text(legacy.format(points, 10, "9 0 1 2 3 4 5 6 7 8", 28))
+        (folder / "quad8.vtu").write_text(xml.format(points))
+    COMM.Barrier()
+    for name in ("quad8.vtk", "quad8.vtu"):   # (MFEM's reader aborts on the serendipity cells)
+        with pytest.raises(ModelError, match="VTK cell types \\[23\\] MFEM does not read"):
+            Model.read(folder / name)
+    assert Model.read(folder / "quad9.vtk").mesh.GetNE() == 1
     model = square()
     written = model.write(folder / "new" / "deeper" / "square")
     assert written.is_file()
@@ -300,3 +319,11 @@ def test_circuit_mistakes():
     model.materials[2] = StrandedCoil(properties={**coil, "T": [0.0, 0.0, 0.0]})
     with pytest.raises(ModelError, match="T .its winding direction. is zero"):
         system(model, circuit=Circuit().voltage_source((1, 0), 1.0).coil(2, (1, 0)))
+
+
+def test_inverted_elements():
+    """A mesh of inverted elements (mirrored; MFEM integrates |det J| without a word): refused by the system."""
+    model = square()
+    model.mesh.Transform(mfem.jit.vector(shape=(2,))(lambda p: np.array([-p[0], p[1]])))
+    with pytest.raises(ModelError, match="16 inverted element"):
+        system(model)

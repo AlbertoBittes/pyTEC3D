@@ -361,7 +361,9 @@ class _Points:
         """The Jacobians at the quadrature points of the elements of a geometry (element, point, x, d) from the mesh
         nodes, their determinants and inverses; made once."""
         if g not in self._jacobians:
-            mesh, nodes = self.model.mesh, self._coordinates
+            mesh = self.model.mesh   # (a curved mesh's nodes taken again: PyMFEM's proxy of them loses its space
+            nodes = mesh.GetNodes()                         # when a space is made on the mesh)
+            nodes = self._coordinates if nodes is None else nodes
             gfes, x, sdim = nodes.FESpace(), np.asarray(nodes.GetDataArray()), mesh.SpaceDimension()
             elems = np.flatnonzero(self._geometry == g)
             rule, ge = mfem.IntRules.Get(g, self._qorder), gfes.GetFE(int(elems[0]))

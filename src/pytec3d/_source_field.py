@@ -42,6 +42,7 @@ def source_field(fes: Any, qs: Any, j: np.ndarray, rule: Any, fixed: list[int] |
     Raises:
         SolveError: If CG does not converge.
     """
+    from ._blocks import _Blocks
     from ._mfem import MPI, mfem
     from ._native import Native
     mesh = fes.GetParMesh()
@@ -77,6 +78,13 @@ def source_field(fes: Any, qs: Any, j: np.ndarray, rule: Any, fixed: list[int] |
     cg.SetPreconditioner(ams)
     cg.SetOperator(A)
     cg.Mult(B, X)
+    if not cg.GetConverged():   # (hypre's AMS failed on the singular problem: first order tetrahedra without fixed
+        P = _Blocks._regularized(A, fes, np.asarray(ess.ToList(), dtype=np.int64))   # walls) - again, AMS on A + eps M
+        ams = mfem.HypreAMS(P, fes)
+        ams.SetPrintLevel(0)
+        cg.SetPreconditioner(ams)   # (the operator set: AMS keeps P)
+        X.Assign(0.0)
+        cg.Mult(B, X)
     if not cg.GetConverged():
         raise SolveError(f"the source field T0: CG did not converge ({cg.GetNumIterations()} iterations, "
                          f"residual {cg.GetFinalNorm():.3e})")

@@ -275,7 +275,7 @@ class Circuit:
         return float(value)
 
 
-class CircuitBlock:
+class _CircuitBlock:
     """The unknowns of a circuit and its stamps (internal: the layout, the forms)."""
 
     #: The name of the circuit's block (and field) in the layout.
@@ -328,7 +328,7 @@ class CircuitBlock:
         Returns:
             The entries; the blocks are "CIRCUIT" or a scalar DOF field's name.
         """
-        C = CircuitBlock.NAME
+        C = _CircuitBlock.NAME
         out: dict[tuple[str, str, str], list[tuple[int, int, float]]] = {}
 
         def add(form: str, test: str, trial: str, row: int, col: int, value: float) -> None:

@@ -128,3 +128,12 @@ def test_ranks_without_elements():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_a_curved_mesh_moved():
+    """A curved mesh moved (MFEM moves its nodes, not its vertex array): the positions from the nodes."""
+    model = Model(mfem.Mesh.MakeCartesian2D(4, 4, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))
+    model.mesh.SetCurvature(2)
+    model.mesh.Transform(mfem.jit.vector(shape=(2,))(lambda p: np.array([p[0] + 10.0, p[1]])))
+    assert len(model.select(where=lambda p: p[:, 0] > 10.4)) == 8
+    assert np.allclose(model.select(nearest=(11.1, 1.1)).positions, [[11.0, 1.0]])
