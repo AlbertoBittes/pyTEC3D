@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from grids import hex20, quad8
+from grids import hex20, hex27, quad8, quad9
 
 from pytec3d import mesh, tree_gauge
 
@@ -13,9 +13,10 @@ def corners_and_edges(grid):
     return int((~midside).sum()), int(midside.sum())
 
 
-@pytest.mark.parametrize("grid", [quad8(3), hex20(3)], ids=["quad8", "hex20"])
+@pytest.mark.parametrize("grid", [quad8(3), hex20(3), quad9(3), hex27(3)], ids=["quad8", "hex20", "quad9", "hex27"])
 def test_edges(grid):
     corners, n_edges = corners_and_edges(grid)
+    assert n_edges == {2: 24, 3: 144}[mesh.cell_dimensions(grid).max()]   # (the full quadratic cells: the same edges)
     mids, start, end = tree_gauge.edges(grid)
     assert mids.size == n_edges and np.unique(mids).size == n_edges
     xyz = mesh.points(grid)

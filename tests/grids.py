@@ -4,9 +4,12 @@ import numpy as np
 from vtkmodules.util import numpy_support as vtknp
 from vtkmodules.vtkCommonCore import vtkPoints
 from vtkmodules.vtkCommonDataModel import (
+    VTK_BIQUADRATIC_QUAD,
+    VTK_HEXAHEDRON,
     VTK_QUAD,
     VTK_QUADRATIC_HEXAHEDRON,
     VTK_QUADRATIC_QUAD,
+    VTK_TRIQUADRATIC_HEXAHEDRON,
     vtkCellArray,
     vtkUnstructuredGrid,
 )
@@ -65,18 +68,36 @@ def hex20(n, size=1.0):
     return grid_of(points, VTK_QUADRATIC_HEXAHEDRON, cells)
 
 
-def box(*axes):
-    """Second-order quadrilaterals or hexahedra on the product of the corner coordinates of each axis."""
+def quad9(n, size=1.0):
+    """n x n full quadratic quadrilaterals (a centre point) on the square |x|, |y| < size."""
+    points, cells = _block((n, n), [(0, 0), (2, 0), (2, 2), (0, 2)], [(1, 0), (2, 1), (1, 2), (0, 1), (1, 1)], size)
+    return grid_of(points, VTK_BIQUADRATIC_QUAD, cells)
+
+
+def hex27(n, size=1.0):
+    """n x n x n full quadratic hexahedra (face and centre points, VTK's order) on the cube |x|, |y|, |z| < size."""
+    corners = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 2), (2, 0, 2), (2, 2, 2), (0, 2, 2)]
+    edges = [(1, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0), (1, 0, 2), (2, 1, 2), (1, 2, 2), (0, 1, 2),
+             (0, 0, 1), (2, 0, 1), (2, 2, 1), (0, 2, 1),
+             (0, 1, 1), (2, 1, 1), (1, 0, 1), (1, 2, 1), (1, 1, 0), (1, 1, 2), (1, 1, 1)]
+    points, cells = _block((n, n, n), corners, edges, size)
+    return grid_of(points, VTK_TRIQUADRATIC_HEXAHEDRON, cells)
+
+
+def box(*axes, linear=False):
+    """Second-order (``linear``: first-order) quadrilaterals or hexahedra on the product of the corner coordinates of
+    each axis."""
     shape = tuple(len(a) - 1 for a in axes)
     if len(shape) == 2:
-        points, cells = _block(shape, [(0, 0), (2, 0), (2, 2), (0, 2)], [(1, 0), (2, 1), (1, 2), (0, 1)], 1.0)
-        cell_type = VTK_QUADRATIC_QUAD
+        edges = [] if linear else [(1, 0), (2, 1), (1, 2), (0, 1)]
+        points, cells = _block(shape, [(0, 0), (2, 0), (2, 2), (0, 2)], edges, 1.0)
+        cell_type = VTK_QUAD if linear else VTK_QUADRATIC_QUAD
     else:
         corners = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 2), (2, 0, 2), (2, 2, 2), (0, 2, 2)]
-        edges = [(1, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0), (1, 0, 2), (2, 1, 2), (1, 2, 2), (0, 1, 2),
-                 (0, 0, 1), (2, 0, 1), (2, 2, 1), (0, 2, 1)]
+        edges = [] if linear else [(1, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0), (1, 0, 2), (2, 1, 2), (1, 2, 2),
+                                   (0, 1, 2), (0, 0, 1), (2, 0, 1), (2, 2, 1), (0, 2, 1)]
         points, cells = _block(shape, corners, edges, 1.0)
-        cell_type = VTK_QUADRATIC_HEXAHEDRON
+        cell_type = VTK_HEXAHEDRON if linear else VTK_QUADRATIC_HEXAHEDRON
     for k, (axis, n) in enumerate(zip(axes, shape, strict=True)):
         points[:, k] = np.interp(0.5 * (points[:, k] + 1.0) * n, np.arange(n + 1), axis)
     return grid_of(points, cell_type, cells)

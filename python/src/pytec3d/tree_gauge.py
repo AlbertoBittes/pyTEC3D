@@ -27,6 +27,8 @@ import numpy as np
 from vtkmodules.util import numpy_support as vtknp
 from vtkmodules.vtkCommonCore import VTK_INT, vtkIntArray
 from vtkmodules.vtkCommonDataModel import (
+    VTK_BIQUADRATIC_QUAD,
+    VTK_BIQUADRATIC_QUADRATIC_WEDGE,
     VTK_QUADRATIC_EDGE,
     VTK_QUADRATIC_HEXAHEDRON,
     VTK_QUADRATIC_PYRAMID,
@@ -34,6 +36,7 @@ from vtkmodules.vtkCommonDataModel import (
     VTK_QUADRATIC_TETRA,
     VTK_QUADRATIC_TRIANGLE,
     VTK_QUADRATIC_WEDGE,
+    VTK_TRIQUADRATIC_HEXAHEDRON,
     vtkUnstructuredGrid,
 )
 
@@ -65,6 +68,10 @@ EDGE_TABLES: dict[int, tuple[tuple[tuple[int, int], ...], tuple[int, ...]]] = {
         (8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19),
     ),
 }
+# the full quadratic cells (quad9, wedge18, hex27): the corners and the midside points of their serendipity cells first
+EDGE_TABLES[VTK_BIQUADRATIC_QUAD] = EDGE_TABLES[VTK_QUADRATIC_QUAD]
+EDGE_TABLES[VTK_BIQUADRATIC_QUADRATIC_WEDGE] = EDGE_TABLES[VTK_QUADRATIC_WEDGE]
+EDGE_TABLES[VTK_TRIQUADRATIC_HEXAHEDRON] = EDGE_TABLES[VTK_QUADRATIC_HEXAHEDRON]
 
 _MAX_EDGES_PER_CELL = 16
 
