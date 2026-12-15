@@ -7,9 +7,7 @@ import pytest
 
 from pytec3d import Model, PeriodicBoundary
 from pytec3d._mfem import MPI, mfem
-
-pytest.importorskip("pygfx")
-from pytec3d.gui.quality import quality, summary  # noqa: E402  (after the skip)
+from pytec3d.gui.quality import quality, summary
 
 pytestmark = pytest.mark.skipif(MPI.COMM_WORLD.size > 1, reason="the viewer is serial")
 E = mfem.Element

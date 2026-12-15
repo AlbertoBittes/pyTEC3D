@@ -14,7 +14,16 @@ PySide6 and qtconsole)::
 the window's buttons and picks only write such lines in its console.
 """
 
+from typing import Any
+
 from .quality import quality
-from .view import View
 
 __all__ = ["View", "quality"]
+
+
+def __getattr__(name: str) -> Any:
+    """View on first use: pygfx is optional, the triangles and the quality need only MFEM."""
+    if name == "View":
+        from .view import View
+        return View
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
