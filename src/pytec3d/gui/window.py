@@ -242,7 +242,9 @@ class Window(QtWidgets.QMainWindow):
         the mesh changed)."""
         key = (mesh, mesh.GetSequence(), mesh.GetNE(), mesh.GetNV())
         if self._summary[0] != key:
-            self._summary = (key, summary(mesh))
+            t = self.view._tessellation   # (the view's, if it is of this mesh as it is)
+            current = t is not None and t.mesh is mesh and len(t.centers) == mesh.GetNE()
+            self._summary = (key, summary(mesh, t if current else None))
         s = self._summary[1]
         rows: list[tuple[str, str, Any]] = [(kind, str(n), None) for kind, n in (
             ("elements", mesh.GetNE()), ("boundary elements", mesh.GetNBE()), ("vertices", mesh.GetNV()))]
@@ -631,7 +633,7 @@ class Window(QtWidgets.QMainWindow):
             return
         k, t = "xyz".index(axis[-1]), self.slider.value() / 200
         x = self.view._model().select(kind="vertices").positions
-        if k >= x.shape[1]:
+        if k >= x.shape[1] or not len(x):
             return
         low, high = x[:, k].min(), x[:, k].max()
         point, normal = [0.0, 0.0, 0.0], [0, 0, 0]
