@@ -71,7 +71,7 @@ import numpy as np
 
 from ._coil_direction import coil_direction, zeta
 from ._logging import Log
-from ._mfem import MPI, attribute_marker, mfem, owned, rebalance, true_dofs
+from ._mfem import MPI, attribute_marker, mfem, owned, rebalance, set_threads, true_dofs
 from ._native import Native
 from ._source_field import source_field
 from .circuit import Circuit, CircuitBlock
@@ -108,6 +108,7 @@ def _raising(method: Any) -> Any:
     @functools.wraps(method)
     def call(self: Any, *args: Any, **kwargs: Any) -> Any:
         global _caught
+        set_threads(getattr(self, "threads", kwargs.get("threads", 1)))   # (the system's, at each call)
         if _caught is not None:
             return method(self, *args, **kwargs)
         caught, previous = [], sys.unraisablehook
@@ -144,7 +145,7 @@ class LinearSystem:
 
     @_raising
     def __init__(self, model: Model, formulation: Formulation, lz: float = 1.0, circuit: Circuit | None = None,
-                 comm: Any = None) -> None:
+                 comm: Any = None, threads: int = 1) -> None:
         """Distribute the model and build the spaces, coefficients and forms of the formulation. Collective.
 
         Args:
@@ -153,12 +154,16 @@ class LinearSystem:
             lz: 2D: the out-of-plane length (axisymmetric: the fraction of the revolution).
             circuit: The circuit connecting the scalar unknowns (pytec3d.circuit.Circuit).
             comm: The communicator of the distribution; default: COMM_WORLD.
+            threads: The OpenMP threads of each rank in hypre's preconditioners (AMG, AMS) and MFEM, for this system's
+                calls (:attr:`threads`). 1: one per rank, for runs on several ranks; more: one rank (the viewer).
 
         Raises:
             ModelError: If a material's domain is not one of the formulation, or a 3D stranded coil's direction cannot
                 be solved (no electrodes nor cut).
         """
         start = time.perf_counter()
+        #: The OpenMP threads of each rank (set at each call of the system).
+        self.threads = int(threads)
         f = formulation
         if not model.distributed:
             model._distribute(MPI.COMM_WORLD if comm is None else comm)
@@ -881,7 +886,7 @@ class LinearSystem:
         self._cache = self._phasor = None   # (the old matrices and solvers released first)
         for name in ("_q", "_dq", "_max_residual", "_depth", "_newton_text", "_l2_0"):
             self.__dict__.pop(name, None)
-        self.__init__(self.model, self.formulation, self.lz, self.circuit, comm)
+        self.__init__(self.model, self.formulation, self.lz, self.circuit, comm, self.threads)
         self.time = t
         for old, (n, new) in zip(grids, ((n, state[n]) for state in (self.solution, self.rate, self.acceleration)
                                          for n in self.spaces), strict=True):   # (conforming, inactive DOFs zero)

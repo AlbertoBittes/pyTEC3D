@@ -12,7 +12,9 @@ Building it distributes the model (MFEM's partitioning; ``comm=``: another commu
 of the 3D stranded coils, and builds the MFEM spaces (``system.spaces``), the coefficients and the forms
 (``system.forms``). A material whose domain is not one of the formulation's, or a property a coefficient needs and the
 material lacks, raises a :class:`~pytec3d.errors.ModelError`. ``lz``: in 2D the out-of-plane length (axisymmetric:
-the fraction of the revolution).
+the fraction of the revolution). ``threads``: the OpenMP threads of each rank in hypre's preconditioners (default 1,
+one per rank: the right choice with several ranks). They help only with a hypre built with OpenMP (on coil_core, 493k
+unknowns: 32 threads on one rank 1.4 times faster, 32 ranks 12 times).
 
 Formulations
 ------------

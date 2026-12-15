@@ -165,6 +165,24 @@ def test_edge_vector_potential():
     assert np.allclose(system.integrate(Field.B, half), [0.0, -MU0 * J / 8, 0.0], atol=1e-8 * MU0 * J)
 
 
+def test_threads():
+    """A system's threads are OpenMP's at its calls (hypre's AMS here); B is the one of one thread (A, without a gauge,
+    up to a gradient)."""
+    from pytec3d._mfem import _openmp
+    solutions = []
+    for threads in (1, 3):
+        model = cube(3, nx=8)
+        model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+        system = LinearSystem(model, AV(dim=3), threads=threads)
+        system.body_load(Field.JS, "all", [0.0, 0.0, J])
+        system.boundary_condition(Field.A, "sides", [0.0, 0.0, 0.0])
+        _openmp.omp_set_num_threads(5)   # (changed by someone else: the step sets the system's again)
+        system.step(1.0, static=True)
+        assert _openmp.omp_get_max_threads() == threads
+        solutions.append(np.asarray(system.outputs[Field.B].GetDataArray()).copy())
+    assert np.allclose(solutions[0], solutions[1], rtol=1e-6, atol=1e-6 * np.abs(solutions[0]).max())
+
+
 @pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
 @pytest.mark.parametrize("theta", [1.0, 0.5])
 def test_first_order_transient(cls, theta):

@@ -19,12 +19,15 @@ from mpi4py import MPI  # noqa: F401  # isort: skip  (re-exported; initialised b
 
 import mfem.par as mfem  # isort: skip
 
-if sys.platform == "win32":
-    # One hypre thread per MPI rank: MSYS2's hypre is built with OpenMP (conda-forge's on Linux is not), and the sparse
-    # add of hypre < 3.0 writes out of bounds when a rank has fewer nonzero rows than threads. For the thread that
-    # imports pytec3d: solve in it. (OMP_NUM_THREADS set here is ignored: libgomp does not see Python's environment.)
-    hypre = ctypes.CDLL(os.path.join(importlib.import_module("mfem._par").__path__[0], "libHYPRE.dll"))
-    hypre.hypre_SetNumThreads(1)
+# The OpenMP runtime of MFEM and hypre (GCC's): its thread count, set by the systems before their work (set_threads).
+_openmp = ctypes.CDLL(os.path.join(importlib.import_module("mfem._par").__path__[0], "libgomp-1.dll")
+                      if sys.platform == "win32" else "libgomp.so.1")
+
+
+def set_threads(n: int) -> None:
+    """The OpenMP threads of hypre's (and MFEM's) parallel regions started from the calling thread, on this rank. (Set
+    from here: OMP_NUM_THREADS set in Python is not seen by the runtime, loaded before.)"""
+    _openmp.omp_set_num_threads(int(n))
 
 
 def owned(M: Any) -> Any:

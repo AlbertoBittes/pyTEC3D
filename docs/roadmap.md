@@ -282,10 +282,18 @@ halvings, 26 iterations); that is a setting, not a defect.
 
 Performance:
 
-1. **Threading**: MFEM is built with OpenMP, but that serves only partial assembly and device kernels; conda-forge's
-   hypre 3.2 has no OpenMP. Threads now reach only MUMPS's BLAS and numba. Threaded AMG needs a hypre built with
-   OpenMP (an output of our recipe) and a thread setting. MSYS2's has it, but its 2.33 writes out of bounds in the
-   sparse add with more threads than nonzero rows (fixed in hypre 3.0): `_mfem` sets one thread on Windows.
+1. **Threading**: `LinearSystem(..., threads=n)` sets OpenMP's threads at each call of the system; they reach hypre
+   only when it is built with OpenMP (conda-forge's 3.2 is not; MSYS2's 2.33 is, with an out-of-bounds sparse add
+   when a rank has fewer nonzero rows than threads, fixed in 3.0). A hypre 3.2.1 with OpenMP, built in a trial
+   (`.deps/trial-hypre-omp`), measured on coil_core (AV order 2, 493k A DOFs, 3 steps; total time):
+
+   | ranks x threads | 1x1 | 1x8 | 1x32 | 8x1 | 16x1 | 32x1 | 4x8 | 8x4 |
+   |---|---:|---:|---:|---:|---:|---:|---:|---:|
+   | s | 58 | 44 | 41 | 10.6 | 5.8 | 4.7 | 15.8 | 8.9 |
+
+   hypre is about 3.5 s of an 8 s step; the rest is serial NumPy and MFEM work. Ranks win at any count; threads help
+   only the viewer (one rank), by up to 1.4x. Left: hypre with OpenMP in the packages (Linux recipe; the Windows
+   build instead of MSYS2's), if the viewer's gain is worth it.
 
 Features:
 
