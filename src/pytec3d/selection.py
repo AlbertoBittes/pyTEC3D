@@ -161,7 +161,7 @@ def _matches(values: np.ndarray, value: Any) -> np.ndarray:
 def _positions(mesh: Any, kind: str) -> np.ndarray:
     """The vertex positions (MFEM's vertex array); elements and boundary elements: the averages of their vertices."""
     sdim = mesh.SpaceDimension()
-    x = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(mesh.GetNV(), -1)[:, :sdim]
+    x = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(-1, sdim)   # (a rank without vertices: (0, sdim))
     if kind == "vertices":
         return x
     rows = _vertices(mesh, kind)

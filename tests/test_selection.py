@@ -5,7 +5,7 @@ elements generated), not when attributes change."""
 import numpy as np
 import pytest
 
-from pytec3d import AV, Domain, LinearSystem, Material, Model
+from pytec3d import AV, Domain, Field, LinearSystem, Material, Model
 from pytec3d._mfem import MPI, mfem
 
 
@@ -94,3 +94,25 @@ def test_errors():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_ranks_without_elements():
+    """A mesh of two elements on more ranks (one rank, or a model never distributed: an empty mesh): selections of
+    every kind, by positions and nearest, and a step."""
+    model = Model(mfem.Mesh.MakeCartesian2D(2, 1, mfem.Element.QUADRILATERAL, True, 2.0, 1.0))
+    model.add_set("all", [1, 2, 3, 4], boundary=True)
+    model.materials[1] = Material(Domain.NON_CONDUCTING, {"mur": np.eye(3)})
+    system = LinearSystem(model, AV(dim=2))
+    m = system.model
+    assert m.comm.allreduce(m.mesh.GetNE()) == 2
+    for kind in ("elements", "boundary", "vertices"):
+        x = m.select(kind=kind).positions
+        assert x.shape[1] == 2 and m.comm.allreduce(len(m.select(where=lambda p: p[:, 0] > 1.0, kind=kind))) > 0
+    assert m.comm.allreduce(len(m.select(nearest=(2.0, 1.0)))) == 1
+    system.boundary_condition(Field.A, "all", 0.0)
+    system.step(1.0, static=True)
+    empty = mfem.Mesh(2, 0, 0, 0, 2)
+    empty.FinalizeTopology()
+    nothing = Model(empty)
+    assert nothing.select(kind="vertices").positions.shape == (0, 2)
+    assert len(nothing.select(where=lambda p: p[:, 0] > 0)) == 0 and len(nothing.select(nearest=(0, 0))) == 0

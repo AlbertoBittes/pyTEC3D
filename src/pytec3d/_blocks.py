@@ -275,7 +275,7 @@ class _Blocks:
         P, Q = (_selection(mask, comm) for mask in (active, vertices))
         A_sub, G_sub = mfem.RAP(B, P), mfem.RAP(P, G, Q)
         coordinates = mfem.ParGridFunction(h1)
-        xyz = np.asarray(mesh.GetVertexArray()).reshape(mesh.GetNV(), -1)
+        xyz = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(-1, mesh.SpaceDimension())
         parts = []
         for d in range(mesh.SpaceDimension()):
             coordinates.Assign(np.ascontiguousarray(xyz[:, d]))
