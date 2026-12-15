@@ -46,7 +46,7 @@ def methods(value: Any) -> list[str]:
 
 def parameters(function: Callable[..., Any]) -> list[inspect.Parameter]:
     """The arguments of a callable (the communicator apart: the window is serial)."""
-    return [p for p in inspect.signature(function).parameters.values() if p.name not in ("self", "comm")]
+    return [p for p in inspect.signature(function).parameters.values() if p.name != "self"]
 
 
 def suggestions(parameter: inspect.Parameter, owner: Any, method: str, names: dict[str, Any]) -> list[str]:

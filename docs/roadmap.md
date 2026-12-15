@@ -76,7 +76,7 @@ always) and `ReducedPhi(order, t0)`. A user derives their own.
 
 ### The system
 
-`LinearSystem(model, formulation, lz, circuit, comm)` / `NonlinearSystem`: the constructor distributes the model and
+`LinearSystem(model, formulation, lz, circuit, threads)` / `NonlinearSystem`: the constructor distributes the model and
 builds everything:
 
 * the MFEM spaces;

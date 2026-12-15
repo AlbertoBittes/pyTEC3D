@@ -8,7 +8,7 @@ A system is a formulation on a model: :class:`~pytec3d.LinearSystem` uses the ma
 
    system = LinearSystem(model, AV(dim=3, order=1), lz=1.0, circuit=None)
 
-Building it distributes the model (MFEM's partitioning; ``comm=``: another communicator), solves the current direction
+Building it distributes the model (MFEM's partitioning, on all the ranks), solves the current direction
 of the 3D stranded coils, and builds the MFEM spaces (``system.spaces``), the coefficients and the forms
 (``system.forms``). A material whose domain is not one of the formulation's, or a property a coefficient needs and the
 material lacks, raises a :class:`~pytec3d.errors.ModelError`. ``lz``: in 2D the out-of-plane length (axisymmetric:

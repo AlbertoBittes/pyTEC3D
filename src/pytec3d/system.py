@@ -145,7 +145,7 @@ class LinearSystem:
 
     @_raising
     def __init__(self, model: Model, formulation: Formulation, lz: float = 1.0, circuit: Circuit | None = None,
-                 comm: Any = None, threads: int = 1) -> None:
+                 threads: int = 1) -> None:
         """Distribute the model and build the spaces, coefficients and forms of the formulation. Collective.
 
         Args:
@@ -153,7 +153,6 @@ class LinearSystem:
             formulation: The formulation (pytec3d.AV, TPhi, ReducedPhi), with its order.
             lz: 2D: the out-of-plane length (axisymmetric: the fraction of the revolution).
             circuit: The circuit connecting the scalar unknowns (pytec3d.circuit.Circuit).
-            comm: The communicator of the distribution; default: COMM_WORLD.
             threads: The OpenMP threads of each rank in hypre's preconditioners (AMG, AMS) and MFEM, for this system's
                 calls (:attr:`threads`). 1: one per rank, for runs on several ranks; more: one rank (the viewer).
 
@@ -166,7 +165,7 @@ class LinearSystem:
         self.threads = int(threads)
         f = formulation
         if not model.distributed:
-            model._distribute(MPI.COMM_WORLD if comm is None else comm)
+            model._distribute(MPI.COMM_WORLD)
         self.model, self.formulation, self.order, self.lz = model, f, f.order, float(lz)
         mesh = model.mesh
         #: The attributes (MATERIAL ids) of the mesh, over the ranks, and their domains.
@@ -887,7 +886,7 @@ class LinearSystem:
         self._cache = self._phasor = None   # (the old matrices and solvers released first)
         for name in ("_q", "_dq", "_max_residual", "_depth", "_newton_text", "_l2_0"):
             self.__dict__.pop(name, None)
-        self.__init__(self.model, self.formulation, self.lz, self.circuit, comm, self.threads)
+        self.__init__(self.model, self.formulation, self.lz, self.circuit, self.threads)
         self.time = t
         for old, (n, new) in zip(grids, ((n, state[n]) for state in (self.solution, self.rate, self.acceleration)
                                          for n in self.spaces), strict=True):   # (conforming, inactive DOFs zero)
