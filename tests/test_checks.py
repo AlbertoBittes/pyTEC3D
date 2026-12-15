@@ -190,3 +190,55 @@ def test_networks_that_work():
         Circuit().resistor((1.5, 0), 1.0)
     with pytest.raises(ModelError, match="two nodes"):
         Circuit().resistor((1, 0, 2), 1.0)
+
+
+def test_properties_and_laws():
+    """Properties of other shapes than documented, a coefficient of other shapes on two materials, a property function
+    failing or of another shape; curves that would give wrong values (a NonlinearSystem)."""
+    from pytec3d import Curve, NonlinearLaw, NonlinearSystem
+    model = square()
+    model.materials[1] = Material(Domain.NON_CONDUCTING, {"mur": np.eye(2)})
+    with pytest.raises(ModelError, match=r"a 3 x 3 tensor.*\(2, 2\)"):
+        LinearSystem(model, AV(dim=2))
+    model.materials[1] = Material(Domain.NON_CONDUCTING, {"mur": lambda x: 1 / 0})
+    with pytest.raises(ModelError, match="the function of 'mur': ZeroDivisionError"):
+        LinearSystem(model, AV(dim=2))
+    model.materials[1] = Material(Domain.NON_CONDUCTING, {"mur": lambda x: np.ones((len(x), 2))})
+    with pytest.raises(ModelError, match=r"gives \(n,\), \(n, 3\) or \(n, 3, 3\)"):
+        LinearSystem(model, AV(dim=2))
+    b, h = np.array([0.0, 1.0, 2.0]), np.array([0.0, 100.0, 5000.0])
+    for curve, message in ((Curve(axes=(b[::-1],), values=h), "strictly increasing"),
+                           (Curve(axes=(b[:1],), values=h[:1]), "2 points or more"),
+                           (Curve(axes=(b,), values=h[:2]), "axes' lengths"), (Curve(), "a function or points")):
+        model.materials[1] = Material(Domain.SOFT_MAGNETIC, {"mur": np.eye(3)}, [NonlinearLaw("nu", [Field.B], curve)])
+        with pytest.raises(ModelError, match=message):
+            NonlinearSystem(model, AV(dim=2))
+
+
+def test_shapes_by_material():
+    """A coefficient's values of one shape over the materials."""
+    model = square()
+    model.set_attribute(model.select(where=lambda p: p[:, 0] < 0.5), 2)
+    model.materials[2] = Material(Domain.NON_CONDUCTING, {"mur": 2.0})
+    with pytest.raises(ModelError, match="mur"):
+        LinearSystem(model, AV(dim=2))
+
+
+@pytest.mark.skipif(COMM.size > 1, reason="periodicity: the serial model")
+def test_a_periodicity_mfem_cannot_make():
+    """A rotation identifying the two sides of a corner element: refused (MFEM would abort)."""
+    from pytec3d import PeriodicBoundary
+    model = square()
+    bottom = model.select(where=lambda p: p[:, 1] < 1e-9, kind="vertices")
+    with pytest.raises(ModelError, match="touch both sides"):
+        model.make_periodic(PeriodicBoundary("rotation", (0.0, 0.0, 1.0), np.pi / 2), bottom)
+
+
+def test_integrate_on_a_set():
+    """integrate on an attribute set's name, as on its selection; a field that is not an output: told."""
+    s = system()
+    s.body_load(Field.JS, "all", 1.0)
+    s.step(1.0, static=True)
+    assert s.integrate(Field.B, "all") == pytest.approx(s.integrate(Field.B, s.model.select(attribute="all")))
+    with pytest.raises(ModelError, match="integrate: A is not an output field"):
+        s.integrate(Field.A)

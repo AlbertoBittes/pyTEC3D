@@ -266,7 +266,12 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         coils = [a for a in self._attributes if self._domain[a] == Domain.STRANDED_COIL]
         for a in self._attributes:
             for k, v in getattr(model.materials.get(a), "properties", {}).items():
-                if not callable(v) and not isinstance(v, str) and not np.all(np.isfinite(np.asarray(v, dtype=float))):
+                if callable(v) or isinstance(v, str):
+                    continue
+                if np.shape(v) not in ((), (3,), (3, 3)):
+                    raise ModelError(f"MATERIAL {a}: {k} is a number, a 3-vector or a 3 x 3 tensor (or a function of "
+                                     f"the points giving them), not of shape {np.shape(v)}")
+                if not np.all(np.isfinite(np.asarray(v, dtype=float))):
                     raise ModelError(f"MATERIAL {a}: {k} is not finite ({v!r})")
             p = {k: v for k, v in self._properties(a).items() if not callable(v)}   # (f(x): coefficients by point)
             if f.t0 and a in coils:   # (t0: T by point, curl T0 of it)
@@ -392,16 +397,21 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             self._assemble(comm)
         return self.operators
 
-    def integrate(self, field: Any, on: Selection | None = None, dl: bool = True) -> Any:
+    def integrate(self, field: Any, on: Selection | str | None = None, dl: bool = True) -> Any:
         """The integral of an output field over a selection's elements (None: all): a number or a vector of 3.
         Collective.
 
         Args:
             field: An output field of the formulation (:attr:`outputs`).
-            on: The elements.
+            on: The elements, or the name of an attribute set.
             dl: 2D: times the out-of-plane measure ``dl`` (lz, axisymmetric 2 pi r lz: a volume integral); False: over
                 the mesh only (a current through a cross-section).
         """
+        if field not in self.outputs:
+            raise ModelError(f"integrate: {getattr(field, 'name', field)} is not an output field of "
+                             f"{type(self.formulation).__name__} ({', '.join(f.name for f in self.outputs)})")
+        if isinstance(on, str):
+            on = self.model.select(attribute=on)
         lf = mfem.ParLinearForm(self._l2_output)   # (int chi phi_i dl)
         lz = mfem.ConstantCoefficient(self.lz if self.formulation.geometry == 2 and dl else 1.0)
         dl = mfem.ProductCoefficient(mfem.jit.scalar(lambda x: 2.0 * np.pi * x[0]), lz) \
@@ -1411,6 +1421,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         if all(name in self._p[a] for a in attributes):
             values = {a: np.asarray(self._p[a][name], dtype=float) for a in attributes}
             shape = next(iter(values.values())).shape
+            if any(x.shape != shape for x in values.values()):
+                raise ModelError(f"the coefficient {name!r} of {type(self.formulation).__name__} has other shapes on "
+                                 f"other materials: {', '.join(f'{a} {x.shape}' for a, x in values.items())}")
             if not shape:
                 v = np.zeros(max(self._attributes))
                 for a, x in values.items():
@@ -1636,4 +1649,5 @@ class NonlinearSystem(LinearSystem):
             if {law.coefficient, law.coefficient + "_t"} - set(f.coefficients) or fields - set(f.outputs):
                 raise ModelError(f"MATERIAL {a}: {type(f).__name__} has no coefficient {law.coefficient!r} (and its "
                                  f"tangent) or no output field among {[getattr(i, 'name', i) for i in law.inputs]}")
+            law.curve._check(f"MATERIAL {a}, the law of {law.coefficient!r}")
         return {a: v for a, v in laws.items() if v}

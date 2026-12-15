@@ -52,6 +52,24 @@ class Curve:
     axes: tuple[np.ndarray, ...] = ()
     values: np.ndarray | None = None
 
+    def _check(self, where: str) -> None:
+        """Raise a ModelError for a curve that would give wrong values: no function nor points, an axis not strictly
+        increasing or of fewer than 2 points, values not of the axes' lengths or not finite."""
+        from .errors import ModelError
+        if self.function is not None:
+            return
+        if not self.axes or self.values is None:
+            raise ModelError(f"{where}: a curve is a function or points (axes and values)")
+        for axis in self.axes:
+            axis = np.asarray(axis, dtype=float)
+            if axis.ndim != 1 or len(axis) < 2 or not np.all(np.diff(axis) > 0) or not np.isfinite(axis).all():
+                raise ModelError(f"{where}: a curve's axis is a strictly increasing array of 2 points or more")
+        shape = tuple(len(axis) for axis in self.axes)
+        values = np.asarray(self.values, dtype=float)
+        if values.shape != shape or not np.isfinite(values).all():
+            raise ModelError(f"{where}: a curve's values are finite, of the axes' lengths {shape}, not "
+                             f"{values.shape}")
+
     def __call__(self, *x: Any) -> Any:
         """The curve at some inputs (numbers or arrays)."""
         if self.function is not None:

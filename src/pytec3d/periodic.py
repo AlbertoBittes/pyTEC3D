@@ -30,7 +30,7 @@ from ._logging import Log
 from ._mfem import mfem
 from .errors import ModelError
 from .model import Model
-from .selection import _positions
+from .selection import _positions, _vertices
 
 #: The log of the periodic boundaries.
 LOGGER = Log.get("pytec3d.periodic")
@@ -94,6 +94,13 @@ def _identify(model: Model, masters: np.ndarray, boundary: PeriodicBoundary, tol
     for _ in range(8):                     # a slave that is a master too: to the final master
         v2v = v2v[v2v]
     pairs = int(moved.sum())
+    rows = _vertices(mesh, "elements")   # (an element with two of its vertices identified: degenerate)
+    key = rows.rows.astype(np.int64) * len(x) + v2v[rows.indices]
+    twice = np.unique(rows.rows[np.setdiff1d(np.arange(len(key)), np.unique(key, return_index=True)[1])])
+    if twice.size:
+        raise ModelError(f"periodic boundary: {twice.size} element(s) touch both sides (e.g. element {int(twice[0])}): "
+                         "MFEM's periodicity needs one element at least between them - a finer mesh there, or "
+                         "elements on a rotation's axis not spanning the sector")
     periodic = mfem.Mesh.MakePeriodic(mesh, mfem.vector_int(v2v.tolist()))
     model.mesh = periodic
     LOGGER.info("Periodic boundary: %s master vertices, %s identified with their images (%s, tolerance %g).",

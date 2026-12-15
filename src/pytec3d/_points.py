@@ -79,7 +79,14 @@ class _Points:
                 key = (a, name)
                 if key not in self._at_x:
                     at = self._points_of[a]
-                    values = np.asarray(fn(self._X[at].copy()), dtype=float)
+                    try:
+                        values = np.asarray(fn(self._X[at].copy()), dtype=float)
+                    except Exception as error:
+                        raise ModelError(f"MATERIAL {a}: the function of {name!r}: {type(error).__name__}: "
+                                         f"{error}") from error
+                    if values.shape[1:] not in ((), (3,), (3, 3)) or values.shape[:1] != (len(at),):
+                        raise ModelError(f"MATERIAL {a}: the function of {name!r} gives (n,), (n, 3) or (n, 3, 3) for "
+                                         f"n = {len(at)} points, not {values.shape}")
                     self._at_x[key] = np.zeros((len(self._X), *values.shape[1:]))
                     self._at_x[key][at] = values
                 p[name] = self._at_x[key][idx]
