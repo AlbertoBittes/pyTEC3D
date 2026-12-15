@@ -175,3 +175,15 @@ def test_coil_box(window):
     window.run("view.coils = False")
     QtTest.QTest.qWait(20)
     assert not window.coils.isChecked()
+
+
+def test_what_is_applied_where(window):
+    """Each attribute and boundary attribute tells the fields of the loads and conditions on it (through its sets)."""
+    window.run("model = Model(mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))\n"
+               "model.add_set('all', [1])\nmodel.add_set('bottom', [1], boundary=True)\n"
+               "model.materials[1] = Material(Domain.STRANDED_CONDUCTOR, {'mur': np.eye(3)})\n"
+               "system = LinearSystem(model, AV(dim=2))\n"
+               "system.boundary_condition(Field.A, 'bottom', 0.0)\nsystem.body_load(Field.JS, 'all', 1.0)")
+    QtTest.QTest.qWait(50)
+    assert rows(window, "Attributes")[0][0] == "1  stranded conductor  JS"
+    assert [text for text, _, _ in rows(window, "Boundary attributes")] == ["1  A", "2", "3", "4"]

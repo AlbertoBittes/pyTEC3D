@@ -70,7 +70,8 @@ The inverted and the distorted elements, if any, have a row: a click selects the
 
    view.selection = model.select(indices=np.flatnonzero(quality(model.mesh) < 0.2))
 
-The attributes without a material say so (the right button gives them one). The selection has its own list: its number,
+The attributes without a material say so (the right button gives them one). Each attribute and boundary attribute tells the fields of
+the loads and conditions of the system on it (through its sets): a boundary without one has the natural condition. The selection has its own list: its number,
 its attributes and its extent.
 
 Selecting with the mouse

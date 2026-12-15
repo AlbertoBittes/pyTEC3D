@@ -195,10 +195,12 @@ class Window(QtWidgets.QMainWindow):
             elements = model.select()
             attributes = elements.attributes
             group = self._group("Attributes", [])
+            applied = self._applied(model)
             for k, a in enumerate(np.unique(attributes).tolist()):
                 material = model.materials.get(a)
                 text = f"{a}  no material" if material is None else \
                     f"{a}  {material.domain.name.lower().replace('_', ' ')}"
+                text += f"  {applied[False][a]}" if a in applied[False] else ""
                 item = QtWidgets.QTreeWidgetItem(group, [text, str(int((attributes == a).sum()))])
                 if material is None:
                     item.setForeground(0, QtGui.QColor("#b35c00"))
@@ -211,7 +213,8 @@ class Window(QtWidgets.QMainWindow):
                                    else QtCore.Qt.CheckState.Checked)
             self._group("Attribute sets", [(n, str(len(a)), ("set", n)) for n, a in model.sets().items()])
             boundary = model.select(kind="boundary").attributes
-            self._group("Boundary attributes", [(str(a), str(int((boundary == a).sum())), ("boundary", a))
+            self._group("Boundary attributes", [(f"{a}  {applied[True].get(a, '')}".rstrip(),
+                                                 str(int((boundary == a).sum())), ("boundary", a))
                                                 for a in np.unique(boundary).tolist()])
             self._group("Boundary attribute sets", [(n, str(len(a)), ("boundary set", n))
                                                     for n, a in model.sets(boundary=True).items()])
@@ -299,6 +302,23 @@ class Window(QtWidgets.QMainWindow):
                     and value.FESpace().GetNE() == mesh.GetNE():
                 rows.append((name, "", ("field", name)))
         return rows
+
+    def _applied(self, model: Any) -> dict[bool, dict[int, str]]:
+        """The fields of the loads and conditions of the system shown on each attribute (False) and boundary
+        attribute (True), through their sets."""
+        out: dict[bool, dict[int, list[str]]] = {False: {}, True: {}}
+        system = self.view.system
+        if system is None or system.model is not model:
+            return {False: {}, True: {}}
+        for table in ("boundary_conditions", "boundary_fluxes", "body_loads"):
+            for load in getattr(system, table):
+                boundary = table != "body_loads" and load.field not in system.instances
+                if isinstance(load.on, str) and load.on in model.sets(boundary):
+                    for a in model.sets(boundary)[load.on].tolist():
+                        names = out[boundary].setdefault(a, [])
+                        if load.field.name not in names:
+                            names.append(load.field.name)
+        return {k: {a: ", ".join(v) for a, v in d.items()} for k, d in out.items()}
 
     def _loads(self) -> list[tuple[str, str, Any]]:
         """The loads and conditions of the system shown, the set or the selection each is on."""
