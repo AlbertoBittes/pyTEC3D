@@ -120,7 +120,7 @@ class Formulation(ABC):
 
     @abstractmethod
     def __init__(self, order: int = 1) -> None:
-        self.order = int(order)
+        self.order = order
         self.t0, self.t0_walls = False, None
         self.constants = {"mu0": MU0}
         self.boundary_fluxes, self.vertex_loads, self.body_loads, self.dof_fields, self.outputs = {}, {}, {}, {}, {}

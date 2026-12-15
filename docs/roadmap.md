@@ -107,7 +107,8 @@ Mistakes are errors before MFEM sees them (MFEM aborts, which closes the viewer,
   gives other shapes, a law's curve points (axes strictly increasing, of 2 points or more; values finite, of the
   axes' lengths);
 * periodicity: an element touching both sides (MFEM's `MakePeriodic` aborts);
-* the selections and attributes: the kind, a predicate's length, the set names, attributes integers >= 1;
+* the selections and attributes: the kind, a predicate's length, `nearest`'s coordinates, the set names, attributes
+  integers >= 1;
 * the loads: a field the method does not take, a set or a selection where the other is expected, another model's
   selection, a set with attributes not in the mesh, a constant of other components, a function of other arguments or
   that numba cannot compile; a body load or flux that fails is taken off its list;
@@ -115,7 +116,10 @@ Mistakes are errors before MFEM sees them (MFEM aborts, which closes the viewer,
 * the circuit (at each step and harmonic solve): nodes off the ground, loops of voltage sources (static: and
   inductors), nodes fed only by current sources (static: and capacitors), nodes that are not two integers;
 * the times and frequencies: finite, frequencies >= 0;
-* `integrate`: a set name or a selection, an output field.
+* `integrate`: a set name or a selection, an output field; `write`: a folder that cannot be made (MFEM only warns);
+* the model changed after its system was made (the mesh refined or made periodic, an element's attribute, a
+  material's domain, a material removed): the system's next call (`adapt` makes it again; a property changed is
+  taken at the next step).
 
 ### Conditions and loads
 

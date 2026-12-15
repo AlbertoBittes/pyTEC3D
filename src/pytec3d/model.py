@@ -164,9 +164,10 @@ class Model:
         elif nearest is not None:
             def rule(m: Model) -> np.ndarray:
                 x = _positions(m.mesh, kind)
-                p = np.zeros(x.shape[1])
-                q = np.asarray(nearest, dtype=float).reshape(-1)[: len(p)]
-                p[: len(q)] = q
+                p = np.asarray(nearest, dtype=float).reshape(-1)
+                if p.shape != (x.shape[1],):
+                    raise ModelError(f"select: nearest is a point of {x.shape[1]} coordinates (the space dimension), "
+                                     f"not {p.size}")
                 d = np.linalg.norm(x - p, axis=1) if len(x) else np.zeros(0)
                 k = int(np.argmin(d)) if d.size else -1
                 best = m.comm.allgather(float(d[k]) if k >= 0 else np.inf)

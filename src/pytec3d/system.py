@@ -68,6 +68,7 @@ import functools
 import inspect
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -119,6 +120,8 @@ def _raising(method: Any) -> Any:
         set_threads(getattr(self, "threads", kwargs.get("threads", 1)))   # (the system's, at each call)
         if _caught is not None:
             return method(self, *args, **kwargs)
+        if method.__name__ != "__init__":
+            self._check_model(method.__name__)
         caught, previous = [], sys.unraisablehook
 
         def hook(u: Any) -> None:
@@ -383,6 +386,23 @@ class LinearSystem(_Points, _Blocks, _Kernel):
                           for n, fes in self.spaces.items())
         LOGGER.info("System %s, order %d, on %d rank(s): %s; %d dense unknown(s); set up in %.2f s.", type(f).__name__,
                     self.order, comm.size, sizes, self._n_dense, time.perf_counter() - start)
+        self._built = (mesh, model._version["elements"], model._version["vertices"], np.copy(model._attributes),
+                       {a for a in self._attributes if a in model.materials})
+
+    def _check_model(self, method: str) -> None:
+        """Raise a ModelError if the model changed since this system was made: the mesh refined, made periodic or
+        replaced, an element's attribute or an attribute's domain changed (the spaces, the coefficients and the
+        stranded coils' directions are the model's at :meth:`__init__`). Collective."""
+        m, (mesh, elements, vertices, attributes, given) = self.model, self._built
+        changed = (m.mesh is not mesh or m._version["elements"] != elements or m._version["vertices"] != vertices
+                   or not np.array_equal(m._attributes, attributes)
+                   or given != {a for a in self._attributes if a in m.materials}
+                   or any(Domain(getattr(m.materials.get(a), "domain", Domain.NON_CONDUCTING)) != d
+                          for a, d in self._domain.items()))
+        if m.comm.allreduce(int(changed)):
+            raise ModelError(f"{method}: the model changed after the system was made (the mesh refined or made "
+                             "periodic, an attribute set, a material's domain changed or a material removed): make the "
+                             "system again (System.adapt refines and makes it again)")
 
     @_raising
     def assemble(self) -> dict[tuple, Any]:
@@ -431,6 +451,15 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         cells refined to the order). Collective."""
         dc = self._collections.get(name)
         if dc is None:
+            error = None
+            if self.model.comm.rank == 0:   # (MFEM only warns when it cannot make the folder)
+                try:
+                    (Path(directory) / name).mkdir(parents=True, exist_ok=True)
+                except OSError as e:
+                    error = f"write: {Path(directory) / name}: {e}"
+            error = self.model.comm.bcast(error, root=0)
+            if error:
+                raise ModelError(error)
             dc = self._collections[name] = mfem.ParaViewDataCollection(name, self.model.mesh)
             dc.SetPrefixPath(directory)
             dc.SetLevelsOfDetail(max(1, self.order))

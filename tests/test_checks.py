@@ -57,6 +57,10 @@ def test_files(tmp_path):
     COMM.Barrier()
     with pytest.raises(ModelError, match="Model.write"):
         model.write(folder / "file" / "square.mesh")   # (a file where the folder would be)
+    s = system(model)
+    s.step(1.0, static=True)
+    with pytest.raises(ModelError, match="write: "):
+        s.write("out", str(folder / "file"))   # (MFEM only warns)
 
 
 def test_settings():
@@ -66,7 +70,7 @@ def test_settings():
         LinearSystem(cube, AV(dim=2))
     with pytest.raises(ModelError, match=r"AV\(dim=3\) on a 2D mesh"):
         LinearSystem(square(), AV(dim=3))
-    for order in (0, -1):
+    for order in (0, -1, 1.5):
         with pytest.raises(ModelError, match="order is an integer >= 1"):
             LinearSystem(square(), AV(dim=2, order=order))
     for lz in (0.0, -1.0, np.inf):
@@ -74,6 +78,8 @@ def test_settings():
             LinearSystem(square(), AV(dim=2), lz=lz)
     with pytest.raises(ModelError, match="threads"):
         LinearSystem(square(), AV(dim=2), threads=0)
+    with pytest.raises(ModelError, match="nearest is a point of 2 coordinates"):
+        len(square().select(nearest=(0.0, 0.0, 0.0)))
 
 
 def test_materials():
@@ -242,3 +248,24 @@ def test_integrate_on_a_set():
     assert s.integrate(Field.B, "all") == pytest.approx(s.integrate(Field.B, s.model.select(attribute="all")))
     with pytest.raises(ModelError, match="integrate: A is not an output field"):
         s.integrate(Field.A)
+
+
+@pytest.mark.parametrize("change", ["refine", "attribute", "domain", "removed"])
+def test_a_model_changed_after_its_system(change):
+    """The mesh refined, an attribute set, a material's domain changed or a material removed after the system was made:
+    told at its next call (MFEM would abort or the coefficients be the old ones); a property changed: taken."""
+    s = system()
+    s.body_load(Field.JS, "all", 1.0)
+    model = s.model
+    model.materials[1].properties["mur"] = 2 * np.eye(3)
+    s.step(1.0, static=True)
+    if change == "refine":
+        model.refine()
+    elif change == "attribute":
+        model.set_attribute(model.select(where=lambda p: p[:, 0] < 0.5), 2)
+    elif change == "domain":
+        model.materials[1].domain = Domain.SOFT_MAGNETIC
+    else:
+        del model.materials[1]
+    with pytest.raises(ModelError, match="the model changed after the system was made"):
+        s.step(2.0, static=True)
