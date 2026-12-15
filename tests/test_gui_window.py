@@ -29,6 +29,7 @@ COIL = ('{"mur": np.eye(3), "turns": 10.0, "symmetry": 1.0, "T": [0.0, 0.0, 1.0]
 @pytest.fixture
 def window(tmp_path, monkeypatch):
     monkeypatch.setattr(gui, "SESSION", tmp_path / "session.py")
+    monkeypatch.setattr(gui, "RECENT", tmp_path / "recent.txt")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     w = gui.Window()
     w.show()
@@ -125,6 +126,9 @@ def test_open_a_script(window, tmp_path):
     window.open(str(script))
     QtTest.QTest.qWait(50)
     assert window.names["here"] == tmp_path and window.view.model is window.names["plate"]
+    assert window.recent() == [script.resolve().as_posix()]   # (the files opened last)
+    script.unlink()
+    assert window.recent() == []
 
 
 def rows(window, title):

@@ -29,6 +29,8 @@ KINDS = {"Elements": "elements", "Boundary elements": "boundary", "Vertices": "v
          "Boundary attributes": "boundary attribute"}
 #: The lines of the last session.
 SESSION = Path.home() / ".cache" / "pytec3d" / "session.py"
+#: The files opened last, one per line, the latest first.
+RECENT = Path.home() / ".cache" / "pytec3d" / "recent.txt"
 #: Elements below this scaled Jacobian are listed as distorted.
 DISTORTED = 0.2
 #: The names given to the new objects.
@@ -377,8 +379,10 @@ class Window(QtWidgets.QMainWindow):
         """The whole public API: the classes, and the methods of the objects shown."""
         bar = self.menuBar()
         file = bar.addMenu("File")
-        file.addAction("Open...", self._open)
-        file.addAction("Save script...", self._save)
+        file.addAction("Open...", QtGui.QKeySequence.StandardKey.Open, self._open)
+        recent = file.addMenu("Recent")
+        recent.aboutToShow.connect(lambda: self._recent_menu(recent))
+        file.addAction("Save script...", QtGui.QKeySequence.StandardKey.Save, self._save)
         file.addAction("Picture...", self._picture)
         file.addSeparator()
         for name in ("set_log_level", "set_log_file"):
@@ -551,6 +555,7 @@ class Window(QtWidgets.QMainWindow):
         button("Picture...").triggered.connect(self._picture)
         bar.addSeparator()
         line("Replot", "view.replot()")
+        bar.actions()[-1].setShortcut(QtGui.QKeySequence("F5"))
         self.automatic = QtWidgets.QCheckBox("auto")
         self.automatic.setToolTip("Replot after each line of the console")
         self.automatic.setChecked(True)
@@ -568,6 +573,10 @@ class Window(QtWidgets.QMainWindow):
         line("Show only", "view.hidden = ~view.selection", "Hide the other elements")
         line("Show all", "view.hidden = None")
         line("Deselect", "view.selection = None")
+        for key, code in (("F", "view.fit()"), ("Esc", "view.selection = None")):   # (on the view: not the console's)
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), self.canvas)
+            shortcut.setContext(QtCore.Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda c=code: self.run(c))
 
         self.addToolBarBreak()
         bar = self.addToolBar("Field")
@@ -646,9 +655,24 @@ class Window(QtWidgets.QMainWindow):
         if path:
             self.open(path)
 
+    def _recent_menu(self, menu: QtWidgets.QMenu) -> None:
+        menu.clear()
+        for path in self.recent():
+            menu.addAction(path, lambda p=path: self.open(p))
+        if menu.isEmpty():
+            menu.addAction("(none)").setEnabled(False)
+
+    @staticmethod
+    def recent() -> list[str]:
+        """The files opened last that still exist, the latest first."""
+        lines = RECENT.read_text(encoding="utf-8").splitlines() if RECENT.is_file() else []
+        return [p for p in dict.fromkeys(lines) if Path(p).is_file()][:10]
+
     def open(self, path: str) -> None:
         """Open a mesh as ``model``, or run a script in the console."""
         path = Path(path).resolve().as_posix()
+        RECENT.parent.mkdir(parents=True, exist_ok=True)
+        RECENT.write_text("\n".join([path, *self.recent()][:10]) + "\n", encoding="utf-8")
         if path.endswith(".py"):
             self.view.model = self.view.system = None
             self.run(f'__file__ = "{path}"\nexec(open(__file__, encoding="utf-8").read())')
