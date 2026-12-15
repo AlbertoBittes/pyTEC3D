@@ -306,6 +306,11 @@ Features:
    coil_3D_avoltemf_edge_prisms and _prism21 skipped); anti-periodicity (missing on main too).
 4. From main, not now: restart and solver states.
 5. Viewer: several ranks.
+6. **Plasma equilibrium and evolution** (main's `algorithm.py`, VTK arrays), MFEM's way, after the solver and the
+   viewer are solid: the plasma current density a function (a coefficient of the flux), the control coils' currents
+   functions; in 3D the vacuum chamber of a 2D section as boundary elements (a thin conducting shell); the halo
+   currents as boundary fluxes (vertex loads are not complete at high order); AV at any order, stranded coils, every
+   feature of the system.
 
 Left out by decision:
 
@@ -320,4 +325,4 @@ Left out by decision:
 * **Partial assembly**: the cost of order 3 and above is that of its many DOFs; AMS keeps its iterations up to order 4
   (11-15 on hexahedra, 14-20 on tetrahedra), so nothing is wrong with the solver. MFEM's LOR-AMS gives the same
   iterations on hexahedra and crashes on tetrahedra.
-* The plasma equilibrium / evolution and the ITER suite.
+* The ITER suite.
