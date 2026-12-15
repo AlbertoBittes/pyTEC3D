@@ -85,7 +85,8 @@ class Window(QtWidgets.QMainWindow):
         #: The lines that ran without an error.
         self.lines: list[str] = []
         self.shell.events.register("post_run_cell", self._ran)
-        replot = self.view.replot
+        replot = self._replot = self.view.replot   # (after a line: no events processed - the console's own reply
+                                                   # would come back into it while it runs: a crash in qtconsole)
 
         def live() -> None:   # (from a loop of steps: drawn at once)
             replot()
@@ -120,7 +121,7 @@ class Window(QtWidgets.QMainWindow):
             QtCore.QTimer.singleShot(0, lambda: self.run(line))
             return
         if self.automatic.isChecked():
-            self._try(self.view.replot)
+            self._try(self._replot)
         self._refresh()
 
     def _follow(self) -> str:
@@ -675,9 +676,9 @@ class Window(QtWidgets.QMainWindow):
         RECENT.write_text("\n".join([path, *self.recent()][:10]) + "\n", encoding="utf-8")
         if path.endswith(".py"):
             self.view.model = self.view.system = None
-            self.run(f'__file__ = "{path}"\nexec(open(__file__, encoding="utf-8").read())')
+            self.run(f'__file__ = {path!r}\nexec(open(__file__, encoding="utf-8").read())')
         else:
-            self.run(f'model = Model.read("{path}")\nview.model = model\nview.system = None')
+            self.run(f'model = Model.read({path!r})\nview.model = model\nview.system = None')
 
     def _save(self) -> None:
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save the lines of the console", "session.py",
@@ -693,7 +694,7 @@ class Window(QtWidgets.QMainWindow):
     def _picture(self) -> None:
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save the view", "view.png", "Picture (*.png)")
         if path:
-            self.run(f'view.snapshot("{Path(path).as_posix()}")')
+            self.run(f'view.snapshot({Path(path).as_posix()!r})')
 
     # ---- picking -----------------------------------------------------------------------------------------------------
 
