@@ -99,8 +99,11 @@ The public API:
 Mistakes are errors before MFEM sees them (MFEM aborts, which closes the viewer, or gives wrong results;
 `tests/test_checks.py`):
 
-* the files: a format MFEM does not read, a Gmsh version other than 2.2 / 4.1; `write` into a folder made, the file
-  checked;
+* the files: a format MFEM does not read, a Gmsh version other than 2.2 / 4.1, VTK cell types MFEM's reader aborts on
+  (the serendipity quad8, hex20, wedge15, pyramid13: legacy and XML files, any encoding); `write` into a folder made,
+  the file checked;
+* the mesh: inverted elements (a Jacobian determinant not positive anywhere: MFEM integrates |det J| without a word),
+  e.g. VTK wedges whose vertices 0, 1, 2 turn towards 3, 4, 5;
 * the settings: the formulation's dimension against the mesh's, the order, `lz`, the threads;
 * the materials: none for an attribute, a property not finite or of a shape other than a number, a 3-vector or a
   3 x 3 tensor (one shape per property over the attributes), a property function that raises (named by material) or
@@ -113,11 +116,13 @@ Mistakes are errors before MFEM sees them (MFEM aborts, which closes the viewer,
   selection, a set with attributes not in the mesh, a constant of other components, a function of other arguments or
   that numba cannot compile; a body load or flux that fails is taken off its list;
 * the solves: a right-hand side or a preconditioned residual not finite; a NaN residual hints at a singular system;
+  a Krylov solve that reports convergence is checked by its true residual (solved on, then an error);
 * the circuit (at each step and harmonic solve): nodes off the ground, loops of voltage sources (static: and
   inductors), nodes fed only by current sources (static: and capacitors), nodes that are not two integers; a source
   that is not a number or not finite at a step (named, with the time); `values` of a system of another circuit;
 * a stranded coil's T zero;
-* the times and frequencies: finite, frequencies >= 0;
+* the times and frequencies: finite, frequencies >= 0; a static step (or a harmonic at 0) of a time-integrated
+  formulation with a circuit (its currents are rates: zero, against its sources and resistors);
 * `integrate`: a set name or a selection, an output field; `write`: a folder that cannot be made (MFEM only warns);
 * the model changed after its system was made (the mesh refined or made periodic, an element's attribute, a
   material's domain, a material removed, a circuit's branch added or changed): the system's next call (`adapt` makes it again; a property changed is
@@ -167,6 +172,15 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
   `HypreADS` (3D), H1 / L2 `HypreBoomerAMG`, the dense block `DenseMatrixInverse` (rank 0).
   - One field: CG.
   - Several: FGMRES with `BlockLowerTriangularPreconditioner`.
+  - hypre's AMS on a singular problem breaks down on first-order tetrahedra without a Dirichlet face (NaN, or huge
+    values that stagnate): the solve is made again with AMS on A + eps M (eps = 1e-3 sum diag A / sum diag M; 1e-4
+    stagnates on finer second-order tetrahedra), the operator itself unchanged; T0's curl-curl solve likewise.
+  - The tolerance is relative to max(||b||, ||r0||) on the free rows (a start already near the solution: no target
+    below the rounding).
+  - The harmonic's preconditioner is built on the matrix with its fixed rows and columns eliminated (it was not: wrong
+    harmonic fields with fixed values).
+  - A static step of a time-integrated formulation fixes its unknowns that have only rates (no K row: V, the
+    integrated currents) at their values.
 * Newton is our own loop:
   - guarded extrapolated start;
   - inexact inner solves;
@@ -227,7 +241,15 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
 
 * Logging as on main (`PYTEC3D_LOG_LEVEL`, `set_log_level`); `set_log_file(path)` also writes it to a file with
   the run's wall time and warning / error counts at exit.
-* Tests: `tests/`, serial and 2 ranks.
+* Tests: `tests/`, serial and 2 ranks. `tests/test_sweep.py` sweeps the features (196 cases, about a minute): every
+  formulation with each of its loads (Js, a coil fixed or in a circuit by a voltage or current source, a 2D
+  circuit-coupled conductor by AMPS or V, eddy currents, a magnet, nonlinear iron) in each mode (static, transient,
+  harmonic), the cell kinds (hexahedra, tetrahedra, wedges, pyramids, a hexahedra | pyramids | wedges mesh, curved
+  hexahedra; quadrilaterals, triangles, quadrilaterals | triangles) and orders 1 and 2 taken in turn; a magnet's B.H
+  integrates to zero. Wider sweeps (mesh files of every VTK cell type and geometry order, 3570 cases) found the checks
+  above; they live outside the repository.
+* Mesh positions: a curved mesh's vertices from its nodes (MFEM keeps the vertex array of before a `Transform`): the
+  selections, the AMS coordinates, the viewer.
 * Docs: user manual and theory manual on the current API; the formulations page generated.
 * conda recipe: Linux + Windows, both tested by the workflow (serial and 2 ranks).
 * Benchmarks (pyTEC3D_APDL_benchmarks, branch pymfem-api): simple suite 26/26 and formulations suite 28/28 (with
