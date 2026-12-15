@@ -49,6 +49,8 @@ _SHAPE_NAMES = {"scalar": "a number", "vector": "a number or 3 numbers", "tensor
 #: Keys of a row of the element_types section.
 _ELEMENT_TYPE_KEYS = {"element_type", "option1", "option2", "option3"}
 _CP_ARRAY = meshes.COUPLING_ARRAY
+#: VTK's linear cells: vertex, line, triangle, quad, tetra, hexahedron, wedge, pyramid.
+_LINEAR_CELL_TYPES = frozenset({1, 3, 5, 9, 10, 12, 13, 14})
 
 
 def _is_real(value: Any) -> TypeGuard[float]:
@@ -518,7 +520,7 @@ class _ModelChecker:
                         f" {type_name}: {supported}."
                     )
             if element_type is not None and domain is not None and order in (1, 2) and axisymmetric in (0, 1):
-                resolved[type_id] = {"element_type": element_type, "axisymmetric": int(axisymmetric)}
+                resolved[type_id] = {"element_type": element_type, "axisymmetric": int(axisymmetric), "order": order}
 
         # Types that cannot run second order ("second_order": false in the library, e.g. T-phi: its PHI gradients must
         # lie in the first-order Nedelec space of T and Hs, the Whitney pair).
@@ -576,6 +578,18 @@ class _ModelChecker:
                     self.problems.append(f"element_types[{type_id}]: 3D cells need a 3D element type, got {name!r}.")
                 if spec["axisymmetric"] != 0:
                     self.problems.append(f"element_types[{type_id}]: option3 (axisymmetric) must be 0 for 3D cells.")
+        # Linear cells (no midside points): libMesh has no second-order and no edge (NEDELEC_ONE) element on them
+        linear = np.isin(meshes.cell_types(self.mesh), list(_LINEAR_CELL_TYPES))
+        library = element_library.element_types()
+        for type_id in active:
+            spec = resolved[type_id]
+            name = self.element_type_names[spec["element_type"]]
+            fields = library.get(name, {}).get("dof_fields", {}).values()
+            edge = any(f.get("finite_elements") == "NEDELEC_ONE" for f in fields)
+            if (edge or spec["order"] == 2) and np.any(linear & (self.type_ids == type_id)):
+                need = f"the edge elements of {name} need" if edge else "option2 (FE order) 2 needs"
+                self.problems.append(f"element_types[{type_id}]: {need} quadratic cells (with midside points);"
+                                     f" {int(np.sum(linear & (self.type_ids == type_id)))} cell(s) are linear.")
 
     def dof_couplings(self) -> None:
         """Each coupling a non-empty list of DOF fields; every CP id of the mesh defined."""

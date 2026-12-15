@@ -186,3 +186,23 @@ def test_superposition(formulation):
                 s.step(t)
             results.append(s.profile("B", 1))
     close(results[0] + 2 * results[1], results[2], 1e-9)
+
+
+@pytest.mark.parametrize("formulation, order, message", [
+    ("AVA3D_nodal", 1, None), ("AVA3D_nodal", 2, "option2 \\(FE order\\) 2 needs quadratic cells"),
+    ("AVA3D_edge", 1, "the edge elements of AVA3D_edge need quadratic cells"),
+    ("TPHI2D_edge", 1, "the edge elements of TPHI2D_edge need quadratic cells")])
+def test_linear_cells(monkeypatch, formulation, order, message):
+    """Linear cells: first-order Lagrange only; second order and the edge elements (libMesh has none on them) told by
+    the validation."""
+    import functools
+
+    from grids import box
+
+    from pytec3d.errors import ValidationError
+    monkeypatch.setattr(slab, "box", functools.partial(box, linear=True))
+    if message is None:
+        slab.build(formulation, order=order)
+        return
+    with pytest.raises(ValidationError, match=message):
+        slab.build(formulation, order=order)
