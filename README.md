@@ -7,6 +7,8 @@ reduced scalar potential with its source field (`PHI3D_nodal`), and the T-phi (H
 axisymmetric (`TPHI3D_edge`, `TPHI2D_edge`: cuts, fixed-T coils, superconductor power laws with Jc(B)); nonlinear
 laws (B-H curves, power laws) solved by Newton.
 
+Documentation: <https://pytec3d.readthedocs.io/en/latest/>
+
 ## Supported platforms
 
 - Linux and Windows (x86_64), through the conda packages
@@ -54,8 +56,8 @@ And around them:
 ## Installation (conda, Linux and Windows)
 
 ```bash
-conda create -n pytec3d -c <channel> -c conda-forge python=3.12 pytec3d   # API + solver + MPI
-conda install -c <channel> -c conda-forge pytec3d-base                     # or the Python API alone
+conda create -n pytec3d -c bitteal -c conda-forge python=3.12 pytec3d   # API + solver + MPI
+conda install -c bitteal -c conda-forge pytec3d-base                     # or the Python API alone
 ```
 
 The Python API alone also installs with pip, from the root of the repository: `pip install ./element_library ./python`.

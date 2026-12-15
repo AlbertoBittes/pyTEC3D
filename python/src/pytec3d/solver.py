@@ -103,7 +103,7 @@ def _backend() -> ModuleType:
     except ImportError as exc:
         raise ImportError(
             f"Could not import the C++ solver module '{BACKEND_MODULE}' (distribution pytec3d-solver): build and "
-            "install it first: conda install -c <channel> -c conda-forge pytec3d-solver."
+            "install it first: conda install -c bitteal -c conda-forge pytec3d-solver."
         ) from exc
     found = getattr(module, "INTERFACE_VERSION", None)
     if found != SOLVER_INTERFACE_VERSION:

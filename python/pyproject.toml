@@ -2,7 +2,7 @@
 #
 # Pure Python. The solver is the separate distribution pytec3d-solver (../solver), imported when a model is loaded:
 # without it, everything works except loading a model into a solver. Installation:
-#   conda install -c <channel> -c conda-forge pytec3d        API + solver + MPI (conda/recipe.yaml)
+#   conda install -c bitteal -c conda-forge pytec3d        API + solver + MPI (conda/recipe.yaml)
 #   pip install ./element_library ./python                   the API alone (from the root of the repository)
 # Python 3.12 only, the Python of ParaView, which runs the API in its plugin and console.
 [build-system]

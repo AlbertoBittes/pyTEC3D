@@ -18,12 +18,12 @@ Conda packages
 --------------
 
 The simplest installation, on Linux (x86_64) and Windows (x86_64): the conda packages, built by the GitHub workflow
-``.github/workflows/conda.yml`` from ``conda/recipe.yaml``, and published on the channel of the project with
+``.github/workflows/conda.yml`` from ``conda/recipe.yaml``, and published on the anaconda.org channel ``bitteal`` with
 `conda-forge <https://conda-forge.org/>`_ for the dependencies:
 
 .. code-block:: bash
 
-   conda create -n pytec3d -c <channel> -c conda-forge python=3.12 pytec3d
+   conda create -n pytec3d -c bitteal -c conda-forge python=3.12 pytec3d
    conda activate pytec3d
 
 .. list-table::
@@ -173,7 +173,7 @@ Troubleshooting
 
 ``ImportError: Could not import the C++ solver module 'pytec3d_solver.pytec3d_solver'``
    The solver (package ``pytec3d-solver``) is not installed in the active environment:
-   ``conda install -c <channel> -c conda-forge pytec3d-solver``, or ``pytec3d`` for everything. Without it, everything
+   ``conda install -c bitteal -c conda-forge pytec3d-solver``, or ``pytec3d`` for everything. Without it, everything
    works except loading a model into a solver.
 
 ``ImportError: ... has interface version N, this pytec3d needs M``
