@@ -9,7 +9,13 @@ from vtkmodules.vtkCommonDataModel import (
     VTK_QUAD,
     VTK_QUADRATIC_HEXAHEDRON,
     VTK_QUADRATIC_QUAD,
+    VTK_QUADRATIC_TETRA,
+    VTK_QUADRATIC_TRIANGLE,
+    VTK_QUADRATIC_WEDGE,
+    VTK_TETRA,
+    VTK_TRIANGLE,
     VTK_TRIQUADRATIC_HEXAHEDRON,
+    VTK_WEDGE,
     vtkCellArray,
     vtkUnstructuredGrid,
 )
@@ -31,17 +37,19 @@ def grid_of(points, cell_type, cells):
     return grid
 
 
-def _block(shape, corners, edges, size):
-    """Points on a lattice of 2 n + 1 per direction, and the connectivity of the cells from lattice offsets."""
+def _block(shape, corners, edges, size=None):
+    """Points on a lattice of 2 n + 1 per direction, and the connectivity of the cells from lattice offsets (corners +
+    edges: one cell per cube; corners an array (cells, points, dim) and size in place of edges: several)."""
+    offsets = np.array(corners + edges)[np.newaxis] if size is not None else np.asarray(corners)
+    size = edges if size is None else size
     lattice = [2 * n + 1 for n in shape]
     axes = [np.linspace(-size, size, m) for m in lattice]
     mesh = np.meshgrid(*axes, indexing="ij")
     xyz = np.zeros((mesh[0].size, 3))
     for k, values in enumerate(mesh):
         xyz[:, k] = values.ravel()
-    offsets = np.array(corners + edges)
     origin = np.stack([m.ravel() for m in np.meshgrid(*[2 * np.arange(n) for n in shape], indexing="ij")], axis=1)
-    index = origin[:, np.newaxis, :] + offsets[np.newaxis, :, :]
+    index = (origin[:, np.newaxis, np.newaxis, :] + offsets[np.newaxis]).reshape(-1, offsets.shape[1], len(shape))
     flat = np.ravel_multi_index(tuple(index[..., k] for k in range(len(shape))), lattice)
     used, inverse = np.unique(flat, return_inverse=True)
     return xyz[used], inverse.reshape(flat.shape)
@@ -84,20 +92,42 @@ def hex27(n, size=1.0):
     return grid_of(points, VTK_TRIQUADRATIC_HEXAHEDRON, cells)
 
 
-def box(*axes, linear=False):
-    """Second-order (``linear``: first-order) quadrilaterals or hexahedra on the product of the corner coordinates of
-    each axis."""
+#: Per kind: the VTK types (linear, quadratic), the corners of its cells in a cube of lattice offsets 0 / 2, and the
+#: corner pairs of its edges (VTK's order of the midside points).
+KINDS = {
+    "quad": ((VTK_QUAD, VTK_QUADRATIC_QUAD), [[(0, 0), (2, 0), (2, 2), (0, 2)]], [(0, 1), (1, 2), (2, 3), (3, 0)]),
+    "tri": ((VTK_TRIANGLE, VTK_QUADRATIC_TRIANGLE), [[(0, 0), (2, 0), (2, 2)], [(0, 0), (2, 2), (0, 2)]],
+            [(0, 1), (1, 2), (2, 0)]),
+    "hex": ((VTK_HEXAHEDRON, VTK_QUADRATIC_HEXAHEDRON),
+            [[(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 2), (2, 0, 2), (2, 2, 2), (0, 2, 2)]],
+            [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]),
+    "tet": ((VTK_TETRA, VTK_QUADRATIC_TETRA),   # (Kuhn's 6 tetrahedra along the diagonal 0 - 6)
+            [[(0, 0, 0), a, b, (2, 2, 2)] for a, b in [((2, 0, 0), (2, 2, 0)), ((2, 0, 0), (2, 0, 2)),
+                                                       ((0, 2, 0), (2, 2, 0)), ((0, 2, 0), (0, 2, 2)),
+                                                       ((0, 0, 2), (2, 0, 2)), ((0, 0, 2), (0, 2, 2))]],
+            [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)]),
+    "wedge": ((VTK_WEDGE, VTK_QUADRATIC_WEDGE),   # (2 per cube, along z)
+              [[(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 0, 2), (2, 0, 2), (2, 2, 2)],
+               [(0, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 2), (2, 2, 2), (0, 2, 2)]],
+              [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)]),
+}
+
+
+def box(*axes, linear=False, kind=None):
+    """Second-order (``linear``: first-order) cells on the product of the corner coordinates of each axis: ``kind``
+    (KINDS) quadrilaterals or hexahedra by default; each cube split into triangles, tetrahedra or wedges, their
+    midside points on the same lattice."""
     shape = tuple(len(a) - 1 for a in axes)
-    if len(shape) == 2:
-        edges = [] if linear else [(1, 0), (2, 1), (1, 2), (0, 1)]
-        points, cells = _block(shape, [(0, 0), (2, 0), (2, 2), (0, 2)], edges, 1.0)
-        cell_type = VTK_QUAD if linear else VTK_QUADRATIC_QUAD
-    else:
-        corners = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 2), (2, 0, 2), (2, 2, 2), (0, 2, 2)]
-        edges = [] if linear else [(1, 0, 0), (2, 1, 0), (1, 2, 0), (0, 1, 0), (1, 0, 2), (2, 1, 2), (1, 2, 2),
-                                   (0, 1, 2), (0, 0, 1), (2, 0, 1), (2, 2, 1), (0, 2, 1)]
-        points, cells = _block(shape, corners, edges, 1.0)
-        cell_type = VTK_HEXAHEDRON if linear else VTK_QUADRATIC_HEXAHEDRON
+    types, corners, edges = KINDS[kind or ("quad" if len(shape) == 2 else "hex")]
+    corners = np.array(corners)
+    for c in corners:   # (VTK's orientation: positive volume; a wedge's 0, 1, 2 turned away from 3, 4, 5)
+        e = c[1:len(shape) + 1] - c[0]
+        if len(c) in (3, 4) and np.linalg.det(e) < 0 or len(c) == 6 and np.dot(np.cross(*e[:2]), c[3] - c[0]) > 0:
+            c[[1, 2]] = c[[2, 1]]
+            if len(c) == 6:
+                c[[4, 5]] = c[[5, 4]]
+    offsets = corners if linear else np.concatenate([corners, corners[:, edges].sum(axis=2) // 2], axis=1)
+    points, cells = _block(shape, offsets, 1.0)
     for k, (axis, n) in enumerate(zip(axes, shape, strict=True)):
         points[:, k] = np.interp(0.5 * (points[:, k] + 1.0) * n, np.arange(n + 1), axis)
-    return grid_of(points, cell_type, cells)
+    return grid_of(points, types[0 if linear else 1], cells)
