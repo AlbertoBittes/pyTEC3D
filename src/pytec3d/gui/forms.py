@@ -92,17 +92,22 @@ def suggestions(parameter: inspect.Parameter, owner: Any, method: str, names: di
     return out
 
 
-def expression(parameter: inspect.Parameter, text: str) -> str:
-    """The Python expression of what is typed: a string argument needs no quotes."""
+def expression(parameter: inspect.Parameter, text: str, names: dict[str, Any] | None = None) -> str:
+    """The Python expression of what is typed: a string argument needs no quotes; an argument that is a string or an
+    object of the API (``Selection | str``) takes the console's objects as they are (``view.selection``)."""
     text = text.strip()
     words = re.findall(r"\w+", str(parameter.annotation))
+    head = re.match(r"[A-Za-z_]\w*", text)
+    if any(w in PUBLIC for w in words) and head and head.group() in (names or {}):
+        return text
     if "str" in words and "dict" not in words and "Callable" not in words and text != "None" \
             and text[:1] not in ("'", '"', "("):
         return '"' + text.replace("\\", "/") + '"'
     return text
 
 
-def call(target: str, function: Callable[..., Any], values: dict[str, str], result: str = "") -> str:
+def call(target: str, function: Callable[..., Any], values: dict[str, str], result: str = "",
+         names: dict[str, Any] | None = None) -> str:
     """The line calling a function: the arguments given (required ones by position, the others by name).
 
     Raises:
@@ -116,7 +121,7 @@ def call(target: str, function: Callable[..., Any], values: dict[str, str], resu
                 raise ValueError(f"{p.name}: required")
             positional = False
             continue
-        e = expression(p, text)
+        e = expression(p, text, names)
         positional &= p.default is p.empty
         arguments.append(e if positional else f"{p.name}={e}")
     return (f"{result} = " if result else "") + f"{target}({', '.join(arguments)})"
@@ -200,7 +205,7 @@ class Form(QtWidgets.QDialog):
     def code(self) -> str:
         """The line."""
         return call(self.target, self.function, {n: b.currentText() for n, b in self.boxes.items()},
-                    self.result_.text().strip())
+                    self.result_.text().strip(), self.window_.names)
 
     def _changed(self) -> None:
         try:

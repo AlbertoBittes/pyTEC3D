@@ -187,3 +187,18 @@ def test_what_is_applied_where(window):
     QtTest.QTest.qWait(50)
     assert rows(window, "Attributes")[0][0] == "1  stranded conductor  JS"
     assert [text for text, _, _ in rows(window, "Boundary attributes")] == ["1  A", "2", "3", "4"]
+
+
+def test_string_or_object_arguments():
+    """A string argument is quoted; one that is a string or an object (Selection | str) takes the console's objects
+    as they are, other text as a string."""
+    import inspect
+
+    from pytec3d.selection import Selection
+
+    def f(on: Selection | str | None = None, name: str = "") -> None: ...
+    on, name = inspect.signature(f).parameters.values()
+    names = {"view": object(), "air": object()}
+    assert forms.expression(on, "view.selection", names) == "view.selection"
+    assert forms.expression(on, "coils", names) == '"coils"'
+    assert forms.expression(name, "air", names) == '"air"'   # (a string only: a name of the console too)
