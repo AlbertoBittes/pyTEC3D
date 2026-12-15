@@ -179,6 +179,14 @@ class LinearSystem:
         #: MFEM objects the forms refer to (PyMFEM does not keep them alive).
         self._kept: list[Any] = []
         self._markers: dict[tuple, Any] = {}   # (the attribute markers by attributes: _kept_marker)
+        self._gradients: dict[tuple, tuple] = {}   # (the discrete gradients by field and order: _gradient)
+        self._edge_mass: dict[Any, Any] = {}   # (the edge fields' mass matrices: _kernel)
+        # the solves' state: Newton's Q = C(x) x and its rate, the largest residual of the analysis, the halving depth,
+        # the step's Newton text (the log), the harmonic phasors; L2 spaces of order 0 made on demand
+        self._q = self._dq = self._qx = None
+        self._max_residual, self._depth, self._newton_text = 0.0, 0, ""
+        self._phasor: tuple | None = None
+        self._l2_0 = self._l2 = None
 
         # ---- the blocks: the spaces of the mesh fields, their inactive true DOFs, the instances of the scalars
         self.spaces: dict[Any, Any] = {}
@@ -547,13 +555,8 @@ class LinearSystem:
         side = getattr(model.materials.get(material), "side", None)
         if side is None or side not in model.sets(True):
             raise ModelError(f"cut layer {material}: no side (CutLayer.side: a boundary attribute set)")
-        h1c = mfem.H1_FECollection(1, model.mesh.Dimension())
-        h1 = mfem.ParFiniteElementSpace(model.mesh, h1c)
+        grad, h1, _ = self._gradient(carrier, 1)
         z = zeta(model, h1, side)
-        grad = mfem.ParDiscreteLinearOperator(h1, fes)
-        grad.AddDomainInterpolator(mfem.GradientInterpolator())
-        grad.Assemble()
-        grad.Finalize()
         g = mfem.ParGridFunction(fes)
         grad.Mult(z, g)
         P = np.asarray(g.ParallelProject().GetDataArray()).copy()
@@ -743,7 +746,7 @@ class LinearSystem:
         ess, values = self._essential(to)
         guess = x + (dt * v + (0.5 * dt * dt * a if order == 2 else 0.0) if order else 0.0)
         guess[ess] = values
-        saved = (x, v, a, getattr(self, "_q", None), getattr(self, "_dq", None), getattr(self, "_max_residual", 0.0))
+        saved = (x, v, a, self._q, self._dq, self._max_residual)
         self._iterations = 0
         try:
             x = self._solve(guess, (c_v, h_v, hv, c_a, h_a), ess, to)
@@ -751,7 +754,7 @@ class LinearSystem:
             for state, vector in zip((self.solution, self.rate, self.acceleration), saved[:3], strict=True):
                 self._store(vector, state)
             self._q, self._dq, self._max_residual = saved[3:]
-            depth = getattr(self, "_depth", 0)
+            depth = self._depth
             if not order or depth >= self.max_bisections:
                 raise
             LOGGER.warning("Step to t = %g failed (%s): halved, dt = %g.", to, error, dt / 2)
@@ -768,7 +771,7 @@ class LinearSystem:
         self._outputs()
         LOGGER.info("Step to t = %g (%s): %d linear iteration(s)%s, %.2f s.", to,
                     "static" if not order else f"theta = {theta:g}" if order == 1 else f"Newmark {beta:g}, {gamma:g}",
-                    self._iterations, getattr(self, "_newton_text", ""), time.perf_counter() - start)
+                    self._iterations, self._newton_text, time.perf_counter() - start)
         return self.solution
 
     @_raising
@@ -792,7 +795,7 @@ class LinearSystem:
             SolveError: If the solve does not converge, or a body load carried through T0 changes with time.
         """
         w = 2.0 * np.pi * float(frequency)
-        if getattr(self, "_phasor", (None,))[0] != float(frequency):
+        if self._phasor is None or self._phasor[0] != float(frequency):
             self._phasor, start, self._iterations = None, time.perf_counter(), 0   # (the previous solve released first)
             self._phasor = (float(frequency), self._harmonic(w))
             LOGGER.info("Time-harmonic solve at f = %g Hz: %d FGMRES iteration(s), %.2f s.", frequency,
@@ -884,8 +887,6 @@ class LinearSystem:
             rebalance(mesh, grids)
             self.model._updated()
         self._cache = self._phasor = None   # (the old matrices and solvers released first)
-        for name in ("_q", "_dq", "_max_residual", "_depth", "_newton_text", "_l2_0"):
-            self.__dict__.pop(name, None)
         self.__init__(self.model, self.formulation, self.lz, self.circuit, self.threads)
         self.time = t
         for old, (n, new) in zip(grids, ((n, state[n]) for state in (self.solution, self.rate, self.acceleration)
@@ -1245,18 +1246,28 @@ class LinearSystem:
         solver._prec, solver._kept = prec, kept
         return solver
 
+    def _gradient(self, name: Any, order: int) -> tuple[Any, Any, Any]:
+        """The discrete gradient from H1 of an order into an edge field's space: the assembled operator (local), the H1
+        space and the HypreParMatrix; made once per field and order. Collective."""
+        key = (name, order)
+        if key not in self._gradients:
+            mesh = self.model.mesh
+            fec = mfem.H1_FECollection(order, mesh.Dimension())
+            h1 = mfem.ParFiniteElementSpace(mesh, fec)
+            h1._fec = fec
+            grad = mfem.ParDiscreteLinearOperator(h1, self.spaces[name])
+            grad.AddDomainInterpolator(mfem.GradientInterpolator())
+            grad.Assemble()
+            grad.Finalize()
+            self._gradients[key] = (grad, h1, grad.ParallelAssemble())
+        return self._gradients[key]
+
     def _ams(self, B: Any, n: Any, active: np.ndarray, singular: bool) -> Any:
         """hypre's AMS on the active true DOFs of an edge field (B restricted to them: P^T B P), from the discrete
         gradient on them and the vertices of their edges (P^T G Q) and those vertices' coordinates: the cost of a
         field on the conductors, not of the whole mesh. Collective."""
         comm, mesh, fes = self.model.comm, self.model.mesh, self.spaces[n]
-        fec = mfem.H1_FECollection(1, mesh.Dimension())
-        h1 = mfem.ParFiniteElementSpace(mesh, fec)
-        grad = mfem.ParDiscreteLinearOperator(h1, fes)
-        grad.AddDomainInterpolator(mfem.GradientInterpolator())
-        grad.Assemble()
-        grad.Finalize()
-        G = grad.ParallelAssemble()
+        grad, h1, G = self._gradient(n, 1)
         # the vertices of the active edges: |G|^T 1_active on the local DOFs, summed on the owners
         edges, ends, touched = mfem.Vector(fes.GetVSize()), mfem.Vector(h1.GetVSize()), mfem.Vector(h1.GetTrueVSize())
         fes.Dof_TrueDof_Matrix().AbsMult(mfem.Vector(active.astype(float)), edges)
@@ -1280,7 +1291,7 @@ class LinearSystem:
             taken.thisown = False
         if singular:
             ams.SetSingularProblem()
-        ams._kept = (A_sub, P, Q, G, grad, h1, fec)
+        ams._kept = (A_sub, P, Q)
         return ams
 
     # ---- the gradient kernel: the right-hand sides (F, the coils' rows and columns) made consistent with it
@@ -1298,7 +1309,7 @@ class LinearSystem:
         Returns:
             Per edge field (G_k^T, M G_k, the solver of L = G_k^T M G_k, kept objects): what :meth:`_project` uses.
         """
-        comm, mesh = self.model.comm, self.model.mesh
+        comm = self.model.comm
         edges = [n for n in self._fields if self.formulation.dof_fields[n].fec is mfem.ND_FECollection]
         if not edges:
             return []
@@ -1330,13 +1341,7 @@ class LinearSystem:
         for name in edges:
             i = self._fields.index(name)
             fes, (lo, hi, _) = self.spaces[name], self._range(name)
-            h1c = mfem.H1_FECollection(self.order, mesh.Dimension())
-            h1 = mfem.ParFiniteElementSpace(mesh, h1c)
-            grad = mfem.ParDiscreteLinearOperator(h1, fes)
-            grad.AddDomainInterpolator(mfem.GradientInterpolator())
-            grad.Assemble()
-            grad.Finalize()
-            G = grad.ParallelAssemble()
+            _, h1, G = self._gradient(name, self.order)
             S = _injection(n, self._offsets[i], self._offsets[i + 1], (lo, hi))
             Gf = mfem.ParMult(S, G)
             AG = mfem.ParMult(A, Gf)
@@ -1395,11 +1400,13 @@ class LinearSystem:
                 Qa = _hypre(len(kernel), indptr, kfirst + np.arange(nk), np.where(mask, alpha, 0.0)[kernel],
                             (kfirst, kfirst + nk))
                 Gk = owned(mfem.ParAdd(Gk, mfem.ParMult(SV, Qa)))
-            mass = mfem.ParBilinearForm(fes)
-            mass.AddDomainIntegrator(mfem.VectorFEMassIntegrator())
-            mass.Assemble()
-            mass.Finalize()
-            M = mass.ParallelAssemble()
+            if name not in self._edge_mass:
+                mass = mfem.ParBilinearForm(fes)
+                mass.AddDomainIntegrator(mfem.VectorFEMassIntegrator())
+                mass.Assemble()
+                mass.Finalize()
+                self._edge_mass[name] = mass.ParallelAssemble()
+            M = self._edge_mass[name]
             L = mfem.RAP(M, GQ)
             MG = mfem.ParMult(S, mfem.ParMult(M, GQ))
             amg = mfem.HypreBoomerAMG(L)
@@ -1552,7 +1559,7 @@ class LinearSystem:
         """The coefficient 1 on a selection's elements, 0 elsewhere (an L2 grid function of order 0; None: None)."""
         if on is None:
             return None
-        if not hasattr(self, "_l2_0"):
+        if self._l2_0 is None:
             self._kept.append(mfem.L2_FECollection(0, self.model.mesh.Dimension()))
             self._l2_0 = mfem.ParFiniteElementSpace(self.model.mesh, self._kept[-1])
         gf = mfem.ParGridFunction(self._l2_0)
@@ -1696,7 +1703,7 @@ class LinearSystem:
                 forms[key].AddDomainIntegrator(make(part), marker(part))
             return
         mesh_field = next((field for field in (test, trial) if field not in self.instances), None)
-        if mesh_field is None and not hasattr(self, "_l2"):   # (scalar x scalar: integrals on L2 of order 0)
+        if mesh_field is None and self._l2 is None:   # (scalar x scalar: integrals on L2 of order 0)
             self._kept.append(mfem.L2_FECollection(0, model.mesh.Dimension()))
             self._l2 = mfem.ParFiniteElementSpace(model.mesh, self._kept[-1])
         fes = self._l2 if mesh_field is None else self.spaces[mesh_field]
@@ -2241,7 +2248,7 @@ class NonlinearSystem(LinearSystem):
         inputs = {i for laws in self._laws.values() for law in laws for i in law.inputs if not isinstance(i, str)}
         outputs = self.formulation.outputs
         q_rate = c_v and not c_a and not any(term.dt for i in inputs for terms in outputs[i].values() for term in terms)
-        if q_rate and getattr(self, "_q", None) is None:   # (Q at the start of the analysis: the state now)
+        if q_rate and self._q is None:   # (Q at the start of the analysis: the state now)
             self.assemble()
             C = self._matrix({"C": 1.0}, kernel)[0]
             self._q, self._dq = _mult(C, self._vector(self.solution)), _mult(C, self._vector(self.rate))
@@ -2272,7 +2279,7 @@ class NonlinearSystem(LinearSystem):
         r, norm = residual(x) if not np.array_equal(x, previous) else (r0, norm0)
         if not np.isfinite(norm) or norm >= norm0:
             x, r, norm = previous, *residual(previous)
-        self._max_residual = max(getattr(self, "_max_residual", 0.0), norm0)
+        self._max_residual = max(self._max_residual, norm0)
         target = max(self.newton_abs_tol, self.newton_rel_tol * self._max_residual)
         LOGGER.debug("Newton 0: ||R|| = %.3e (target %.3e).", norm, target)
         iteration = 0
@@ -2304,7 +2311,7 @@ class NonlinearSystem(LinearSystem):
         self._newton_text = f", {iteration} Newton iteration(s) (||R|| = {norm:.3e})"
         if q_rate:   # (Q and its rate at the end of the step)
             self._q, self._dq = self._qx, c_v * self._qx - c_v * self._q + hv * self._dq
-        elif getattr(self, "_q", None) is not None and not c_v:
+        elif self._q is not None and not c_v:
             self._q = None
         return x
 
