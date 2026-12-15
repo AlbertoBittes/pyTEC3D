@@ -17,7 +17,7 @@ from .forms import PUBLIC
 ROLE = QtCore.Qt.ItemDataRole.UserRole
 
 
-def literal(value: Any) -> str | None:
+def _literal(value: Any) -> str | None:
     """The expression of a plain value (a number, a name, a small array); None: not one."""
     if isinstance(value, Enum):
         return f"{type(value).__name__}.{value.name}"
@@ -28,16 +28,16 @@ def literal(value: Any) -> str | None:
     if isinstance(value, np.ndarray) and value.size <= 9:
         return f"np.array({value.tolist()})"
     if isinstance(value, (tuple, list)) and len(value) <= 9:
-        parts = [literal(v) for v in value]
+        parts = [_literal(v) for v in value]
         if all(p is not None for p in parts):
             text = ", ".join(parts)   # type: ignore[arg-type]
             return f"[{text}]" if isinstance(value, list) else f"({text}{',' if len(parts) == 1 else ''})"
     return None
 
 
-def describe(value: Any) -> str:
+def _describe(value: Any) -> str:
     """A value in a few words."""
-    text = literal(value)
+    text = _literal(value)
     if text is not None:
         return text.removeprefix("np.array(").removesuffix(")") if isinstance(value, np.ndarray) else text
     if isinstance(value, np.ndarray):
@@ -47,7 +47,7 @@ def describe(value: Any) -> str:
     if isinstance(value, Selection):
         return f"Selection of {value.count()} {value.kind}"
     if isinstance(value, (BoundaryCondition, BoundaryFlux, BodyLoad)):
-        given = literal(value.value)
+        given = _literal(value.value)
         return f"{value.field.name} on {value.on!r}: {given if given is not None else 'f(x, t)'}"
     return type(value).__name__
 
@@ -55,15 +55,15 @@ def describe(value: Any) -> str:
 def children(path: str, value: Any) -> list[tuple[str, str, Any]]:
     """What is inside a value: (name, path, value) of its public attributes or items."""
     if isinstance(value, dict):
-        keys = [(k, literal(k)) for k in value]
+        keys = [(k, _literal(k)) for k in value]
         return [(t if isinstance(k, (Enum, int)) else str(k), f"{path}[{t}]", value[k]) for k, t in keys
                 if t is not None]
     if isinstance(value, (list, tuple)):
-        return [(str(k), f"{path}[{k}]", v) for k, v in enumerate(value)] if literal(value) is None else []
+        return [(str(k), f"{path}[{k}]", v) for k, v in enumerate(value)] if _literal(value) is None else []
     if not type(value).__module__.startswith("pytec3d") or isinstance(value, Enum):
         return []
     out = {n: v for c in reversed(type(value).__mro__[:-1]) for n, v in vars(c).items()
-           if not n.startswith("_") and literal(v) is not None}   # (the settings with their defaults)
+           if not n.startswith("_") and _literal(v) is not None}   # (the settings with their defaults)
     out.update({n: v for n, v in vars(value).items() if not n.startswith("_")})
     return [(n, f"{path}.{n}", v) for n, v in out.items() if not inspect.isroutine(v) or n == "function"]
 
@@ -115,11 +115,11 @@ class Objects(QtWidgets.QTreeWidget):
         return out
 
     def _add(self, parent: Any, name: str, path: str, value: Any) -> None:
-        item = QtWidgets.QTreeWidgetItem(parent, [name, describe(value)])
+        item = QtWidgets.QTreeWidgetItem(parent, [name, _describe(value)])
         item.setData(0, ROLE, (path, value))
-        item.setToolTip(1, describe(value))
-        if literal(value) is not None:
-            item.setData(1, ROLE, literal(value))
+        item.setToolTip(1, _describe(value))
+        if _literal(value) is not None:
+            item.setData(1, ROLE, _literal(value))
             item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsEditable)
         if children(path, value):
             QtWidgets.QTreeWidgetItem(item, ["..."])   # (filled when opened)
@@ -138,7 +138,7 @@ class Objects(QtWidgets.QTreeWidget):
             return
         path, value = item.data(0, ROLE)
         text = item.text(1).strip()
-        if text and text != describe(value):
+        if text and text != _describe(value):
             if isinstance(value, np.ndarray) and text.startswith("["):
                 text = f"np.array({text})"
             QtCore.QTimer.singleShot(0, lambda: self.window_.run(f"{path} = {text}"))   # (the tree is made again)
@@ -169,4 +169,4 @@ class Objects(QtWidgets.QTreeWidget):
             self.menu(item).exec(self.viewport().mapToGlobal(at))
 
 
-__all__ = ["Objects", "children", "describe", "literal"]
+__all__ = ["Objects", "children"]

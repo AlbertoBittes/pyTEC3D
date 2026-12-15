@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from .._mfem import CSR, mfem
+from ..selection import _positions
 
 G = mfem.Geometry
 #: Number of vertices -> geometry, by dimension.
@@ -62,7 +63,7 @@ class Patches:
 
     def values(self, triangles: np.ndarray, reference: np.ndarray) -> np.ndarray:
         """The value (a vector's magnitude) on some triangles at reference coordinates (n, 3)."""
-        return _size(evaluate(self.coefficients, self.patch[triangles], reference, self.collapsed))
+        return _size(_evaluate(self.coefficients, self.patch[triangles], reference, self.collapsed))
 
     def clipped(self, phi: np.ndarray) -> Patches:
         """The part where phi (triangle, corner) <= 0."""
@@ -100,7 +101,7 @@ class Tessellation:
             mesh.GetElementData(g, v, a)
             self.elements[g] = np.flatnonzero(sizes == n)
             self.corners[g] = CSR._ints(v.GetData(), v.Size()).reshape(-1, n)
-        self.vertices = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(-1, self.sdim)
+        self.vertices = _positions(mesh, "vertices")   # (a curved mesh: from its nodes)
         self.attributes = np.asarray(mesh.GetAttributeArray(), dtype=np.int64).reshape(-1)
         nodes = mesh.GetNodes()
         self._linear = mfem.H1_FECollection(1, self.dim)
@@ -324,13 +325,13 @@ class Tessellation:
                 cv = self.values(g, part, at_v, modes_v).reshape(len(part), n, n, n, -1)
 
                 def exact(row: np.ndarray, r: np.ndarray, cx: Any = cx, cv: Any = cv) -> np.ndarray:
-                    return level(evaluate(cx, row, r, collapsed), evaluate(cv, row, r, collapsed))   # noqa: B023
+                    return level(_evaluate(cx, row, r, collapsed), _evaluate(cv, row, r, collapsed))   # noqa: B023
 
-                r, origin = cut_tetrahedra(np.broadcast_to(points[inverse], (len(part), *inverse.shape, 3))
+                r, origin = _cut_tetrahedra(np.broadcast_to(points[inverse], (len(part), *inverse.shape, 3))
                                            .reshape(-1, 4, 3), phi[:, inverse].reshape(-1, 4),
                                            lambda tet, r: exact(tet // len(inverse), r))   # noqa: B023
                 row = origin // len(inverse)
-                x = evaluate(cx, np.repeat(row, 3), r.reshape(-1, 3), collapsed).reshape(-1, 3, 3)
+                x = _evaluate(cx, np.repeat(row, 3), r.reshape(-1, 3), collapsed).reshape(-1, 3, 3)
                 X.append(np.concatenate([x, r], axis=2))
                 P.append(first + row)
                 E.append(e[part[row]])
@@ -356,7 +357,7 @@ class Tessellation:
         """The segments of the plane's section of the elements' faces: the mesh on the section."""
         near = shown & self.crossed(plane)
         x = self._tessellate(lambda g, k: near[self.elements[g]], self._faces())[0].corners[..., :3]
-        return cut_triangles(x, side(plane, x))
+        return _cut_triangles(x, side(plane, x))
 
     def vectors(self, shown: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
         """Positions and vector values at the centers of at most ``count`` of the elements, evenly taken."""
@@ -410,7 +411,7 @@ def _modes(g: int, degree: int) -> tuple[np.ndarray, np.ndarray]:
     return points, matrix
 
 
-def evaluate(coefficients: np.ndarray, patch: np.ndarray, r: np.ndarray, collapsed: bool = False) -> np.ndarray:
+def _evaluate(coefficients: np.ndarray, patch: np.ndarray, r: np.ndarray, collapsed: bool = False) -> np.ndarray:
     """Polynomials (m, i, j, k, component) at a reference point each: (point, component)."""
     r = _collapse(r) if collapsed else r
     out = np.empty((len(r), coefficients.shape[4]))
@@ -478,7 +479,7 @@ def _between(x: np.ndarray, phi: np.ndarray, rows: np.ndarray, i: np.ndarray, j:
     return (1 - t) * x[rows, i] + t * x[rows, j]
 
 
-def cut_tetrahedra(x: np.ndarray, phi: np.ndarray, exact: Any) -> tuple[np.ndarray, np.ndarray]:
+def _cut_tetrahedra(x: np.ndarray, phi: np.ndarray, exact: Any) -> tuple[np.ndarray, np.ndarray]:
     """The triangles of phi = 0 in tetrahedra (n, 4, 3), phi given at the corners and by ``exact(tetrahedron, point)``:
     the root on each crossed edge (false position, Illinois), and the tetrahedron of each triangle."""
     order = np.argsort(phi <= 0, axis=1, kind="stable")   # (the positive corners first)
@@ -513,7 +514,7 @@ def cut_tetrahedra(x: np.ndarray, phi: np.ndarray, exact: Any) -> tuple[np.ndarr
     return np.concatenate(T), np.concatenate(E)
 
 
-def cut_triangles(x: np.ndarray, phi: np.ndarray) -> np.ndarray:
+def _cut_triangles(x: np.ndarray, phi: np.ndarray) -> np.ndarray:
     """The segments of phi = 0 in triangles with linear phi."""
     order = np.argsort(phi <= 0, axis=1, kind="stable")
     positive, S = (phi > 0).sum(axis=1), []

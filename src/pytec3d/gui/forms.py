@@ -49,7 +49,7 @@ def parameters(function: Callable[..., Any]) -> list[inspect.Parameter]:
     return [p for p in inspect.signature(function).parameters.values() if p.name != "self"]
 
 
-def suggestions(parameter: inspect.Parameter, owner: Any, method: str, names: dict[str, Any]) -> list[str]:
+def _suggestions(parameter: inspect.Parameter, owner: Any, method: str, names: dict[str, Any]) -> list[str]:
     """Expressions for an argument: the console's objects of its type, the model's sets, the formulation's fields."""
     kind, name = str(parameter.annotation), parameter.name
     words = re.findall(r"\w+", kind)
@@ -161,7 +161,7 @@ class Form(QtWidgets.QDialog):
             box.setEditable(True)
             box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(28)
-            box.addItems(suggestions(p, owner, method, window.names))
+            box.addItems(_suggestions(p, owner, method, window.names))
             required = p.default is p.empty
             box.setCurrentText(values.get(p.name, box.itemText(0) if required and box.count() else ""))
             default = p.default if not required and type(p.default).__repr__ is not object.__repr__ else None
@@ -169,7 +169,7 @@ class Form(QtWidgets.QDialog):
                                               f"{default}")
             box.setToolTip(str(p.annotation))
             box.currentTextChanged.connect(self._changed)
-            if name_is_path(p):
+            if _name_is_path(p):
                 row = QtWidgets.QHBoxLayout()
                 row.addWidget(box, 1)
                 browse = QtWidgets.QPushButton("...")
@@ -227,6 +227,6 @@ class Form(QtWidgets.QDialog):
             super().accept()
 
 
-def name_is_path(parameter: inspect.Parameter) -> bool:
+def _name_is_path(parameter: inspect.Parameter) -> bool:
     """An argument that is a file."""
     return parameter.name == "path"

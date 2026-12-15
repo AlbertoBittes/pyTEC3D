@@ -17,7 +17,7 @@ ELEMENTS = {"Source": "source", "Resistor": "resistor", "Inductor": "inductor", 
             "Coil": "coil", "Voltage source": "voltage_source", "Current source": "current_source"}
 
 
-def number(value: float | None, unit: str) -> str:
+def _number(value: float | None, unit: str) -> str:
     """A value with its unit, short: 2.5 mH."""
     if value is None:
         return ""
@@ -79,7 +79,7 @@ class Schematic(QtWidgets.QGraphicsView):
             y = self.rails[node]
             scene.addLine(min([LEFT, *ends]), y, max([LEFT + 30, *ends]), y, wire)
             potential = "" if values is None or node not in values["potentials"] or node == 0 \
-                else "\n" + number(values["potentials"][node], "V")
+                else "\n" + _number(values["potentials"][node], "V")
             self._text(f"{node}" + potential, 4, y, "#1f5fd6")
         faint = QtGui.QPen(QtGui.QColor("#aab"), 1.2, QtCore.Qt.PenStyle.DashLine)
         scene.addLine(LEFT, self.rails[new], width, self.rails[new], faint)
@@ -164,13 +164,13 @@ class Schematic(QtWidgets.QGraphicsView):
         for y in (ya, yb):
             scene.addEllipse(x - 3, y - 3, 6, 6, pen, QtGui.QBrush(pen.color()))
         unit = UNITS.get(b.kind if b.kind != "source" else str(b.mode), "")
-        value = f"material {b.material}" if b.kind == "coil" else number(b.value, unit)
+        value = f"material {b.material}" if b.kind == "coil" else _number(b.value, unit)
         if b.history is not None:
             value += " g(t)"
         lines = [b.name, value]
         if current is not None and not (b.kind == "current" or b.mode == "current"):
             a, c = b.nodes
-            lines.append(number(current, "A") + (f" ({a}\N{RIGHTWARDS ARROW}{c})" if b.kind != "source" else ""))
+            lines.append(_number(current, "A") + (f" ({a}\N{RIGHTWARDS ARROW}{c})" if b.kind != "source" else ""))
         self._text("\n".join(lines), x + 20, middle, "#e0541f" if k == self.marked else "#223")
 
     # ---- the mouse ---------------------------------------------------------------------------------------------------
