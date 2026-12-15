@@ -114,11 +114,13 @@ Mistakes are errors before MFEM sees them (MFEM aborts, which closes the viewer,
   that numba cannot compile; a body load or flux that fails is taken off its list;
 * the solves: a right-hand side or a preconditioned residual not finite; a NaN residual hints at a singular system;
 * the circuit (at each step and harmonic solve): nodes off the ground, loops of voltage sources (static: and
-  inductors), nodes fed only by current sources (static: and capacitors), nodes that are not two integers;
+  inductors), nodes fed only by current sources (static: and capacitors), nodes that are not two integers; a source
+  that is not a number or not finite at a step (named, with the time); `values` of a system of another circuit;
+* a stranded coil's T zero;
 * the times and frequencies: finite, frequencies >= 0;
 * `integrate`: a set name or a selection, an output field; `write`: a folder that cannot be made (MFEM only warns);
 * the model changed after its system was made (the mesh refined or made periodic, an element's attribute, a
-  material's domain, a material removed): the system's next call (`adapt` makes it again; a property changed is
+  material's domain, a material removed, a circuit's branch added or changed): the system's next call (`adapt` makes it again; a property changed is
   taken at the next step).
 
 ### Conditions and loads

@@ -276,6 +276,8 @@ class LinearSystem(_Points, _Blocks, _Kernel):
                                      f"the points giving them), not of shape {np.shape(v)}")
                 if not np.all(np.isfinite(np.asarray(v, dtype=float))):
                     raise ModelError(f"MATERIAL {a}: {k} is not finite ({v!r})")
+                if k == "T" and a in coils and not np.any(v):
+                    raise ModelError(f"MATERIAL {a}: a stranded coil's T (its winding direction) is zero")
             p = {k: v for k, v in self._properties(a).items() if not callable(v)}   # (f(x): coefficients by point)
             if f.t0 and a in coils:   # (t0: T by point, curl T0 of it)
                 p.pop("T", None)
@@ -391,18 +393,21 @@ class LinearSystem(_Points, _Blocks, _Kernel):
 
     def _check_model(self, method: str) -> None:
         """Raise a ModelError if the model changed since this system was made: the mesh refined, made periodic or
-        replaced, an element's attribute or an attribute's domain changed (the spaces, the coefficients and the
-        stranded coils' directions are the model's at :meth:`__init__`). Collective."""
+        replaced, an element's attribute or an attribute's domain changed, the circuit's branches (the spaces, the
+        coefficients, the stranded coils' directions and the circuit's unknowns are those at :meth:`__init__`).
+        Collective."""
         m, (mesh, elements, vertices, attributes, given) = self.model, self._built
         changed = (m.mesh is not mesh or m._version["elements"] != elements or m._version["vertices"] != vertices
                    or not np.array_equal(m._attributes, attributes)
                    or given != {a for a in self._attributes if a in m.materials}
                    or any(Domain(getattr(m.materials.get(a), "domain", Domain.NON_CONDUCTING)) != d
-                          for a, d in self._domain.items()))
+                          for a, d in self._domain.items())
+                   or (self._block is not None and self._block.network != self._block.layout(self.circuit)))
         if m.comm.allreduce(int(changed)):
             raise ModelError(f"{method}: the model changed after the system was made (the mesh refined or made "
-                             "periodic, an attribute set, a material's domain changed or a material removed): make the "
-                             "system again (System.adapt refines and makes it again)")
+                             "periodic, an attribute set, a material's domain changed or a material removed, a "
+                             "branch of the circuit added or changed but a source's value or mode): make the system "
+                             "again (System.adapt refines and makes it again)")
 
     @_raising
     def assemble(self) -> dict[tuple, Any]:

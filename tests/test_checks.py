@@ -269,3 +269,34 @@ def test_a_model_changed_after_its_system(change):
         del model.materials[1]
     with pytest.raises(ModelError, match="the model changed after the system was made"):
         s.step(2.0, static=True)
+
+
+def test_circuit_mistakes():
+    """A source that is not a number (named, with the time), a circuit's values read from another system, a branch
+    added after the system was made, a coil of no winding direction; a g(t) not finite at 0 only: taken."""
+    from pytec3d import StrandedCoil
+    with pytest.raises(ModelError, match="the source 'U0': ValueError"):
+        Circuit().voltage_source((1, 0), "a")
+    with pytest.raises(ModelError, match="the source 'U0' at t = 0: ZeroDivisionError"):
+        Circuit().voltage_source((1, 0), lambda t: 1 / t)
+    model = square()
+    model.set_attribute(model.select(where=lambda p: p[:, 0] < 0.5), 2)
+    coil = {"mur": np.eye(3), "turns": 10.0, "symmetry": 1.0, "T": [0.0, 0.0, 1.0], "cross_section": 0.5,
+            "resistance": 2.0}
+    model.materials[2] = StrandedCoil(properties=coil)
+    circuit = Circuit().voltage_source((1, 0), lambda t: np.sin(t) / t if t else np.nan).coil(2, (1, 0))
+    s = system(model, circuit=circuit)
+    s.step(1.0, static=True)
+    assert circuit.values(s)["currents"]["coil_2"] == pytest.approx(np.sin(1.0) / 2.0)
+    circuit.set_source("U0", lambda t: np.nan)
+    with pytest.raises(ModelError, match="the source 'U0' is not finite"):
+        s.step(2.0, static=True)
+    with pytest.raises(ModelError, match="another circuit"):
+        circuit.values(system())
+    circuit.set_source("U0", 1.0)
+    circuit.resistor((1, 0), 1.0)
+    with pytest.raises(ModelError, match="the model changed after the system was made"):
+        s.step(2.0, static=True)
+    model.materials[2] = StrandedCoil(properties={**coil, "T": [0.0, 0.0, 0.0]})
+    with pytest.raises(ModelError, match="T .its winding direction. is zero"):
+        system(model, circuit=Circuit().voltage_source((1, 0), 1.0).coil(2, (1, 0)))

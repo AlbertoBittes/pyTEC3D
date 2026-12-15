@@ -135,14 +135,25 @@ class Circuit:
         """Evaluate the sources given as time histories at a time (the system: at the end of every step)."""
         for branch in self.branches:
             if branch.history is not None:
-                branch.value = float(branch.history(time))
+                branch.value = self._value(branch, branch.history, time)
+
+    @classmethod
+    def _set(cls, branch: Branch, value: Any) -> None:
+        branch.history = value if callable(value) else None
+        branch.value = cls._value(branch, value, 0.0, finite=not callable(value))   # (g(0): a value before any step)
 
     @staticmethod
-    def _set(branch: Branch, value: Any) -> None:
-        if callable(value):
-            branch.history, branch.value = value, float(value(0.0))
-        else:
-            branch.history, branch.value = None, float(value)
+    def _value(branch: Branch, value: Any, time: float, finite: bool = True) -> float:
+        """A source's value (a number, or g(t) at a time): a (finite) number, else a ModelError naming the source."""
+        try:
+            v = float(value(time) if callable(value) else value)
+        except Exception as error:
+            raise ModelError(f"circuit: the source {branch.name!r}" + (f" at t = {time:g}" if callable(value) else "")
+                             + f": {type(error).__name__}: {error} (a number or a function g(t) giving one)") from error
+        if finite and not np.isfinite(v):
+            raise ModelError(f"circuit: the source {branch.name!r} is not finite ({v})"
+                             + (f" at t = {time:g}" if callable(value) else ""))
+        return v
 
     def _source(self, name: str) -> Branch:
         branch = self._branch(name)
@@ -158,6 +169,8 @@ class Circuit:
             (unknowns), of the resistors, capacitors (from the potentials; a capacitor's from their rates) and current
             sources (their values).
         """
+        if system.circuit is not self:
+            raise ModelError("circuit: values of a system made with another circuit (or none)")
         block = system._block
         x, v = system.solution["CIRCUIT"], system.rate["CIRCUIT"]
         phi = {0: 0.0, **{n: float(x[k]) for n, k in block.node_index.items()}}
@@ -295,6 +308,14 @@ class CircuitBlock:
         self.current_index = {name: len(self.node_index) + k for k, name in enumerate(with_current)}
         #: The number of unknowns.
         self.size = len(self.node_index) + len(with_current)
+        #: The network as numbered and stamped (its sources' values may change; the rest not: see changed).
+        self.network = self.layout(circuit)
+
+    @staticmethod
+    def layout(circuit: Circuit) -> list[tuple]:
+        """The branches as they shape the unknowns and the matrices: all but the sources' values and modes."""
+        return [(b.kind, b.name, b.nodes, b.material, None if b.kind in ("voltage", "current", "source") else b.value)
+                for b in circuit.branches]
 
     def stamps(self, instance: Any) -> dict[tuple[str, str, str], list[tuple[int, int, float]]]:
         """The circuit's matrix entries, by (form, test block, trial block): (row, column, value) in the blocks'
