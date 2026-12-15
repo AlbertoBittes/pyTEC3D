@@ -946,10 +946,9 @@ class LinearSystem:
         bi = imag_b - _mult(Ce, xr) - _mult(Ke, xi)
         br[ess], bi[ess] = v0, imag_v
         inner = self._linear_solver(S, diag, D, real, ess)   # (eliminates S's blocks itself)
-        # MFEM's real form of K' + j w C, [[K', -w C], [w C, K']] (rank by rank: the real rows, then the imaginary),
-        # preconditioned by diag(P, P)
+        # MFEM's K' + j w C as the operator of its real form, [[K', -w C], [w C, K']] (on each rank: the real rows,
+        # then the imaginary; no 2n matrix made), preconditioned by diag(P, P)
         Z = mfem.ComplexHypreParMatrix(K, C, False, False)
-        A = Z.GetSystemMatrix()
         offsets = mfem.intArray([0, n, 2 * n])
         prec = mfem.BlockDiagonalPreconditioner(offsets)
         prec.SetDiagonalBlock(0, inner._prec)
@@ -960,7 +959,7 @@ class LinearSystem:
         gmres.SetMaxIter(self.max_iter)
         gmres.SetPrintLevel(-1)
         gmres.SetPreconditioner(prec)
-        gmres.SetOperator(A)
+        gmres.SetOperator(Z)
         X = mfem.Vector(np.concatenate([np.asarray(Xr.GetDataArray()), xi]))
         self._krylov(gmres, mfem.Vector(np.concatenate([br, bi])), X, np.concatenate([ess, ess + n]))
         x = np.asarray(X.GetDataArray())
@@ -982,17 +981,17 @@ class LinearSystem:
                          len(ess))
             kernel = self._kernel(weights, ess)
             A, diag, D = self._matrix(weights, kernel)
-            C = self._matrix({"C": 1.0}, kernel)[0] if c_v else None
-            M = self._matrix({"M": 1.0}, kernel)[0] if c_a else None
+            C = self._dense_parts({"C": 1.0}, kernel) if c_v else None   # (C and M by products: _product)
+            M = self._dense_parts({"M": 1.0}, kernel) if c_a else None
             ess_list = mfem.intArray(ess.tolist())
             Ae = owned(A.EliminateRowsCols(ess_list))
             self._cache = (key, A, Ae, ess_list, C, M, kernel, self._linear_solver(A, diag, D, weights, ess))
         _, A, Ae, ess_list, C, M, kernel, solver = self._cache
         b = self._rhs(t)
         if C is not None:
-            b -= _mult(C, h_v)
+            b -= self._product({"C": 1.0}, h_v, C)
         if M is not None:
-            b -= _mult(M, h_a)
+            b -= self._product({"M": 1.0}, h_a, M)
         self._project(kernel, b, ess)
         X, B = mfem.Vector(x), mfem.Vector(b)
         mfem.EliminateBC(A, Ae, ess_list, X, B)
@@ -1070,37 +1069,15 @@ class LinearSystem:
         for i, n in enumerate(fields):   # (structural zeros on the diagonal: inactive DOFs, the elimination)
             lo, hi, _ = self._range(n)
             add(i, i, _hypre(hi - lo, np.arange(hi - lo + 1), lo + np.arange(hi - lo), np.zeros(hi - lo), (lo, hi)))
-        D = np.zeros((nd, nd))
-        columns = {n: np.zeros((self.spaces[n].GetTrueVSize(), nd)) for n in fields}   # (rows: transposed)
-        rows = {n: np.zeros((self.spaces[n].GetTrueVSize(), nd)) for n in fields}
         for (form, test, trial), op in self.operators.items():
             w = weights.get(form, 0.0)
-            if not w or trial is None:
-                continue
-            if test in index and trial in index:
+            if w and trial is not None and test in index and trial in index:
                 M = mfem.HypreParMatrix(op)
                 M *= w
                 add(index[test], index[trial], M)
-            elif dense:
-                for m, value in op.items():
-                    if test in index:
-                        columns[test][:, self._dense[trial, m]] += w * value
-                    elif trial in index:
-                        rows[trial][:, self._dense[test, m]] += w * value
-                    else:
-                        D[self._dense[test, m], self._dense[trial, m]] += w * value
         if not dense:
-            return _from_blocks(blocks, nf), {k: M for k, M in blocks.items() if k[0] >= k[1]}, D
-        for (form, test, trial), entries in self._stamps.items():
-            w = weights.get(form, weights.get(form + "_t", 0.0))
-            for r, c, value in entries:
-                D[self._dense_index(test, r), self._dense_index(trial, c)] += w * value
-        for vectors in (columns, rows) if kernel else ():   # (all the fields at once: a kernel vector (G e, alpha e)
-            for j in range(nd):                               # couples two)
-                v = sum(self._embed(n, vectors[n][:, j]) for n in fields)
-                self._project(kernel, v, None)
-                for n in fields:
-                    vectors[n][:, j] = v[self._slice(n)]
+            return _from_blocks(blocks, nf), {k: M for k, M in blocks.items() if k[0] >= k[1]}, np.zeros((0, 0))
+        columns, rows, D = self._dense_parts(weights, kernel)
         if nd:
             mine = comm.rank == 0
             span = (0, nd) if mine else (nd, nd)
@@ -1118,6 +1095,60 @@ class LinearSystem:
                         blocks[i, nf] = M
         A = _from_blocks(blocks, nf + (1 if nd else 0))
         return A, {k: M for k, M in blocks.items() if k[0] >= k[1]}, D
+
+    def _dense_parts(self, weights: dict[str, float], kernel: list | None) -> tuple[dict, dict, np.ndarray]:
+        """The dense columns and rows of a weighted sum of the forms (per mesh field: its true DOFs x the dense
+        unknowns; projected off the gradient kernel) and its dense block (on every rank), with the circuit's entries.
+        Collective."""
+        fields, nd = self._fields, self._n_dense
+        D = np.zeros((nd, nd))
+        columns = {n: np.zeros((self.spaces[n].GetTrueVSize(), nd)) for n in fields}   # (rows: transposed)
+        rows = {n: np.zeros((self.spaces[n].GetTrueVSize(), nd)) for n in fields}
+        for (form, test, trial), op in self.operators.items():
+            w = weights.get(form, 0.0)
+            if not w or trial is None or (test in self.spaces and trial in self.spaces):
+                continue
+            for m, value in op.items():
+                if test in self.spaces:
+                    columns[test][:, self._dense[trial, m]] += w * value
+                elif trial in self.spaces:
+                    rows[trial][:, self._dense[test, m]] += w * value
+                else:
+                    D[self._dense[test, m], self._dense[trial, m]] += w * value
+        for (form, test, trial), entries in self._stamps.items():
+            w = weights.get(form, weights.get(form + "_t", 0.0))
+            for r, c, value in entries:
+                D[self._dense_index(test, r), self._dense_index(trial, c)] += w * value
+        for vectors in (columns, rows) if kernel else ():   # (all the fields at once: a kernel vector (G e, alpha e)
+            for j in range(nd):                               # couples two)
+                v = sum(self._embed(n, vectors[n][:, j]) for n in fields)
+                self._project(kernel, v, None)
+                for n in fields:
+                    vectors[n][:, j] = v[self._slice(n)]
+        return columns, rows, D
+
+    def _product(self, weights: dict[str, float], x: np.ndarray, dense: tuple | None = None,
+                 kernel: list | None = None) -> np.ndarray:
+        """y = A x for the weighted sum A of the forms (as :meth:`_matrix` makes it), from the operators, without
+        making A: the mesh fields' blocks by their HypreParMatrix, the dense parts (``dense``: from
+        :meth:`_dense_parts`, else made from ``kernel``) by NumPy. Collective."""
+        comm, y = self.model.comm, np.zeros(self._offsets[-1])
+        for (form, test, trial), op in self.operators.items():
+            w = weights.get(form, 0.0)
+            if w and trial is not None and test in self.spaces and trial in self.spaces:
+                y[self._slice(test)] += w * _mult(op, x[self._slice(trial)])
+        if self._n_dense:
+            columns, rows, D = dense if dense is not None else self._dense_parts(weights, kernel)
+            od = self._offsets[-2]
+            xd = comm.bcast(x[od:].copy() if comm.rank == 0 else None, root=0)
+            local = np.zeros(self._n_dense)
+            for n in self._fields:
+                y[self._slice(n)] += columns[n] @ xd
+                local += rows[n].T @ x[self._slice(n)]
+            yd = D @ xd + comm.allreduce(local)
+            if comm.rank == 0:
+                y[od:] += yd
+        return y
 
     def _dense_index(self, name: Any, r: int) -> int:
         """The index in the dense block of a circuit's unknown or of an instance (by its index in its field)."""
@@ -2250,8 +2281,9 @@ class NonlinearSystem(LinearSystem):
         q_rate = c_v and not c_a and not any(term.dt for i in inputs for terms in outputs[i].values() for term in terms)
         if q_rate and self._q is None:   # (Q at the start of the analysis: the state now)
             self.assemble()
-            C = self._matrix({"C": 1.0}, kernel)[0]
-            self._q, self._dq = _mult(C, self._vector(self.solution)), _mult(C, self._vector(self.rate))
+            C = self._dense_parts({"C": 1.0}, kernel)
+            self._q = self._product({"C": 1.0}, self._vector(self.solution), C)
+            self._dq = self._product({"C": 1.0}, self._vector(self.rate), C)
 
         def residual(x: np.ndarray) -> tuple[np.ndarray, float]:
             self._store(x, self.solution)
@@ -2260,13 +2292,14 @@ class NonlinearSystem(LinearSystem):
             self._update_points()   # (the forms of the coefficients the solution changed: the laws')
             with Native.assembling(comm):
                 self._assemble(comm, self._changed)
-            r = _mult(self._matrix({"K": 1.0}, kernel)[0], x) - self._rhs(t)
+            r = self._product({"K": 1.0}, x, kernel=kernel) - self._rhs(t)
             if c_v:
-                C = self._matrix({"C": 1.0}, kernel)[0]
-                r += (c_v * _mult(C, x) - c_v * self._q + hv * self._dq) if q_rate else _mult(C, c_v * x + h)
-                self._qx = _mult(C, x) if q_rate else None
+                C = self._dense_parts({"C": 1.0}, kernel)
+                self._qx = self._product({"C": 1.0}, x, C) if q_rate else None
+                r += (c_v * self._qx - c_v * self._q + hv * self._dq) if q_rate else \
+                    self._product({"C": 1.0}, c_v * x + h, C)
             if c_a:
-                r += _mult(self._matrix({"M": 1.0}, kernel)[0], c_a * x + h_a)
+                r += self._product({"M": 1.0}, c_a * x + h_a, kernel=kernel)
             self._project(kernel, r, ess)
             r[ess] = 0.0
             return r, float(np.sqrt(comm.allreduce(float(r @ r))))
