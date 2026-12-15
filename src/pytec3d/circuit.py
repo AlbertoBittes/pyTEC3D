@@ -178,6 +178,55 @@ class Circuit:
                 currents[b.name] = float(b.value)
         return {"potentials": phi, "currents": currents}
 
+    def _check_topology(self, static: bool) -> None:
+        """Raise a ModelError for a network without a solution (a singular matrix, on which the solver would fail):
+        a node not connected to the ground; a loop of voltage-type branches (voltage sources; static: inductors, then
+        shorts), whose voltages are fixed twice; a node whose current flows only through current-type branches
+        (current sources; static: capacitors, then open), whose current is fixed twice."""
+        def kind(b: Branch) -> str:
+            mode = b.mode if b.kind == "source" else b.kind
+            if mode == "voltage" or (static and mode == "inductor"):
+                return "voltage"
+            return "current" if mode == "current" or (static and mode == "capacitor") else "other"
+
+        def grounded(branches: list[Branch]) -> set[int]:
+            reached, todo = {0}, [0]
+            while todo:
+                n = todo.pop()
+                for b in branches:
+                    if n in b.nodes:
+                        m = b.nodes[1] if b.nodes[0] == n else b.nodes[0]
+                        if m not in reached:
+                            reached.add(m)
+                            todo.append(m)
+            return reached
+
+        nodes = {n for b in self.branches for n in b.nodes}
+        floating = sorted(nodes - grounded(self.branches))
+        if floating:
+            raise ModelError(f"circuit: node(s) {floating} not connected to the ground (node 0)")
+        parent = {n: n for n in nodes}
+
+        def root(n: int) -> int:
+            while parent[n] != n:
+                n = parent[n]
+            return n
+        loop: list[str] = []
+        for b in self.branches:
+            if kind(b) == "voltage":
+                loop.append(b.name)
+                ra, rb = root(b.nodes[0]), root(b.nodes[1])
+                if ra == rb:
+                    also = " and inductors (shorts in a static step)" if static else ""
+                    raise ModelError(f"circuit: a loop of voltage sources{also} ({', '.join(loop)}): its voltages "
+                                     "fixed twice")
+                parent[ra] = rb
+        cut = sorted(nodes - grounded([b for b in self.branches if kind(b) != "current"]))
+        if cut:
+            also = " or capacitors (open in a static step)" if static else ""
+            raise ModelError(f"circuit: node(s) {cut} reached only through current sources{also}: their currents "
+                             "fixed twice, or none")
+
     # ---- helpers --------------------------------------------------------------------------------------------------
 
     def _add(self, branch: Branch, value: Any = None) -> Circuit:
@@ -198,7 +247,10 @@ class Circuit:
 
     @staticmethod
     def _nodes(nodes: Any) -> tuple[int, int]:
-        a, b = (int(n) for n in nodes)
+        values = np.asarray(nodes, dtype=float).reshape(-1)
+        if values.shape != (2,) or not np.all(values % 1 == 0):
+            raise ModelError(f"circuit: a branch joins two nodes, integers (a, b), not {nodes!r}")
+        a, b = (int(n) for n in values)
         if a == b or a < 0 or b < 0:
             raise ModelError(f"circuit: a branch joins two different nodes >= 0, not {tuple(nodes)}")
         return a, b

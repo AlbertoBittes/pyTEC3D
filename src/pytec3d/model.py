@@ -24,6 +24,7 @@ cuts, loads and conditions belong to the system, which distributes a serial mode
 
 from __future__ import annotations
 
+import gzip
 import os
 import time
 from pathlib import Path
@@ -71,9 +72,11 @@ class Model:
 
         Raises:
             FileNotFoundError: If the file does not exist.
+            ModelError: If it is not a mesh MFEM reads (its first line; Gmsh: versions 2.2 and 4.1).
         """
         if not Path(path).is_file():
             raise FileNotFoundError(f"model file {path} not found")
+        _check_format(Path(path))
         start = time.perf_counter()
         mesh = mfem.Mesh(str(path), 1, 1)
         if nonconforming:
@@ -100,9 +103,19 @@ class Model:
                 source, target = getattr(self.mesh, kind), getattr(mesh, kind)
                 for name in source.GetAttributeSetNames():
                     target.SetAttributeSet(name, source.GetAttributeSet(name))
-        if comm.Get_rank() == 0:
-            mesh.Save(str(path))
-        comm.Barrier()
+        error = None
+        if comm.Get_rank() == 0:   # (MFEM's stream fails silently: the folder made, the file checked)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.unlink(missing_ok=True)
+                mesh.Save(str(path))
+                if not path.is_file():
+                    error = f"Model.write: {path} not written"
+            except OSError as e:
+                error = f"Model.write: {path}: {e}"
+        error = comm.bcast(error, root=0)
+        if error:
+            raise ModelError(error)
         return path
 
     # ---- the mesh ----------------------------------------------------------------------------------------------------
@@ -128,14 +141,26 @@ class Model:
         The selection follows the model: its rule is evaluated again after the entities of its kind changed.
         """
         kind = kind or ("vertices" if nearest is not None else "elements")
+        if kind not in ("elements", "boundary", "vertices"):
+            raise ModelError(f"select: kind {kind!r}: one of 'elements', 'boundary', 'vertices'")
         if attribute is not None:
             def rule(m: Model) -> np.ndarray:
-                value = m.sets(kind == "boundary")[attribute] if isinstance(attribute, str) else attribute
-                return _matches(_attributes(m.mesh, kind), value)
+                sets = m.sets(kind == "boundary") if isinstance(attribute, str) else {}
+                if isinstance(attribute, str) and attribute not in sets:
+                    raise ModelError(f"select: no {'boundary ' if kind == 'boundary' else ''}attribute set "
+                                     f"{attribute!r} (the sets: {', '.join(sets) or 'none'}; Model.add_set)")
+                return _matches(_attributes(m.mesh, kind), sets[attribute] if isinstance(attribute, str)
+                                else attribute)
         elif where is not None:
             def rule(m: Model) -> np.ndarray:
                 x = _positions(m.mesh, kind)
-                return np.asarray(where(x.copy()), dtype=bool).reshape(-1) if len(x) else np.zeros(0, dtype=bool)
+                if not len(x):
+                    return np.zeros(0, dtype=bool)
+                mask = np.asarray(where(x.copy()), dtype=bool).reshape(-1)
+                if mask.shape != (len(x),):
+                    raise ModelError(f"select: the predicate gave {mask.size} value(s) for {len(x)} positions (one "
+                                     "boolean per row of the positions p, e.g. p[:, 0] > 0)")
+                return mask
         elif nearest is not None:
             def rule(m: Model) -> np.ndarray:
                 x = _positions(m.mesh, kind)
@@ -166,7 +191,13 @@ class Model:
             value: One attribute (an integer >= 1), or one per entity of the selection (in increasing order).
         """
         mesh, entities = self.mesh, selection.indices
-        values = np.broadcast_to(np.asarray(value, dtype=np.int64), entities.shape)
+        if selection.kind == "vertices":
+            raise ModelError("set_attribute: a selection of elements or boundary elements, not of vertices")
+        given = np.asarray(value)
+        if given.size and (not np.all(np.isfinite(given.astype(float))) or np.any(given.astype(float) % 1 != 0)
+                           or np.any(given.astype(float) < 1)):
+            raise ModelError(f"set_attribute: an attribute is an integer >= 1, not {value!r}")
+        values = np.broadcast_to(given.astype(np.int64), entities.shape)
         current = _attributes(mesh, selection.kind)
         set_one = mesh.SetAttribute if selection.kind == "elements" else mesh.SetBdrAttribute
         for e, a in zip(entities.tolist(), values.tolist(), strict=True):
@@ -339,3 +370,28 @@ class Model:
 
 
 __all__ = ["Model"]
+
+
+#: The first lines of the mesh files MFEM reads (prefixes: VTK).
+MESH_HEADERS = ("MFEM mesh v1.0", "MFEM mesh v1.1", "MFEM mesh v1.2", "MFEM mesh v1.3", "MFEM NC mesh v1.0",
+                "MFEM NC mesh v1.1", "MFEM NURBS mesh v1.0", "MFEM NURBS mesh v1.1", "MFEM NURBS NC-patch mesh v1.0",
+                "MFEM INLINE mesh v1.0", "linemesh", "areamesh2", "curved_areamesh2", "NETGEN", "NETGEN_Neutral_Format",
+                "TrueGrid", "$MeshFormat")
+
+
+def _check_format(path: Path) -> None:
+    """Raise a ModelError for a file MFEM would not read (MFEM aborts on it): by its first lines (gzip read
+    through)."""
+    with path.open("rb") as raw:
+        gzipped = raw.read(2) == b"\x1f\x8b"
+    with (gzip.open(path, "rb") if gzipped else path.open("rb")) as f:
+        lines = [f.readline(256).decode("latin-1").rstrip("\r\n") for _ in range(2)]
+    first = lines[0]
+    if first.startswith(("# vtk DataFile Version", "<VTKFile ", "<?xml")):
+        return
+    if first not in MESH_HEADERS:
+        raise ModelError(f"{path}: not a mesh MFEM reads (first line {first[:40]!r}); the formats: MFEM (.mesh), Gmsh "
+                         "(.msh 2.2, 4.1), VTK (.vtk, .vtu), NETGEN, TrueGrid")
+    if first == "$MeshFormat" and lines[1].split()[:1] not in (["2.2"], ["4.1"]):
+        raise ModelError(f"{path}: Gmsh version {lines[1].split()[:1] or '?'}; MFEM reads 2.2 and 4.1 (Gmsh: "
+                         "Mesh.MshFileVersion = 4.1 or 2.2)")

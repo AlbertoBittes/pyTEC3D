@@ -96,6 +96,22 @@ The public API:
   `vertex_constraint`, `element_constraint` (on selections), `step(to, static, theta, beta, gamma)`,
   `harmonic(frequency, phase)`, `adapt`, `integrate`, `write`, `assemble`.
 
+Mistakes are errors before MFEM sees them (MFEM aborts, which closes the viewer, or gives wrong results;
+`tests/test_checks.py`):
+
+* the files: a format MFEM does not read, a Gmsh version other than 2.2 / 4.1; `write` into a folder made, the file
+  checked;
+* the settings: the formulation's dimension against the mesh's, the order, `lz`, the threads;
+* the materials: none for an attribute, a property not finite, a coefficient failing on the shapes given;
+* the selections and attributes: the kind, a predicate's length, the set names, attributes integers >= 1;
+* the loads: a field the method does not take, a set or a selection where the other is expected, another model's
+  selection, a set with attributes not in the mesh, a constant of other components, a function of other arguments or
+  that numba cannot compile; a body load or flux that fails is taken off its list;
+* the solves: a right-hand side or a preconditioned residual not finite; a NaN residual hints at a singular system;
+* the circuit (at each step and harmonic solve): nodes off the ground, loops of voltage sources (static: and
+  inductors), nodes fed only by current sources (static: and capacitors), nodes that are not two integers;
+* the times and frequencies: finite, frequencies >= 0.
+
 ### Conditions and loads
 
 * The records live in lists on the system (`boundary_conditions`, `boundary_fluxes`, `body_loads`, `vertex_loads`,

@@ -169,12 +169,13 @@ class LinearSystem(_Points, _Blocks, _Kernel):
                 be solved (no electrodes nor cut).
         """
         start = time.perf_counter()
+        f = formulation
+        _check_settings(model, f, lz, threads)
         #: The OpenMP threads of each rank (set at each call of the system).
         self.threads = int(threads)
-        f = formulation
         if not model.distributed:
             model._distribute(MPI.COMM_WORLD)
-        self.model, self.formulation, self.order, self.lz = model, f, f.order, float(lz)
+        self.model, self.formulation, self.order, self.lz = model, f, int(f.order), float(lz)
         mesh = model.mesh
         #: The attributes (MATERIAL ids) of the mesh, over the ranks, and their domains.
         self._attributes = sorted(mesh.attributes.ToList())
@@ -264,6 +265,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         self._p: dict[int, dict[str, Any]] = {}
         coils = [a for a in self._attributes if self._domain[a] == Domain.STRANDED_COIL]
         for a in self._attributes:
+            for k, v in getattr(model.materials.get(a), "properties", {}).items():
+                if not callable(v) and not isinstance(v, str) and not np.all(np.isfinite(np.asarray(v, dtype=float))):
+                    raise ModelError(f"MATERIAL {a}: {k} is not finite ({v!r})")
             p = {k: v for k, v in self._properties(a).items() if not callable(v)}   # (f(x): coefficients by point)
             if f.t0 and a in coils:   # (t0: T by point, curl T0 of it)
                 p.pop("T", None)
@@ -273,7 +277,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             for name, fn in f.coefficients.items():
                 if name not in replaced:
                     with contextlib.suppress(KeyError):   # (reads the points, a law, a property)
-                        p[name] = fn(p)
+                        p[name] = self._evaluate(a, name, fn, p)
             self._p[a] = p
 
         # ---- the quadrature points (the point coefficients), the forms (the tangent forms with laws)
@@ -585,7 +589,11 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         Returns:
             The condition (its ``dofs``; the values: :meth:`_boundary_values`).
         """
+        self._check_load("boundary_condition", field, on, {**self.spaces, **self.instances})
         if field in self.instances:
+            if on not in self.model.sets():
+                raise ModelError(f"boundary_condition: {field.name} is a scalar unknown of materials: fixed on an "
+                                 f"attribute set of them, not {on!r} (the sets: {', '.join(self.model.sets())})")
             bc = BoundaryCondition(field, on, value, dofs=np.array(self._set(on), dtype=int))
         else:
             fes = self.spaces[field]
@@ -611,6 +619,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         Returns:
             The flux.
         """
+        self._check_load("boundary_flux", field, on, self.formulation.boundary_fluxes)
         self._set(on, boundary=True)   # (a ModelError now if no such set)
         flux = BoundaryFlux(field, on, value)
         self.boundary_fluxes.append(flux)
@@ -633,6 +642,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         Returns:
             The load: its true DOFs (a scalar unknown: the materials), added to the right-hand side by the steps.
         """
+        self._check_load("vertex_load", field, on, self.formulation.vertex_loads)
         dof = self.formulation.vertex_loads[field][0]
         load = VertexLoad(field, on, value)
         if dof in self.instances:
@@ -655,6 +665,8 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         Returns:
             The constraint (its local true DOFs).
         """
+        h1 = {n: fes for n, fes in self.spaces.items() if self.formulation.dof_fields[n].fec == mfem.H1_FECollection}
+        self._check_load("vertex_constraint", field, on, h1)
         constraint = VertexConstraint(field, on, value, self._vertex_dofs(field, on))
         self.vertex_constraints.append(constraint)
         return constraint
@@ -673,6 +685,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         Returns:
             The constraint (its local true DOFs).
         """
+        self._check_load("element_constraint", field, on, self.spaces)
         fes = self.spaces[field]
         constraint = ElementConstraint(field, on, value, _coefficient(value, self._vdim(field)))
         self._kept.append(constraint.coefficient)
@@ -702,6 +715,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         Returns:
             The load.
         """
+        self._check_load("body_load", field, on, self.formulation.body_loads)
         self._set(on)   # (a ModelError now if no such set)
         load = BodyLoad(field, on, value)
         self.body_loads.append(load)
@@ -735,6 +749,8 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             SolveError: If a solve does not converge.
         """
         start, to = time.perf_counter(), float(to)
+        if not np.isfinite(to):
+            raise ValueError(f"step: the time is a finite number, not {to}")
         dt = to - self.time
         order = 0 if static else self.formulation.time_order
         if order and (dt <= 0.0 or not 0.0 < theta <= 1.0 or beta <= 0.0 or gamma < 0.5):
@@ -747,6 +763,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
                 load.coefficient.SetTime(to)
         if self.circuit is not None:
             self.circuit.at(to)
+            self.circuit._check_topology(order == 0)
         x, v, a = (self._vector(state) for state in (self.solution, self.rate, self.acceleration))
         # (the scheme: v = c_v u + h_v, a = c_a u + h_a; hv: the weight of v_n in h_v, time order 1)
         if order == 1:
@@ -808,8 +825,11 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             :attr:`solution`.
 
         Raises:
+            ValueError: If the frequency is negative or not finite.
             SolveError: If the solve does not converge, or a body load carried through T0 changes with time.
         """
+        if not (np.isfinite(float(frequency)) and float(frequency) >= 0.0) or not np.isfinite(float(phase)):
+            raise ValueError(f"harmonic: a frequency >= 0 and a phase, finite, not {frequency}, {phase}")
         w = 2.0 * np.pi * float(frequency)
         if self._phasor is None or self._phasor[0] != float(frequency):
             self._phasor, start, self._iterations = None, time.perf_counter(), 0   # (the previous solve released first)
@@ -844,6 +864,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             The relative error estimate of the solution before the refinement.
         """
         comm, mesh = self.model.comm, self.model.mesh
+        if field not in self._output_parts:
+            raise ModelError(f"adapt: {getattr(field, 'name', field)} is not an output field of "
+                             f"{type(self.formulation).__name__} ({', '.join(f.name for f in self._output_parts)})")
         qf = self._output_parts[field]
         k = qf.GetVDim()
         values = np.asarray(qf.GetDataArray()).reshape(-1, k)
@@ -857,7 +880,8 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         with Native.assembling(comm):
             b.Assemble()
         m = mfem.ParBilinearForm(h1)
-        m.AddDomainIntegrator(mfem.MassIntegrator() if k == 1 else mfem.VectorMassIntegrator())
+        ones = mfem.VectorConstantCoefficient(mfem.Vector(np.ones(k)))   # (its k components: not the space's)
+        m.AddDomainIntegrator(mfem.MassIntegrator() if k == 1 else mfem.VectorMassIntegrator(ones))
         m.Assemble()
         m.Finalize()
         M, B, X = m.ParallelAssemble(), b.ParallelAssemble(), mfem.Vector(h1.GetTrueVSize())
@@ -882,6 +906,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         if error <= tolerance:
             return error
         largest = comm.allreduce(float(eta2.max(initial=0.0)), op=MPI.MAX)
+        if not comm.allreduce(int((eta2 > fraction**2 * largest).sum())) and not (coarsen > 0.0
+                                                                                 and mesh.Nonconforming()):
+            return error   # (no element to refine nor to coarsen)
         # the state kept: the mesh fields' grid functions (interpolated by MFEM), the dense values, the loads
         grids = [state[n] for state in (self.solution, self.rate, self.acceleration) for n in self.spaces]
         dense = [{n: np.copy(v) for n, v in state.items() if n not in self.spaces}
@@ -921,6 +948,22 @@ class LinearSystem(_Points, _Blocks, _Kernel):
 
     # ---- internal ----------------------------------------------------------------------------------------------------
 
+    def _check_load(self, method: str, field: Any, on: Any, fields: Any) -> None:
+        """A load's field one of those it takes; ``on`` an attribute set's name, or a selection of this model (the
+        vertex loads and the constraints)."""
+        if field not in fields:
+            raise ModelError(f"{method}: {getattr(field, 'name', field)} is not one of its fields in "
+                             f"{type(self.formulation).__name__} ({', '.join(f.name for f in fields) or 'none'})")
+        selection = method in ("vertex_load", "vertex_constraint", "element_constraint")
+        if selection and not isinstance(on, Selection):
+            raise ModelError(f"{method}: on a selection (Model.select), not {on!r}")
+        if selection and on.model is not self.model:
+            raise ModelError(f"{method}: the selection is of another model than the system's")
+        if not selection and not isinstance(on, str):
+            hint = "; a selection: vertex_constraint, element_constraint" if isinstance(on, Selection) else ""
+            raise ModelError(f"{method}: on the name of an attribute set (Model.add_set), not a {type(on).__name__}"
+                             + hint)
+
     def _harmonic(self, w: float) -> np.ndarray:
         """The phasors of the time-harmonic state at the angular frequency w (see :meth:`harmonic`). Collective."""
         f = self.formulation
@@ -928,6 +971,8 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             raise SolveError("harmonic: a body load carried through T0 changes with time (no phase): drive the coil "
                              "from a circuit source, or give the load a constant value")
         self._sources(self.time)
+        if self.circuit is not None:
+            self.circuit._check_topology(w == 0.0)
 
         def data(t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:   # (the right-hand side, the essential values)
             self._apply_loads(t)
@@ -1029,6 +1074,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         """
         comm = self.model.comm
         free = np.array(b.GetDataArray(), copy=True)
+        if not comm.allreduce(bool(np.isfinite(free).all()), op=MPI.LAND):   # (MFEM's solvers abort on them)
+            raise SolveError("the right-hand side is not finite: a load, a boundary value or a source gives NaN or inf "
+                             "(a function of x, t?)")
         free[ess] = 0.0
         if isinstance(solver, mfem.CGSolver):
             z = mfem.Vector(len(free))
@@ -1036,6 +1084,9 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             reference = np.sqrt(max(comm.allreduce(float(free @ np.asarray(z.GetDataArray()))), 0.0))
         else:
             reference = np.sqrt(comm.allreduce(float(free @ free)))
+        if not np.isfinite(reference):
+            raise SolveError("the preconditioned right-hand side is not finite: the matrix has NaN or inf (a material "
+                             "property, a nonlinear law's curve?)")
         if reference == 0.0:   # (no load on the free rows: zero there)
             keep = np.array(x.GetDataArray())[ess]
             x.Assign(0.0)
@@ -1054,8 +1105,10 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         if not solver.GetConverged() and floor is not None and solver.GetFinalNorm() < reference:
             LOGGER.debug("Inexact Newton step kept: the linear solve stopped short of its target.")
         if not solver.GetConverged() and (floor is None or not solver.GetFinalNorm() < reference):
+            hint = "" if np.isfinite(solver.GetFinalNorm()) else (": a singular system? (a field without a boundary "
+                                                                  "condition in a static step, a floating potential)")
             raise SolveError(f"the linear solve did not converge: {solver.GetNumIterations()} iterations, "
-                             f"residual {solver.GetFinalNorm():.3e} (target {self.rel_tol * reference:.3e})")
+                             f"residual {solver.GetFinalNorm():.3e} (target {self.rel_tol * reference:.3e}){hint}")
 
     def _instance(self, material: int) -> tuple[Any, int, int, str, None]:
         """A coil of the circuit: its scalar field (ICOIL: its current; else its voltage), index, vertex load sign, the
@@ -1207,6 +1260,12 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         sets = self.model.sets(boundary)
         if not isinstance(name, str) or name not in sets:
             raise ModelError(f"no {'boundary ' if boundary else ''}attribute set {name!r} (Model.add_set)")
+        mesh = self.model.mesh
+        present = (mesh.bdr_attributes if boundary else mesh.attributes).ToList()
+        absent = sorted(set(sets[name].tolist()) - set(present))
+        if absent:
+            raise ModelError(f"the {'boundary ' if boundary else ''}attribute set {name!r} has attributes not in the "
+                             f"mesh: {absent}")
         return sets[name].tolist()
 
     def _kept_marker(self, attributes: list[int], boundary: bool = False) -> Any:
@@ -1375,7 +1434,7 @@ class LinearSystem(_Points, _Blocks, _Kernel):
             if len(self._points_of[a]):
                 n, p = self._at_points(a, self._points_of[a][:1])
                 if name not in p:
-                    error = f"MATERIAL {a}: the coefficient {name!r} needs {self._missing(name, p)!r}"
+                    error = self._needs(a, name, p)
                     break
                 v = np.asarray(p[name], dtype=float)
                 local = v.shape[1:] if v.shape[:1] == (n,) else v.shape
@@ -1415,6 +1474,20 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         return name
 
 
+def _check_settings(model: Model, f: Formulation, lz: Any, threads: Any) -> None:
+    """The settings of a system that MFEM would abort on, as errors: the formulation's dimension, its order, the
+    out-of-plane length, the threads."""
+    dim = model.mesh.Dimension()
+    if getattr(f, "geometry", dim) != dim:
+        raise ModelError(f"{type(f).__name__}(dim={f.geometry}) on a {dim}D mesh")
+    if isinstance(f.order, bool) or not float(f.order).is_integer() or f.order < 1:
+        raise ModelError(f"{type(f).__name__}: the order is an integer >= 1, not {f.order!r}")
+    if not (np.isfinite(float(lz)) and float(lz) > 0.0):
+        raise ModelError(f"lz (the out-of-plane length; axisymmetric: the fraction of the revolution) > 0, not {lz!r}")
+    if isinstance(threads, bool) or not float(threads).is_integer() or threads < 1:
+        raise ModelError(f"threads: an integer >= 1, not {threads!r}")
+
+
 def _number(value: Any, t: float) -> float:
     """A number, or a function of time at t."""
     return float(value(t)) if callable(value) else float(value)
@@ -1432,8 +1505,17 @@ def _coefficient(value: Any, vdim: int) -> Any:
     if isinstance(value, mfem.Coefficient | mfem.VectorCoefficient):
         return value
     if callable(value):
-        td = len(inspect.signature(value).parameters) == 2
-        return mfem.jit.scalar(td=td)(value) if vdim == 1 else mfem.jit.vector(shape=(vdim,), td=td)(value)
+        n = len(inspect.signature(value).parameters)
+        if n not in (1, 2):
+            raise ValueError(f"a load's function takes the point x (and the time t): f(x) or f(x, t), not {n} "
+                             "argument(s)")
+        try:
+            return mfem.jit.scalar(td=n == 2)(value) if vdim == 1 else \
+                mfem.jit.vector(shape=(vdim,), td=n == 2)(value)
+        except Exception as error:   # (numba's own message is long)
+            raise ValueError(f"a load's function could not be compiled by numba: it returns "
+                             f"{'a number' if vdim == 1 else f'{vdim} values'} from numbers and NumPy "
+                             f"({type(error).__name__}: {str(error).splitlines()[0][:200]})") from error
     v = np.asarray(value, dtype=float)
     if v.size != vdim:
         raise ValueError(f"the value {value!r} has {v.size} component(s); this field takes "

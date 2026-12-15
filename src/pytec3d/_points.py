@@ -93,7 +93,7 @@ class _Points:
         for name, fn in coefficients if laws else ():   # (those the laws' inputs read: B reads mu in T-PHI)
             if name not in replaced:
                 with contextlib.suppress(KeyError):
-                    p[name] = fn(p)
+                    p[name] = self._evaluate(a, name, fn, p)
         for law in laws:   # the secant c = y / s I, tangent c + (dy/ds - y / s) / s^2 v v^T
             c, curve = law.coefficient, law.curve
             inputs = [self._law_input(i, p, a, idx) for i in law.inputs]
@@ -112,8 +112,28 @@ class _Points:
         for name, fn in coefficients:
             if name not in p:
                 with contextlib.suppress(KeyError):
-                    p[name] = fn(p)
+                    p[name] = self._evaluate(a, name, fn, p)
         return len(idx), p
+
+    def _evaluate(self, a: int, name: str, fn: Any, p: dict[str, Any]) -> Any:
+        """A coefficient of the formulation from the values of an attribute: a value missing (KeyError) passed on,
+        another error a ModelError naming the material and the shapes of its values."""
+        try:
+            return fn(p)
+        except KeyError:
+            raise
+        except Exception as error:
+            shapes = ", ".join(f"{k} {np.shape(v)}" for k, v in p.items() if k != "x" and not callable(v))
+            raise ModelError(f"MATERIAL {a}: the coefficient {name!r} of {type(self.formulation).__name__} from the "
+                             f"values {shapes}: {type(error).__name__}: {error}") from error
+
+    def _needs(self, a: int, name: str, p: dict[str, Any]) -> str:
+        """The message of a coefficient missing a value."""
+        missing = self._missing(name, p)
+        if a not in self.model.materials:
+            return (f"attribute {a} has no material (model.materials[{a}] = Material(...)): taken as NON_CONDUCTING, "
+                    f"the coefficient {name!r} needs {missing!r}")
+        return f"MATERIAL {a}: the coefficient {name!r} needs {missing!r}"
 
     def _law_input(self, name: Any, p: dict[str, Any], a: int, idx: np.ndarray) -> Any:
         """An input of a law at points of an attribute: an output field (points, 3), or a property of the material.
@@ -213,7 +233,7 @@ class _Points:
                 if a not in attributes:
                     continue
                 if name not in p:
-                    raise ModelError(f"MATERIAL {a}: the coefficient {name!r} needs {self._missing(name, p)!r}")
+                    raise ModelError(self._needs(a, name, p))
                 v = np.asarray(p[name], dtype=float)
                 v = v[:len(idx)] if v.shape[:1] == (n,) else v
                 if len(shape) < 2:

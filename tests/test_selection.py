@@ -7,6 +7,7 @@ import pytest
 
 from pytec3d import AV, Domain, Field, LinearSystem, Material, Model
 from pytec3d._mfem import MPI, mfem
+from pytec3d.errors import ModelError
 
 
 def square(n=4):
@@ -87,13 +88,21 @@ def test_attributes_set_on_a_selection_keep_its_entities():
 
 
 def test_errors():
+    """What would select wrongly or fail inside MFEM: told."""
     model = square()
-    with pytest.raises(KeyError):
+    with pytest.raises(ModelError, match="no attribute set 'no such set'"):
         len(model.select(attribute="no such set"))
+    with pytest.raises(ModelError, match="kind 'faces'"):
+        model.select(kind="faces")
+    for where in (lambda p: p[:2, 0] > 0, lambda p: True):
+        with pytest.raises(ModelError, match="the predicate gave"):
+            len(model.select(where=where))
+    for value in (0, -3, 2.5, np.nan):
+        with pytest.raises(ModelError, match="integer >= 1"):
+            model.set_attribute(model.select(attribute=2), value)
+    with pytest.raises(ModelError, match="not of vertices"):
+        model.set_attribute(model.select(kind="vertices"), 3)
 
-
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-q"]))
 
 
 def test_ranks_without_elements():
@@ -116,3 +125,6 @@ def test_ranks_without_elements():
     nothing = Model(empty)
     assert nothing.select(kind="vertices").positions.shape == (0, 2)
     assert len(nothing.select(where=lambda p: p[:, 0] > 0)) == 0 and len(nothing.select(nearest=(0, 0))) == 0
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))
