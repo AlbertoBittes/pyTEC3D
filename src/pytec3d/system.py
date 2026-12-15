@@ -614,7 +614,11 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         self._set(on, boundary=True)   # (a ModelError now if no such set)
         flux = BoundaryFlux(field, on, value)
         self.boundary_fluxes.append(flux)
-        self._apply_loads()
+        try:
+            self._apply_loads()
+        except Exception:
+            self.boundary_fluxes.pop()   # (a call that failed leaves nothing)
+            raise
         return flux
 
     def vertex_load(self, field: F, on: Selection, value: Any) -> VertexLoad:
@@ -701,7 +705,11 @@ class LinearSystem(_Points, _Blocks, _Kernel):
         self._set(on)   # (a ModelError now if no such set)
         load = BodyLoad(field, on, value)
         self.body_loads.append(load)
-        self._apply_loads()
+        try:
+            self._apply_loads()
+        except Exception:
+            self.body_loads.pop()   # (a call that failed leaves nothing)
+            raise
         return load
 
     @_raising
@@ -1427,7 +1435,11 @@ def _coefficient(value: Any, vdim: int) -> Any:
         td = len(inspect.signature(value).parameters) == 2
         return mfem.jit.scalar(td=td)(value) if vdim == 1 else mfem.jit.vector(shape=(vdim,), td=td)(value)
     v = np.asarray(value, dtype=float)
-    return mfem.ConstantCoefficient(float(v)) if vdim == 1 else mfem.VectorConstantCoefficient(mfem.Vector(v))
+    if v.size != vdim:
+        raise ValueError(f"the value {value!r} has {v.size} component(s); this field takes "
+                         f"{'a number' if vdim == 1 else f'{vdim} (a vector)'}")
+    return mfem.ConstantCoefficient(float(v.flat[0])) if vdim == 1 else \
+        mfem.VectorConstantCoefficient(mfem.Vector(v.ravel()))
 
 
 class NonlinearSystem(LinearSystem):

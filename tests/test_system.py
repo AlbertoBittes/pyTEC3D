@@ -131,6 +131,28 @@ def test_a_failing_function_raises():
         system.step(1.0, static=True)
 
 
+def test_a_value_of_the_wrong_size():
+    """A constant of other components than the field's: told by the call (or the step, changed later), never read in
+    part."""
+    model = square(2, 4)
+    model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+    system = LinearSystem(model, AV(dim=2, order=1))
+    with pytest.raises(ValueError, match="3 component.*a number"):
+        system.boundary_condition(Field.A, "ends", (0.0, 0.0, 1.0))
+    system.boundary_condition(Field.A, "ends", 0.0)
+    with pytest.raises(ValueError, match="takes a number"):
+        system.body_load(Field.JS, "all", (0.0, 0.0, J))
+    load = system.body_load(Field.JS, "all", J)
+    load.value = (J, J)   # (changed later: told by the step)
+    with pytest.raises(ValueError, match="2 component"):
+        system.step(1.0, static=True)
+    load.value = J
+    system.step(1.0, static=True)
+    in_3d = LinearSystem(cube(2), AV(dim=3))
+    with pytest.raises(ValueError, match=r"1 component.*3 \(a vector\)"):
+        in_3d.body_load(Field.JS, "all", 1.0)
+
+
 def test_axisymmetric_potential():
     """2D axisymmetric A_z (= -A_phi), Js uniform on 1 < r < 2, the exact A_z = a r^2 fixed on the boundary:
     -d/dr (nu (1/r) d(r A)/dr) = J gives a = -mu0 J / 3 (order 2: exact)."""
