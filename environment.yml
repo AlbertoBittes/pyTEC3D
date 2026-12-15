@@ -5,11 +5,11 @@
 #   conda env create -f environment.yml && conda activate pytec3d-dev
 #   pip install --no-deps -e .                                         # the package from the sources
 #
-# <channel>: the channel of the project; a local build of the packages instead: -c ./output (rattler-build, see
-# docs/installation.rst).
+# bitteal: the channel of the project (anaconda.org); a local build of the packages instead: -c ./output
+# (rattler-build, see docs/installation.rst).
 name: pytec3d-dev
 channels:
-  - <channel>
+  - bitteal
   - conda-forge
 dependencies:
   - python=3.12

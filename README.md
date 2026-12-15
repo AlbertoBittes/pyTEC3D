@@ -3,6 +3,8 @@
 python Tokamak Eddy-currents Code 3D: a finite-element code for the electromagnetic simulation of plasma equilibria
 and disruptions.
 
+Documentation: <https://pytec3d.readthedocs.io/en/latest/>
+
 This branch (`pymfem-api`) is the new major version: a pure Python solver on MFEM through PyMFEM (no VTK, no C++
 solver). The previous implementation (pyTEC3D 0.5: VTK API, C++ / libMesh solver) lives on `main`; its examples and
 documentation are being ported here (`examples/`, `docs/`).
@@ -56,7 +58,7 @@ the commands; conditions and loads are on attribute sets, as in MFEM.
 Linux and Windows (conda packages, `conda/recipe.yaml`, built by `.github/workflows/conda.yml`):
 
 ```bash
-conda create -n pytec3d -c <channel> -c conda-forge pytec3d
+conda create -n pytec3d -c bitteal -c conda-forge pytec3d
 ```
 
 `pytec3d` brings `pytec3d-mfem` (MFEM 4.10: MPI, hypre, METIS, MUMPS, GSLIB), `pytec3d-pymfem` (PyMFEM 4.10, parallel),

@@ -10,12 +10,12 @@ Conda packages
 --------------
 
 The conda packages are built by the GitHub workflow ``.github/workflows/conda.yml`` from ``conda/recipe.yaml`` for
-Linux and Windows (x86_64), and published on the channel of the project; the dependencies come from `conda-forge
-<https://conda-forge.org/>`_:
+Linux and Windows (x86_64), and published on the anaconda.org channel ``bitteal``; the dependencies come from
+`conda-forge <https://conda-forge.org/>`_:
 
 .. code-block:: bash
 
-   conda create -n pytec3d -c <channel> -c conda-forge pytec3d
+   conda create -n pytec3d -c bitteal -c conda-forge pytec3d
    conda activate pytec3d
    python -c "import pytec3d; print(pytec3d.__version__)"
 
@@ -65,7 +65,7 @@ The Windows packages are installed the same way, in a conda environment (Minifor
 
 .. code-block:: bat
 
-   conda create -n pytec3d -c <channel> -c conda-forge pytec3d
+   conda create -n pytec3d -c bitteal -c conda-forge pytec3d
    conda activate pytec3d
    mpiexec -n 4 python macro.py
 
@@ -89,7 +89,7 @@ then, in the Ubuntu terminal:
 
    curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
    bash Miniforge3-Linux-x86_64.sh -b && ~/miniforge3/bin/conda init && exec bash
-   conda create -n pytec3d -c <channel> -c conda-forge pytec3d
+   conda create -n pytec3d -c bitteal -c conda-forge pytec3d
    conda activate pytec3d
 
 The Windows drives are under ``/mnt/c``, ``/mnt/d``, ... (work in the Linux home folder for speed); a ParaView

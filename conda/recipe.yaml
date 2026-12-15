@@ -7,7 +7,7 @@
 #   pytec3d         linux-64, win-64  the Python API, the element library and the prebuilt native helpers
 #                                     (native/CMakeLists.txt)
 #
-# conda install -c <channel> -c conda-forge pytec3d installs them, MPI (Open MPI on Linux, MS-MPI on Windows) and the
+# conda install -c bitteal -c conda-forge pytec3d installs them, MPI (Open MPI on Linux, MS-MPI on Windows) and the
 # mpi4py of that MPI.
 #
 # Linux: rattler-build build -r conda/recipe.yaml -c conda-forge      (variants: conda/variants.yaml)
