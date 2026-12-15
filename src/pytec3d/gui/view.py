@@ -10,6 +10,7 @@ import numpy as np
 import pygfx as gfx
 from rendercanvas.offscreen import OffscreenRenderCanvas
 
+from .._mfem import mfem
 from ..domain import Domain
 from ..selection import Selection
 from .field_mesh import FieldMaterial, FieldMesh
@@ -105,9 +106,14 @@ class View:
             self._tessellation = None
             self.canvas.request_draw(self._draw)
             return
+        self._check()
         field = self._grid_function()
+        n = 1 if field is None else _components(field)
+        if n > 1 and self.component is not None and not 0 <= self.component < n:   # (a scalar: its value)
+            raise ValueError(f"view.component: 0 to {n - 1} for this field, or None (the magnitude)")
         t = self._tessellation = Tessellation(model.mesh, field, self.component, self.refinement)
-        shown = np.ones(model.mesh.GetNE(), dtype=bool) if self.hidden is None else ~self.hidden.mask
+        hidden = self._of_model(self.hidden)
+        shown = np.ones(model.mesh.GetNE(), dtype=bool) if hidden is None else ~hidden.mask
         surface, edges = None, np.zeros((0, 2, 3))
         if self.plane is not None and self.cut == "elements":
             shown &= side(self.plane, t.centers) <= 0
@@ -160,6 +166,8 @@ class View:
 
     def fit(self, direction: str | None = None) -> None:
         """Show everything, optionally from a direction: "x", "-x", "y", "-y", "z", "-z", "iso"."""
+        if direction is not None and direction not in DIRECTIONS:
+            raise ValueError(f"view.fit: one of {', '.join(DIRECTIONS)} or None, not {direction!r}")
         flat = self._tessellation is not None and self._tessellation.dim == 2
         if direction is None and self._fitted is None:
             direction = "z" if flat else "iso"
@@ -201,6 +209,30 @@ class View:
         self._small.world.rotation = self._camera.world.rotation
         self._renderer.render(self._triad, self._small, flush=True, clear=False, rect=(0, h - 110, 110, 110))
 
+    def _check(self) -> None:
+        """The attributes' values: told, not drawn wrongly (a selection or hidden elements of another model: not
+        shown, they belong to the model shown before)."""
+        if self.cut not in ("clip", "slice", "elements"):
+            raise ValueError(f"view.cut: 'clip', 'slice' or 'elements', not {self.cut!r}")
+        if not hasattr(gfx.cm, self.colormap):
+            names = sorted(n for n in dir(gfx.cm) if not n.startswith("_") and isinstance(getattr(gfx.cm, n),
+                                                                                         gfx.TextureMap))
+            raise ValueError(f"view.colormap: one of pygfx's maps ({', '.join(names)}), not {self.colormap!r}")
+        if isinstance(self.contours, bool) or int(self.contours) != self.contours or self.contours < 0:
+            raise ValueError(f"view.contours: an integer >= 0 (0: continuous), not {self.contours!r}")
+        if self.range is not None:
+            low, high = (float(x) for x in self.range)
+            if not (np.isfinite(low) and np.isfinite(high) and low < high):
+                raise ValueError(f"view.range: (low, high), finite, low < high, or None, not {self.range!r}")
+        if self.plane is not None and not np.linalg.norm(np.asarray(self.plane[1], dtype=float)) > 0.0:
+            raise ValueError(f"view.plane: (point, normal), the normal not zero, not {self.plane!r}")
+        if self.hidden is not None and self.hidden.kind != "elements":
+            raise ValueError(f"view.hidden: a selection of elements, not of {self.hidden.kind} (.elements())")
+
+    def _of_model(self, selection: Selection | None) -> Selection | None:
+        """A selection if it is of the model shown."""
+        return selection if selection is not None and selection.model is self._model() else None
+
     def _sight(self) -> np.ndarray:
         return np.array(self._camera.world.forward, dtype=float)
 
@@ -224,7 +256,7 @@ class View:
             self._shown.add(mesh)
 
     def _highlight(self, t: Tessellation) -> None:
-        s = self.selection
+        s = self._of_model(self.selection)
         if s is None or not len(s):
             return
         if s.kind == "vertices":
@@ -341,11 +373,13 @@ class View:
         """The indices of the entities of a kind shown whose position is inside a rectangle of the view, at any
         depth."""
         model = self._model()
+        if model is None:
+            return np.zeros(0, dtype=np.int64)
         t = self._tessellation
         x = t.centers if kind == "elements" and t is not None and t.mesh is model.mesh \
             else model.select(kind=kind).positions
         shown = np.ones(len(x), dtype=bool)
-        if self.hidden is not None:
+        if self._of_model(self.hidden) is not None:
             rest = ~self.hidden
             shown = rest.mask if kind == "elements" else (rest.vertices() if kind == "vertices"
                                                           else rest.boundary()).mask
@@ -357,6 +391,14 @@ class View:
         px, py = 0.5 * w * (1 + p[:, 0] / p[:, 3]), 0.5 * h * (1 - p[:, 1] / p[:, 3])
         return np.flatnonzero(shown & (px >= min(x0, x1)) & (px <= max(x0, x1)) & (py >= min(y0, y1))
                               & (py <= max(y0, y1)))
+
+
+def _components(field: Any) -> int:
+    """The components of a grid function's values (an edge or face field: the space dimension)."""
+    fes = field.FESpace()
+    fe = fes.GetFE(0) if fes.GetNE() else None
+    vector = fe is not None and fe.GetRangeType() != mfem.FiniteElement.SCALAR
+    return fes.GetMesh().SpaceDimension() if vector else fes.GetVDim()
 
 
 def _limits(drawn: list[Patches]) -> tuple[float, float]:

@@ -270,3 +270,41 @@ def test_coil_directions():
     plane = Model(mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))
     view.model, view.system = plane, None
     assert len(view._coil_directions(Tessellation(plane.mesh), np.ones(4, dtype=bool))[0]) == 0
+
+
+def test_view_checks():
+    """The view's attributes told when wrong, not drawn wrongly; a selection of a model shown before: not drawn; no
+    model: nothing picked."""
+    pytest.importorskip("pygfx")
+    from pytec3d.gui import View
+    try:
+        view = View(size=(200, 200))
+    except RuntimeError as error:   # (no graphics adapter)
+        pytest.skip(str(error))
+    before = Model(box("hexahedra", n=2))
+    view.model, view.selection, view.hidden = before, before.select(attribute=1), before.select()
+    view.replot()
+    view.model = Model(box("tetrahedra", n=1))
+    view.replot()   # (the old selections: not shown)
+    assert len(view._drawn) > 0
+    view.field = grid_function(view.model.mesh, 1)
+    view.component = 2   # (a scalar: its value)
+    view.replot()
+    fec = mfem.L2_FECollection(1, 3)
+    fes = mfem.FiniteElementSpace(view.model.mesh, fec, 3)
+    view.field = mfem.GridFunction(fes)   # (a vector field; its space kept alive here)
+    view.field.Assign(1.0)
+    for name, value, message in (("component", 3, "0 to 2"), ("cut", "clp", "'clip'"), ("colormap", "viridiss", "maps"),
+                                 ("contours", -1, "integer >= 0"), ("range", (1.0, 1.0), "low < high"),
+                                 ("plane", ((0, 0, 0), (0, 0, 0)), "normal not zero"),
+                                 ("hidden", view.model.select(kind="vertices"), "of elements")):
+        good = getattr(view, name)
+        setattr(view, name, value)
+        with pytest.raises(ValueError, match=message):
+            view.replot()
+        setattr(view, name, good)
+    with pytest.raises(ValueError, match="view.fit"):
+        view.fit("xy")
+    view.model = None
+    view.replot()
+    assert view.pick(100, 100) is None and len(view.box(0, 0, 100, 100)) == 0
