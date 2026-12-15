@@ -165,3 +165,13 @@ def test_the_mesh_checked(window):
     assert window.run("empty = mfem.Mesh(3, 0, 0, 0, 3)\nempty.FinalizeTopology()\nview.model = Model(empty)")
     QtTest.QTest.qWait(50)
     assert [text for text, _, _ in rows(window, "Mesh")] == ["elements", "boundary elements", "vertices"]
+
+
+def test_coil_box(window):
+    """The box of the coils writes its line; the line sets the box."""
+    window.coils.click()
+    QtTest.QTest.qWait(20)
+    assert window.lines[-1] == "view.coils = True" and window.view.coils
+    window.run("view.coils = False")
+    QtTest.QTest.qWait(20)
+    assert not window.coils.isChecked()

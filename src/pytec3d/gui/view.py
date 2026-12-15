@@ -10,6 +10,7 @@ import numpy as np
 import pygfx as gfx
 from rendercanvas.offscreen import OffscreenRenderCanvas
 
+from ..domain import Domain
 from ..selection import Selection
 from .field_mesh import FieldMaterial, FieldMesh
 from .triangles import Patches, Tessellation, clip, first_hit, side
@@ -58,6 +59,9 @@ class View:
         self.edges = True
         #: The number of arrows of a vector field.
         self.vectors = 0
+        #: The current direction of the system's stranded coils (arrows: :attr:`vectors` of them, else 400): solved
+        #: from their shapes, or given (``T``).
+        self.coils = False
         #: The opacity of the surface.
         self.opacity = 1.0
         #: The parts of each element edge for curved elements (None: by the order of the mesh).
@@ -139,13 +143,15 @@ class View:
         self._drawn += levels
         if self.edges and len(edges):
             self._shown.add(_lines(edges, "#20242c", 1.0, opacity=0.55 if opacity == 1.0 else 0.2))
-        if self.vectors:
-            near = shown
-            if section:   # (on the section; a clip: on the side kept too)
-                near = t.crossed(self.plane)
-                if self.cut == "clip":
-                    near = near | (side(self.plane, t.centers) <= 0)
-            self._arrows(*t.vectors(shown & near, self.vectors))
+        near = shown
+        if section:   # (arrows on the section; a clip: on the side kept too)
+            near = t.crossed(self.plane)
+            if self.cut == "clip":
+                near = near | (side(self.plane, t.centers) <= 0)
+        if self.vectors and field is not None:
+            self._arrows(*t.vectors(shown & near, self.vectors), self.vectors)
+        if self.coils:
+            self._arrows(*self._coil_directions(t, shown & near), self.vectors or 400, "#c92a2a")
         self._highlight(t)
         if self._fitted is not model:
             self.fit()
@@ -234,13 +240,30 @@ class View:
                 gfx.MeshBasicMaterial(color="#ff2d6f", opacity=0.45, side="both", depth_compare="<=")))
         self._shown.add(_lines(edges, "#ff2d6f", 2.5))
 
-    def _arrows(self, x: np.ndarray, v: np.ndarray) -> None:
+    def _coil_directions(self, t: Tessellation, shown: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The current direction of the stranded coils, averaged on each element shown, at its center: at most
+        :attr:`vectors` (else 400) elements."""
+        s, none = self.system, (np.zeros((0, 3)), np.zeros((0, 3)))
+        if s is None or s.model is not self._model() or t.dim != 3:
+            return none
+        d = np.array(s._direction)   # (the solved ones; a T0 formulation: every coil's)
+        for a, at in s._points_of.items():
+            given = s.model.materials[a].properties.get("T") if a in s.model.materials else None
+            if s._domain[a] == Domain.STRANDED_COIL and a not in s._directed and given is not None and len(at):
+                d[at] = given(s._X[at].copy()) if callable(given) else np.asarray(given, dtype=float)
+        ne = t.mesh.GetNE()
+        sums = np.stack([np.bincount(s._point_element, d[:, k], minlength=ne) for k in range(3)], axis=1)
+        elements = np.flatnonzero(shown & (np.linalg.norm(sums, axis=1) > 0))
+        elements = elements[:: max(1, -(-len(elements) // (self.vectors or 400)))]
+        return t.centers[elements], sums[elements]
+
+    def _arrows(self, x: np.ndarray, v: np.ndarray, count: int, color: str = "#15181e") -> None:
         size = np.linalg.norm(v, axis=1)
         if not len(x) or size.max() == 0.0:
             return
         some = size > 1e-3 * size.max()
         x, v, size = x[some], v[some] / size[some, None], size[some]
-        length = 1.4 * np.linalg.norm(np.ptp(self._tessellation.vertices, axis=0)) / max(self.vectors, 8) ** (
+        length = 1.4 * np.linalg.norm(np.ptp(self._tessellation.vertices, axis=0)) / max(count, 8) ** (
             1 / self._tessellation.dim) * np.sqrt(size / size.max())
         a = np.where(np.abs(v[:, :1]) < 0.9, [[1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0]])
         a = np.cross(v, a)
@@ -252,7 +275,7 @@ class View:
         for shape, at in ((gfx.cylinder_geometry(0.035, 0.035, 0.65, 8), 0.325), (gfx.cone_geometry(0.1, 0.35, 12),
                                                                                   0.825)):
             shape.positions.data[:, 2] += at
-            mesh = gfx.InstancedMesh(shape, gfx.MeshBasicMaterial(color="#15181e"), len(x))
+            mesh = gfx.InstancedMesh(shape, gfx.MeshBasicMaterial(color=color), len(x))
             for i, m in enumerate(matrices):
                 mesh.set_matrix_at(i, m)
             self._shown.add(mesh)

@@ -228,6 +228,7 @@ class Window(QtWidgets.QMainWindow):
         self.isosurfaces.setText(", ".join(f"{x:g}" for x in v.isosurfaces))
         self.arrows.setText(str(v.vectors) if v.vectors else "")
         self.edges.setChecked(v.edges)
+        self.coils.setChecked(v.coils)
         self.cut.setCurrentText(v.cut)
         if v.plane is None:
             self.axis.setCurrentIndex(0)
@@ -565,6 +566,10 @@ class Window(QtWidgets.QMainWindow):
         self.edges = QtWidgets.QCheckBox("Edges")
         self.edges.clicked.connect(lambda on: self.run(f"view.edges = {on}"))
         bar.addWidget(self.edges)
+        self.coils = QtWidgets.QCheckBox("Coils")
+        self.coils.setToolTip("The current direction of the stranded coils (3D), before any step")
+        self.coils.clicked.connect(lambda on: self.run(f"view.coils = {on}"))
+        bar.addWidget(self.coils)
         bar.addSeparator()
         self.axis = self._choice(bar, "Cut", ["no", "x", "y", "z", "-x", "-y", "-z"], lambda i: self._plane())
         self.cut = self._choice(bar, "", ["clip", "slice", "elements"], lambda i: self.run(

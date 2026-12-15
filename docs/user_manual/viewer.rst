@@ -43,6 +43,9 @@ fields as they are now. The window replots after each line (*auto*); in a loop, 
      - Surfaces of constant value
    * - ``view.vectors = 500``
      - Arrows
+   * - ``view.coils = True``
+     - The current direction of the stranded coils (3D), solved from their shapes or given (``T``): before a step, a
+       coil fed the wrong way or a cut facing the wrong side shows
    * - ``view.plane = ((0, 0, 0.1), (0, 0, 1))``
      - A cut (point, normal); ``view.cut``: ``"clip"``, ``"slice"``, ``"elements"``
    * - ``view.hidden = model.select(attribute=1)``

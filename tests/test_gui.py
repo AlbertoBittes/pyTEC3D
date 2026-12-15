@@ -215,3 +215,58 @@ def test_periodic():
     assert np.unique(t.centers[:, 2]) == pytest.approx([0.125, 0.375, 0.625, 0.875])
     top = t.section(np.ones(64, dtype=bool), ((0.0, 0.0, 0.9), (0.0, 0.0, 1.0)))
     assert sum(np.linalg.norm(area(p.corners), axis=1).sum() for p in top) == pytest.approx(1.0)
+
+
+def test_coil_directions():
+    """The current direction of a stranded coil before any solve: solved from its shape (a ring about the y axis: the
+    tangent of its circles, on the coil only), given (T, a function of the points); none hidden, without a system, in
+    2D."""
+    pytest.importorskip("pygfx")
+    import os
+    import runpy
+    from pathlib import Path
+
+    from pytec3d import AV, LinearSystem
+    from pytec3d.gui import View
+    here = Path(__file__).resolve().parents[1] / "examples" / "coil_3D_avoltemf"
+    before = os.getcwd()
+    try:
+        os.chdir(here)
+        ns = runpy.run_path(str(here / "macro.py"), run_name="__main__")
+    finally:
+        os.chdir(before)
+    system, model = ns["system"], ns["system"].model
+    try:
+        view = View(size=(200, 200))
+    except RuntimeError as error:   # (no graphics adapter)
+        pytest.skip(str(error))
+    view.system, view.coils = system, True
+    t = Tessellation(model.mesh)
+    every = np.ones(model.mesh.GetNE(), dtype=bool)
+
+    def tangency(x, v):
+        theta = np.arctan2(-x[:, 2], x[:, 0])
+        tangent = np.stack([-np.sin(theta), 0 * theta, -np.cos(theta)], axis=1)
+        return np.sum(tangent * v / np.linalg.norm(v, axis=1, keepdims=True), axis=1)
+
+    x, v = view._coil_directions(t, every)
+    assert len(x) == len(model.select(attribute=23))   # (80: all of them, fewer than 400)
+    assert np.all(np.abs(np.hypot(x[:, 0], x[:, 2]) - 0.5) < 0.1) and np.all(np.abs(x[:, 1] + 0.5) < 0.1)
+    c = tangency(x, v)
+    assert np.all(np.abs(c) > 0.95) and (np.all(c > 0) or np.all(c < 0))
+    view.vectors = 50
+    assert len(view._coil_directions(t, every)[0]) <= 50
+    view.replot()   # (drawn: no error)
+
+    coil = model.materials[23]
+    coil.properties["T"] = lambda p: np.stack([-p[:, 2], 0 * p[:, 0], p[:, 0]], axis=1)   # (the other way round)
+    given = LinearSystem(model, AV(dim=3), circuit=ns["circuit"])
+    view.system = given
+    x, v = view._coil_directions(t, every)
+    assert len(x) and np.all(tangency(x, v) < -0.95) == np.all(c > 0)
+    assert len(view._coil_directions(t, model.select(attribute=[21, 24]).mask)[0]) == 0
+    view.system = None
+    assert len(view._coil_directions(t, every)[0]) == 0
+    plane = Model(mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))
+    view.model, view.system = plane, None
+    assert len(view._coil_directions(Tessellation(plane.mesh), np.ones(4, dtype=bool))[0]) == 0
