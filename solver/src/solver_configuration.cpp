@@ -61,6 +61,11 @@ bool PetscSolverConfiguration::set_settings(const SolverSettings &settings)
         CHKERRABORT(comm, ierr);
     }
 
+    // PETSc's log from the options on: -log_view (a default option) makes PetscFinalize view it, and it aborts when no
+    // handler was started - a run whose solves never configured a KSP (configure_solver starts it too)
+    ierr = PetscLogDefaultBegin();
+    CHKERRABORT(comm, ierr);
+
     settings_ = settings;
     has_settings_ = true;
     // Only MUMPS factorizes a symmetric indefinite matrix with pivoting: with another package, "auto" is lu.
