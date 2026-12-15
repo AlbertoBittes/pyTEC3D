@@ -294,11 +294,14 @@ Features:
 3. Periodicity: sector meshes with elements on the axis touching both cuts (MFEM's topological periodicity cannot;
    coil_3D_avoltemf_edge_prisms and _prism21 skipped); anti-periodicity (missing on main too).
 4. From main, not now: restart and solver states.
-5. Viewer: several ranks; MFEM's errors as Python exceptions (an MFEM built with `MFEM_USE_EXCEPTIONS`, with the abort
-   kept as the default on several ranks): now they end the program.
+5. Viewer: several ranks.
 
 Left out by decision:
 
+* **MFEM's errors as Python exceptions**: it needs MFEM built with `MFEM_USE_EXCEPTIONS` and a patch around every
+  PyMFEM wrapper (most have no catch), and on several ranks (the usual run) the abort must stay anyway: the other ranks
+  would wait for the one that failed. Too easy to get wrong for a simple viewer: an error inside MFEM closes it, and the
+  session's lines are kept in `~/.cache/pytec3d/session.py`.
 * **A direct solver**: it needs a gauge, and there is none for order > 1. The iterative solvers work at any order.
 * The tree gauge, for the same reason.
 * Scaling the circuit's rows against the fields' in the solve's tolerance: harmonic T-phi with a current source is within
