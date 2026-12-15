@@ -1631,7 +1631,8 @@ class NonlinearSystem(LinearSystem):
         previous = self._vector(self.solution)
         previous[ess] = x[ess]
         r0, norm0 = residual(previous)
-        r, norm = residual(x) if not np.array_equal(x, previous) else (r0, norm0)
+        moved = comm.allreduce(not np.array_equal(x, previous), op=MPI.LOR)   # (collective: on every rank alike)
+        r, norm = residual(x) if moved else (r0, norm0)
         if not np.isfinite(norm) or norm >= norm0:
             x, r, norm = previous, *residual(previous)
         self._max_residual = max(self._max_residual, norm0)
