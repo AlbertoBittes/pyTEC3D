@@ -97,7 +97,8 @@ class View:
         self._overlay.clear()
         self._drawn = []
         model = self._model()
-        if model is None:
+        if model is None or model.mesh.GetNE() == 0:   # (nothing to draw)
+            self._tessellation = None
             self.canvas.request_draw(self._draw)
             return
         field = self._grid_function()

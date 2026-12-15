@@ -100,7 +100,7 @@ class Tessellation:
             mesh.GetElementData(g, v, a)
             self.elements[g] = np.flatnonzero(sizes == n)
             self.corners[g] = CSR._ints(v.GetData(), v.Size()).reshape(-1, n)
-        self.vertices = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(mesh.GetNV(), -1)[:, :self.sdim]
+        self.vertices = np.asarray(mesh.GetVertexArray(), dtype=float).reshape(-1, self.sdim)
         self.attributes = np.asarray(mesh.GetAttributeArray(), dtype=np.int64).reshape(-1)
         nodes = mesh.GetNodes()
         self._linear = mfem.H1_FECollection(1, self.dim)

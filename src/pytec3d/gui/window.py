@@ -20,14 +20,17 @@ from ..system import LinearSystem
 from .circuit_view import ELEMENTS, Schematic
 from .forms import PUBLIC, Form, classes, methods, parameters
 from .objects import Objects
+from .quality import summary
 from .view import DIRECTIONS, PALETTE, View
 
 IMPORTS = "import numpy as np\nfrom pytec3d import *\nfrom pytec3d.circuit import Circuit\n" \
-          "from pytec3d._mfem import mfem"
+          "from pytec3d._mfem import mfem\nfrom pytec3d.gui import quality"
 KINDS = {"Elements": "elements", "Boundary elements": "boundary", "Vertices": "vertices", "Attributes": "attribute",
          "Boundary attributes": "boundary attribute"}
 #: The lines of the last session.
 SESSION = Path.home() / ".cache" / "pytec3d" / "session.py"
+#: Elements below this scaled Jacobian are listed as distorted.
+DISTORTED = 0.2
 #: The names given to the new objects.
 NAMES = {"LinearSystem": "system", "NonlinearSystem": "system", "NonlinearLaw": "law", "PeriodicBoundary": "periodic"}
 
@@ -43,6 +46,8 @@ class Window(QtWidgets.QMainWindow):
         self.view = View(canvas=self.canvas)
         self.setCentralWidget(self.canvas)
         self._refreshing = False
+        self._summary: tuple[Any, Any] = (None, None)
+        self._last_pick: np.ndarray | None = None
         self._console()
         self._lists()
         self._circuits()
@@ -185,16 +190,19 @@ class Window(QtWidgets.QMainWindow):
         self.tree.clear()
         if model is not None:
             mesh = model.mesh
-            self._group("Mesh", [(f"{n} {kind}", "", None) for n, kind in (
-                (mesh.GetNE(), "elements"), (mesh.GetNBE(), "boundary elements"), (mesh.GetNV(), "vertices"))])
+            self._group("Mesh", self._mesh_rows(mesh))
             hidden = np.zeros(mesh.GetNE(), dtype=bool) if self.view.hidden is None else self.view.hidden.mask
             elements = model.select()
             attributes = elements.attributes
             group = self._group("Attributes", [])
             for k, a in enumerate(np.unique(attributes).tolist()):
                 material = model.materials.get(a)
-                text = f"{a}" if material is None else f"{a}  {material.domain.name.lower().replace('_', ' ')}"
+                text = f"{a}  no material" if material is None else \
+                    f"{a}  {material.domain.name.lower().replace('_', ' ')}"
                 item = QtWidgets.QTreeWidgetItem(group, [text, str(int((attributes == a).sum()))])
+                if material is None:
+                    item.setForeground(0, QtGui.QColor("#b35c00"))
+                    item.setToolTip(0, "No material: right button")
                 item.setData(0, QtCore.Qt.ItemDataRole.UserRole, ("attribute", a))
                 color = QtGui.QPixmap(12, 12)
                 color.fill(QtGui.QColor.fromRgbF(*PALETTE[k % len(PALETTE)]))
@@ -209,6 +217,8 @@ class Window(QtWidgets.QMainWindow):
                                                     for n, a in model.sets(boundary=True).items()])
             self._group("Loads and Boundary Conditions", self._loads())
             self._group("Fields", [("(attributes)", "", ("field", "None")), *self._fields(mesh)])
+            if self.view.selection is not None:
+                self._group("Selection", self._selection_rows(self.view.selection))
         self.objects.refresh()
         self._schematic()
         v = self.view   # (the widgets as the values typed in the console)
@@ -222,6 +232,41 @@ class Window(QtWidgets.QMainWindow):
         if v.plane is None:
             self.axis.setCurrentIndex(0)
         self._refreshing = False
+
+    def _mesh_rows(self, mesh: Any) -> list[tuple[str, str, Any]]:
+        """The numbers of entities, the geometries, the extent, the edges and the elements' quality (made again when
+        the mesh changed)."""
+        key = (mesh, mesh.GetSequence(), mesh.GetNE(), mesh.GetNV())
+        if self._summary[0] != key:
+            self._summary = (key, summary(mesh))
+        s = self._summary[1]
+        rows: list[tuple[str, str, Any]] = [(kind, str(n), None) for kind, n in (
+            ("elements", mesh.GetNE()), ("boundary elements", mesh.GetNBE()), ("vertices", mesh.GetNV()))]
+        rows += [(f"  {name}", str(n), None) for name, n in s["geometries"].items()]
+        if s["low"] is not None:
+            rows += [(f"{'xyz'[k]}  {lo:.5g} to {hi:.5g}", "", None) for k, (lo, hi) in enumerate(zip(s["low"],
+                                                                                                   s["high"]))]
+            rows.append((f"edges  {s['edges'][0]:.3g} to {s['edges'][1]:.3g}", "", None))
+            q = s["quality"]
+            rows.append((f"quality  {np.nanmin(q):.3g} to {np.nanmax(q):.3g}", "", None))
+            for text, below in (("inverted", 0.0), (f"distorted (< {DISTORTED:g})", DISTORTED)):
+                n = int((q < below).sum())
+                if n:
+                    rows.append((f"{text} elements", str(n), ("quality", f"< {below:g}")))
+        return rows
+
+    def _selection_rows(self, s: Any) -> list[tuple[str, str, Any]]:
+        """The selection: its number, attributes and extent."""
+        rows: list[tuple[str, str, Any]] = [(s.kind, str(s.count()), None)]
+        if s.kind != "vertices" and s.count():
+            values = np.unique(s.attributes)
+            rows.append(("attributes " + ", ".join(map(str, values[:12].tolist())) + (" ..." if len(values) > 12
+                                                                                     else ""), "", None))
+        x = s.vertices().positions if s.kind != "vertices" else s.positions
+        if len(x):
+            rows += [(f"{'xyz'[k]}  {lo:.5g} to {hi:.5g}", "", None)
+                     for k, (lo, hi) in enumerate(zip(x.min(axis=0), x.max(axis=0)))]
+        return rows
 
     def _group(self, title: str, rows: list[tuple[str, str, Any]]) -> QtWidgets.QTreeWidgetItem:
         group = QtWidgets.QTreeWidgetItem(self.tree, [title, ""])
@@ -275,6 +320,9 @@ class Window(QtWidgets.QMainWindow):
         kind, value = data
         if kind == "field":
             self.run(f"view.field = {value}")
+        elif kind == "quality":
+            model = self.model
+            self.run(f"view.selection = {model}.select(indices=np.flatnonzero(quality({model}.mesh) {value}))")
         elif kind == "selection":
             self.run(f"view.selection = {value}")
         else:
@@ -630,9 +678,11 @@ class Window(QtWidgets.QMainWindow):
         hit = self.view.pick(x, y)
         if hit is None:
             return
+        last, self._last_pick = self._last_pick, hit["position"]
+        far = "" if last is None else f"; {np.linalg.norm(hit['position'] - last):.5g} from the last pick"
         self.statusBar().showMessage(", ".join(
             f"{name} {np.array2string(value, precision=5) if isinstance(value, np.ndarray) else value}"
-            for name, value in hit.items() if value is not None))
+            for name, value in hit.items() if value is not None) + far)
         kind = KINDS[self.kind.currentText()]
         if kind.startswith("boundary") and hit["boundary"] < 0:
             return

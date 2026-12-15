@@ -191,6 +191,9 @@ A coil's current is its ICOIL. The circuit is one dense block with the scalars.
 * Forms (`forms.py`) and the object tree (`objects.py`) are made from the signatures, documentation and attributes of
   the public API: a new class, method or argument appears by itself.
 * `circuit_view.py`: the schematic, a rail per node and a column per branch.
+* For the set-up: the mesh checked in the *Model* list (geometries, extent, edges, `quality`: the scaled Jacobian, the
+  inverted and distorted elements selected by a click), the attributes without a material, the selection's extent,
+  the distance between picks. Outputs are for ParaView: the viewer is mainly for preparing an analysis.
 * GLVis was the alternative: it draws linear colors on subdivided elements, has no picking and sends nothing back.
 
 ### Around the code

@@ -125,3 +125,43 @@ def test_open_a_script(window, tmp_path):
     window.open(str(script))
     QtTest.QTest.qWait(50)
     assert window.names["here"] == tmp_path and window.view.model is window.names["plate"]
+
+
+def rows(window, title):
+    """The texts and numbers of a group of the model's tree."""
+    tree = window.tree
+    group = next(tree.topLevelItem(k) for k in range(tree.topLevelItemCount()) if tree.topLevelItem(k).text(0) == title)
+    return [(group.child(k).text(0), group.child(k).text(1), group.child(k)) for k in range(group.childCount())]
+
+
+def test_the_mesh_checked(window):
+    """The mesh at a glance; its inverted elements selected by a click, as a line; the selection told; the attributes
+    without material marked; the distance between two picks; an empty mesh."""
+    window.run("mesh = mfem.Mesh.MakeCartesian2D(3, 3, mfem.Element.QUADRILATERAL, True, 3.0, 3.0)\n"
+               "x = np.array(mesh.GetVertexArray())\n"
+               "x[5] = (2.5, 2.5)\n"   # (the vertex (1, 1) moved past its neighbours: elements inverted)
+               "mesh.SetVertices(mfem.Vector(x.T.ravel()))\n"
+               "model = Model(mesh)")
+    QtTest.QTest.qWait(50)
+    texts = {text: number for text, number, _ in rows(window, "Mesh")}
+    assert texts["elements"] == "9" and texts["  quadrilaterals"] == "9" and "x  0 to 3" in texts
+    inverted = next(item for text, _, item in rows(window, "Mesh") if text == "inverted elements")
+    n = inverted.text(1)
+    window._clicked(inverted, 0)   # (the tree made again)
+    QtTest.QTest.qWait(50)
+    q = gui.summary(window.names["model"].mesh)["quality"]
+    assert window.lines[-1] == "view.selection = model.select(indices=np.flatnonzero(quality(model.mesh) < 0))"
+    assert window.view.selection.indices.tolist() == np.flatnonzero(q < 0).tolist() and int(n) > 0
+    assert rows(window, "Selection")[0][:2] == ("elements", n)
+    assert rows(window, "Attributes")[0][0] == "1  no material"
+
+    window.view.fit("z")
+    window.view._draw()
+    w, h = window.view._renderer.logical_size
+    window.pick(w / 2, h / 2)
+    window.pick(w / 2, h / 2)
+    assert "0 from the last pick" in window.statusBar().currentMessage()
+
+    assert window.run("empty = mfem.Mesh(3, 0, 0, 0, 3)\nempty.FinalizeTopology()\nview.model = Model(empty)")
+    QtTest.QTest.qWait(50)
+    assert [text for text, _, _ in rows(window, "Mesh")] == ["elements", "boundary elements", "vertices"]

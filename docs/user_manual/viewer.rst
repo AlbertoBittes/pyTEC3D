@@ -55,11 +55,26 @@ fields as they are now. The window replots after each line (*auto*); in a loop, 
 The colors are the field's own: each pixel is colored by the polynomial of its element, of any order, not by values
 interpolated between vertices. Curved elements are drawn by flat parts (``view.refinement``, the parts of an edge).
 
+Checking the mesh
+-----------------
+
+The *Model* list tells, besides the numbers of entities: the elements of each geometry, the extent in x, y, z (the
+units: metres), the shortest and longest edges, and the quality of the elements - their scaled Jacobian
+(:func:`pytec3d.gui.quality`: 1 for the cube or the regular tetrahedron, below 0 inverted, 0.2 and less too distorted).
+The inverted and the distorted elements, if any, have a row: a click selects them,
+
+.. code-block:: python
+
+   view.selection = model.select(indices=np.flatnonzero(quality(model.mesh) < 0.2))
+
+The attributes without a material say so (the right button gives them one). The selection has its own list: its number,
+its attributes and its extent.
+
 Selecting with the mouse
 ------------------------
 
 A click picks an entity of the kind chosen in *Pick* (elements, boundary elements, vertices, attributes) and tells its
-index, attribute, position and field value. Ctrl + click adds; Shift + drag selects by a box, at any depth. The result
+index, attribute, position, field value and the distance from the previous pick. Ctrl + click adds; Shift + drag selects by a box, at any depth. The result
 is ``view.selection``, an ordinary selection (:doc:`selection`) of the real mesh:
 
 .. code-block:: python

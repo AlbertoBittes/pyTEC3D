@@ -14,6 +14,7 @@ PySide6 and qtconsole)::
 the window's buttons and picks only write such lines in its console.
 """
 
+from .quality import quality
 from .view import View
 
-__all__ = ["View"]
+__all__ = ["View", "quality"]
