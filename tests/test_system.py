@@ -183,6 +183,20 @@ def test_threads():
     assert np.allclose(solutions[0], solutions[1], rtol=1e-6, atol=1e-6 * np.abs(solutions[0]).max())
 
 
+def test_steps_keep_nothing_more():
+    """Steps make no new MFEM objects to keep (the boundary conditions' markers: made once)."""
+    model = cube(3)
+    model.materials = {1: Material(Domain.STRANDED_CONDUCTOR, {"mur": np.eye(3)})}
+    system = LinearSystem(model, AV(dim=3))
+    system.body_load(Field.JS, "all", [0.0, 0.0, J])
+    system.boundary_condition(Field.A, "sides", [0.0, 0.0, 0.0])
+    system.step(1.0, static=True)
+    kept = len(system._kept)
+    for t in (2.0, 3.0):
+        system.step(t, static=True)
+    assert len(system._kept) == kept
+
+
 @pytest.mark.parametrize("cls", [LinearSystem, NonlinearSystem])
 @pytest.mark.parametrize("theta", [1.0, 0.5])
 def test_first_order_transient(cls, theta):

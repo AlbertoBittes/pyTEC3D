@@ -179,6 +179,7 @@ class LinearSystem:
                              f"(domains: {', '.join(d.name for d in f.domains)})")
         #: MFEM objects the forms refer to (PyMFEM does not keep them alive).
         self._kept: list[Any] = []
+        self._markers: dict[tuple, Any] = {}   # (the attribute markers by attributes: _kept_marker)
 
         # ---- the blocks: the spaces of the mesh fields, their inactive true DOFs, the instances of the scalars
         self.spaces: dict[Any, Any] = {}
@@ -1578,11 +1579,13 @@ class LinearSystem:
         return sets[name].tolist()
 
     def _kept_marker(self, attributes: list[int], boundary: bool = False) -> Any:
-        """An MFEM attribute marker (boundary: of boundary attributes), kept alive."""
-        mesh = self.model.mesh
-        n = mesh.bdr_attributes.Max() if boundary and mesh.bdr_attributes.Size() else max(self._attributes)
-        self._kept.append(attribute_marker(attributes, n))
-        return self._kept[-1]
+        """An MFEM attribute marker (boundary: of boundary attributes), made once per attributes and kept alive."""
+        key = (tuple(attributes), boundary)
+        if key not in self._markers:
+            mesh = self.model.mesh
+            n = mesh.bdr_attributes.Max() if boundary and mesh.bdr_attributes.Size() else max(self._attributes)
+            self._markers[key] = attribute_marker(attributes, n)
+        return self._markers[key]
 
     def _vdim(self, dof: F) -> int:
         """The components of a load's value on a DOF field: an H1 field one, an edge field the space dimension."""
