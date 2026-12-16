@@ -229,6 +229,6 @@ outputs:
           - pytec3d-convert --help
     about:
       summary: pyTEC3D, low-frequency electromagnetic finite elements on MFEM (Python API)
-      license: GPL-3.0-or-later
+      license: EUPL-1.2
       license_file: pytec3d/LICENSE
       homepage: https://github.com/AlbertoBittes/pyTEC3D

@@ -66,3 +66,9 @@ NumPy, SciPy, numba, mpi4py and Open MPI. Windows: the same command (MFEM and Py
 the Linux packages in WSL2.
 Development: `environment.yml`, then `pip install --no-deps -e .` (the native helpers compile on first use); MFEM and
 PyMFEM from source: `tools/build_mfem.sh`. Details: `docs/installation.rst`; examples: `examples/`.
+
+## License
+
+pyTEC3D (the solver, the Python API and the element library) is licensed under the
+[European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2, SPDX `EUPL-1.2`). MFEM and PyMFEM keep their own licence
+(BSD-3-Clause), as do the conda-forge dependencies.
