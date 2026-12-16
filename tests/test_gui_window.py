@@ -31,7 +31,12 @@ def window(tmp_path, monkeypatch):
     monkeypatch.setattr(gui, "SESSION", tmp_path / "session.py")
     monkeypatch.setattr(gui, "RECENT", tmp_path / "recent.txt")
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    w = gui.Window()
+    try:
+        w = gui.Window()
+    except RuntimeError as error:
+        if "No graphics adapter" not in str(error):
+            raise
+        pytest.skip(str(error))
     w.show()
     yield w
     w.close()

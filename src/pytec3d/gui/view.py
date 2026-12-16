@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pygfx as gfx
+import wgpu
 from rendercanvas.offscreen import OffscreenRenderCanvas
 
 from .._mfem import mfem
@@ -72,6 +73,13 @@ class View:
         #: The name of the pygfx color map.
         self.colormap = "viridis"
 
+        # The device asked for before pygfx's renderer does: when there is none, pygfx keeps its half-made shared state,
+        # and every later view would fail with an AttributeError instead of this error.
+        try:
+            wgpu.get_default_device()
+        except RuntimeError as error:
+            raise RuntimeError(f"No graphics adapter for the viewer (Vulkan, Metal or Direct3D 12, or a software "
+                               f"one such as Mesa's lavapipe): {error}") from error
         self.canvas = canvas if canvas is not None else OffscreenRenderCanvas(size=size, pixel_ratio=1)
         self._renderer = gfx.WgpuRenderer(self.canvas)
         self._scene, self._overlay, self._triad = gfx.Scene(), gfx.Scene(), gfx.Scene()

@@ -219,11 +219,13 @@ jobs:
           micromamba run -n test python test_install.py
           micromamba run -n test mpiexec -n 2 python test_install.py
 
+      # --capture=sys: what MFEM prints (C++, file descriptor 2) reaches the log, also when it aborts the process; -v: the
+      # test it aborts in.
       - name: The tests on the installed package (serial, 2 MPI ranks)
         working-directory: tests
         run: |
-          micromamba run -n test python -m pytest -q -p no:cacheprovider
-          micromamba run -n test mpiexec -n 2 python -m pytest -q -p no:cacheprovider
+          micromamba run -n test python -m pytest -v --capture=sys -p no:cacheprovider
+          micromamba run -n test mpiexec -n 2 python -m pytest -q --capture=sys -p no:cacheprovider
 
   publish:
     if: startsWith(github.ref, 'refs/tags/m-v')
