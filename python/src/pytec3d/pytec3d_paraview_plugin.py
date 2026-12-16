@@ -285,20 +285,15 @@ def refresh() -> None:
     Raises:
         RuntimeError: If no model mesh is shown.
     """
-    from paraview.simple import GetDisplayProperties, Render, UpdatePipeline
+    from paraview.simple import Render, UpdatePipeline
 
     grid = _current_grid()
     proxy = _mesh_proxy(create=True)
-    display = GetDisplayProperties(proxy)
     proxy.GetClientSideObject().SetOutput(grid)
     proxy.MarkModified(proxy)
     UpdatePipeline(proxy=proxy)
-    # Quadratic cells as they are, not split into linear pieces
-    properties = display.ListProperties()
-    if "Triangulate" in properties:
-        display.Triangulate = 0
-    if "NonlinearSubdivisionLevel" in properties:
-        display.NonlinearSubdivisionLevel = 0
+    # The display keeps ParaView's Nonlinear Subdivision Level (1): with 0 the surface of the 2D quadratic cells maps
+    # its points to the wrong mesh points, so a point selection on the view selects other points.
     Render()
 
 

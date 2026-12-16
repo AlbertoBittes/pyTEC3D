@@ -79,8 +79,9 @@ Then edit the model with the pytec3d API and call ``refresh()`` to update the vi
    refresh()                           # colour by "selection_point" or "CP_0" in the GUI
    model.save_model("/path/to/coil_2D_prepared.vtu")
 
-``refresh()`` sets the model's current grid as the output of ``Mesh``, marks it modified, updates the pipeline, shows
-the quadratic cells as they are (*Triangulate* and *Nonlinear Subdivision Level* 0) and renders. ``get_model()``
+``refresh()`` sets the model's current grid as the output of ``Mesh``, marks it modified, updates the pipeline and
+renders. Keep the *Nonlinear Subdivision Level* of ``Mesh`` at 1 or more (ParaView's default): at 0, ParaView maps the
+points of the 2D quadratic cells wrongly, and a point selection in the view selects other points. ``get_model()``
 returns the shown model, e.g. after a restart of the console namespace; ``plot(other)`` shows another model (or a
 grid) in the same ``Mesh``.
 
