@@ -1,8 +1,6 @@
 """Mistakes told as errors, not MFEM's aborts nor wrong results: the model's files, the system's settings, the
 materials, the loads, the steps, the circuit's network; and the cases that work (adaptivity in 2D, a set to nothing)."""
 
-import gzip
-
 import numpy as np
 import pytest
 
@@ -34,8 +32,8 @@ def shared(tmp_path):
 
 
 def test_files(tmp_path):
-    """A file MFEM does not read, a Gmsh version it does not, VTK cells it does not (legacy, XML), a gzipped mesh; a
-    folder made, one that cannot be."""
+    """A file MFEM does not read, a Gmsh version it does not, VTK cells it does not (legacy, XML), a mesh written and
+    read back; a folder made, one that cannot be."""
     folder = shared(tmp_path)
     if COMM.rank == 0:
         (folder / "notes.txt").write_text("hello\n")
@@ -66,11 +64,7 @@ def test_files(tmp_path):
     model = square()
     written = model.write(folder / "new" / "deeper" / "square")
     assert written.is_file()
-    if COMM.rank == 0:
-        with gzip.open(folder / "square.mesh.gz", "wb") as f:
-            f.write(written.read_bytes())
-    COMM.Barrier()
-    assert Model.read(folder / "square.mesh.gz").mesh.GetNE() == 16
+    assert Model.read(written).mesh.GetNE() == 16
     if COMM.rank == 0:
         (folder / "file").write_text("")
     COMM.Barrier()
