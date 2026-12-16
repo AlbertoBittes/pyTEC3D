@@ -19,7 +19,7 @@ description = "pyTEC3D C++ solver (libMesh / PETSc / MUMPS / MPI), the module dr
 readme = "README.md"
 # The Python of ParaView (3.12), which runs the API in its plugin and console.
 requires-python = ">=3.12,<3.13"
-license = "GPL-3.0-or-later"
+license = "EUPL-1.2"
 authors = [{ name = "Alberto Bittesnich" }]
 # NumPy: the module receives NumPy arrays (pybind11 imports its C API at run time).
 dependencies = ["numpy"]
