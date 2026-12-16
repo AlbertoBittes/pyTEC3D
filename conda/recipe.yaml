@@ -57,7 +57,7 @@ outputs:
           - python -c "import pytec3d_element_library as e; assert all((e.data_dir() / f).is_file() for f in e.FILES)"
     about:
       summary: pyTEC3D element library (domains, fields, element types, nonlinear laws), shared by the API and the solver
-      license: GPL-3.0-or-later
+      license: EUPL-1.2
       license_file: LICENSE
       homepage: https://github.com/AlbertoBittes/pyTEC3D
 
@@ -95,7 +95,7 @@ outputs:
           - pytec3d-convert-cdb --help
     about:
       summary: pyTEC3D Python API (model preparation, analysis driver, plasma algorithm)
-      license: GPL-3.0-or-later
+      license: EUPL-1.2
       license_file: LICENSE
       homepage: https://github.com/AlbertoBittes/pyTEC3D
 
@@ -201,7 +201,7 @@ outputs:
           - python -c "import pytec3d_solver.pytec3d_solver as m; assert m.INTERFACE_VERSION == 3, m.INTERFACE_VERSION; print(sorted(m.registries()['element_types']))"
     about:
       summary: pyTEC3D C++ solver (libMesh, PETSc / MUMPS, MPI) and its Python module pytec3d_solver
-      license: GPL-3.0-or-later
+      license: EUPL-1.2
       license_file: LICENSE
       homepage: https://github.com/AlbertoBittes/pyTEC3D
 
@@ -227,6 +227,6 @@ outputs:
           - python tests/test_square_conductor.py
     about:
       summary: pyTEC3D, low-frequency electromagnetic finite elements for tokamaks (Python API and C++ solver)
-      license: GPL-3.0-or-later
+      license: EUPL-1.2
       license_file: LICENSE
       homepage: https://github.com/AlbertoBittes/pyTEC3D
