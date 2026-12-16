@@ -58,11 +58,13 @@ the commands; conditions and loads are on attribute sets, as in MFEM.
 Linux and Windows (conda packages, `conda/recipe.yaml`, built by `.github/workflows/conda.yml`):
 
 ```bash
-conda create -n pytec3d -c bitteal -c conda-forge pytec3d
+conda create -n pytec3d-m -c bitteal -c conda-forge pytec3d-m
 ```
 
-`pytec3d` brings `pytec3d-mfem` (MFEM 4.10: MPI, hypre, METIS, MUMPS, GSLIB), `pytec3d-pymfem` (PyMFEM 4.10, parallel),
-NumPy, SciPy, numba, mpi4py and Open MPI. Windows: the same command (MFEM and PyMFEM compiled in MSYS2, MS-MPI), or
+`pytec3d-m` brings `pytec3d-mfem` (MFEM 4.10: MPI, hypre, METIS, MUMPS, GSLIB), `pytec3d-pymfem` (PyMFEM 4.10,
+parallel), the viewer (`pytec3d-gui`: pygfx, PySide6), NumPy, SciPy, numba, mpi4py and Open MPI. It is the MFEM
+pyTEC3D; the libMesh one (branch `main`) is the package `pytec3d`: both install the Python package `pytec3d`, so they go
+in separate environments (conda refuses to mix them). Releases of `pytec3d-m` are the tags `m-v<X>`. Windows: the same command (MFEM and PyMFEM compiled in MSYS2, MS-MPI), or
 the Linux packages in WSL2.
 Development: `environment.yml`, then `pip install --no-deps -e .` (the native helpers compile on first use); MFEM and
 PyMFEM from source: `tools/build_mfem.sh`. Details: `docs/installation.rst`; examples: `examples/`.

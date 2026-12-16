@@ -4,11 +4,12 @@
 #                                     its CMake package and config.mk. conda-forge's mfem is older (4.8).
 #   pytec3d-pymfem  linux-64, win-64  PyMFEM 4.10.0.1, parallel only (the module mfem.par); Linux: built against
 #                                     pytec3d-mfem; Windows: with its own libmfem.dll (below)
-#   pytec3d         linux-64, win-64  the Python API, the element library and the prebuilt native helpers
-#                                     (native/CMakeLists.txt)
+#   pytec3d-m       linux-64, win-64  the Python API, the element library, the prebuilt native helpers
+#                                     (native/CMakeLists.txt) and the viewer (pytec3d-gui: pygfx, PySide6)
 #
-# conda install -c bitteal -c conda-forge pytec3d installs them, MPI (Open MPI on Linux, MS-MPI on Windows) and the
-# mpi4py of that MPI.
+# conda install -c bitteal -c conda-forge pytec3d-m installs them, MPI (Open MPI on Linux, MS-MPI on Windows) and the
+# mpi4py of that MPI. pytec3d-m is the MFEM pyTEC3D; the libMesh one (branch main) is the package pytec3d: both install
+# the Python package pytec3d, so they never share an environment (run_constraints of pytec3d-m).
 #
 # Linux: rattler-build build -r conda/recipe.yaml -c conda-forge      (variants: conda/variants.yaml)
 # Windows: PyMFEM's build system refuses Windows, so MFEM (a DLL, on MSYS2's MS-MPI, hypre and METIS; no MUMPS), PyMFEM
@@ -20,7 +21,7 @@ schema_version: 1
 
 context:
   # VERSION (tools/set_version.py keeps this copy)
-  version: "0.4.1"
+  version: "0.5.0"
   mfem_version: "4.10"
   gslib_version: "1.0.9"
   pymfem_version: "4.10.0.1"
@@ -161,7 +162,7 @@ outputs:
 
   # --- pyTEC3D ------------------------------------------------------------------------------------------------------
   - package:
-      name: pytec3d
+      name: pytec3d-m
     build:
       script:
         env:
@@ -208,9 +209,17 @@ outputs:
         - numba
         - scipy
         - ${{ pin_subpackage('pytec3d-pymfem', exact=True) }}
+        # the viewer (pytec3d-gui; the extra gui of pyproject.toml): pygfx draws, its mesh shader extended (0.18)
+        - pygfx >=0.18,<0.19
+        - rendercanvas
+        - pyside6
+        - qtconsole-base
+        - ipykernel
       run_constraints:
         # optional: mesh conversion (pytec3d.convert)
         - vtk-base >=9.5
+        # the libMesh pyTEC3D (package pytec3d, its API pytec3d-base) installs the same Python package pytec3d
+        - pytec3d-base <0a0
     tests:
       - python:
           imports:
@@ -227,8 +236,9 @@ outputs:
             then: mpiexec --oversubscribe -n 2 python tests/test_install.py
           - python -m pytec3d.convert --help
           - pytec3d-convert --help
+          - pytec3d-gui --help
     about:
-      summary: pyTEC3D, low-frequency electromagnetic finite elements on MFEM (Python API)
+      summary: pyTEC3D-M, low-frequency electromagnetic finite elements on MFEM (Python API and viewer)
       license: EUPL-1.2
       license_file: pytec3d/LICENSE
       homepage: https://github.com/AlbertoBittes/pyTEC3D

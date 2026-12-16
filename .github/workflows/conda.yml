@@ -1,22 +1,23 @@
-# Conda packages of pyTEC3D (conda/recipe.yaml): pytec3d-mfem (Linux), pytec3d-pymfem, pytec3d.
+# Conda packages of pyTEC3D-M (conda/recipe.yaml): pytec3d-mfem (Linux), pytec3d-pymfem, pytec3d-m.
 #
-#   linux        VERSION agrees with its copies (a tag v<X> is VERSION X); ruff; rattler-build of the three packages
+#   linux        VERSION agrees with its copies (a tag m-v<X> is VERSION X); ruff; rattler-build of the three packages
 #                (linux-64)
 #   windows      GSLIB, MFEM (a DLL), PyMFEM and the native helpers compiled in MSYS2 UCRT64 (conda/build_windows.sh),
 #                then rattler-build of pytec3d-pymfem and pytec3d (win-64); GSLIB and MFEM are cached by version
-#   integration  conda install pytec3d from the packages just built (+ conda-forge) on both systems;
+#   integration  conda install pytec3d-m from the packages just built (+ conda-forge) on both systems;
 #                conda/tests/test_install.py and the tests (tests/) in serial and on 2 MPI ranks
-#   publish      on a tag v*: the packages to the anaconda.org channel vars.ANACONDA_OWNER (secret ANACONDA_API_KEY) and
-#                to the GitHub release of the tag
+#   publish      on a tag m-v* (the tags v* are the releases of pytec3d, branch main): the packages to the anaconda.org
+#                channel vars.ANACONDA_OWNER (secret ANACONDA_API_KEY; a published version is never replaced) and to the
+#                GitHub release of the tag
 #
 # The packages of every run are in the artifacts conda-linux-64 and conda-win-64: put them in
-# ./channel/{linux-64,win-64}, run rattler-index fs ./channel, then conda install -c ./channel -c conda-forge pytec3d.
+# ./channel/{linux-64,win-64}, run rattler-index fs ./channel, then conda install -c ./channel -c conda-forge pytec3d-m.
 name: conda packages
 
 on:
   push:
-    branches: [main, pymfem-api]
-    tags: ["v*"]
+    branches: [pymfem-api]
+    tags: ["m-v*"]
   pull_request:
   workflow_dispatch:
 
@@ -41,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # VERSION is the single source: the build files agree with it, and a tag v<X> is VERSION X.
+      # VERSION is the single source: the build files agree with it, and a tag m-v<X> is VERSION X.
       - name: Version
         run: python3 tools/set_version.py --check
 
@@ -207,9 +208,9 @@ jobs:
       - name: Index the local channel
         run: rattler-index fs channel
 
-      - name: conda install pytec3d
+      - name: conda install pytec3d-m
         run: |
-          micromamba create -y -n test -c "file://${GITHUB_WORKSPACE}/channel" -c conda-forge pytec3d pytest
+          micromamba create -y -n test -c "file://${GITHUB_WORKSPACE}/channel" -c conda-forge pytec3d-m pytest
           micromamba list -n test | grep -E 'pytec3d|mfem|mpi|numba'
 
       - name: Solve a model (serial, 2 MPI ranks)
@@ -225,7 +226,7 @@ jobs:
           micromamba run -n test mpiexec -n 2 python -m pytest -q -p no:cacheprovider
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/m-v')
     needs: integration
     runs-on: ubuntu-latest
     permissions:
@@ -254,7 +255,7 @@ jobs:
         if: vars.ANACONDA_OWNER != ''
         env:
           ANACONDA_API_KEY: ${{ secrets.ANACONDA_API_KEY }}
-        run: rattler-build upload anaconda --owner "${{ vars.ANACONDA_OWNER }}" --force channel/*/*.conda
+        run: rattler-build upload anaconda --owner "${{ vars.ANACONDA_OWNER }}" channel/*/*.conda
 
       - name: Attach to the GitHub release
         uses: softprops/action-gh-release@v2

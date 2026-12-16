@@ -4,7 +4,7 @@ need it as a literal.
     python tools/set_version.py 0.4.0     writes 0.4.0 to VERSION and to every copy
     python tools/set_version.py           copies VERSION to every copy
     python tools/set_version.py --check   exit 1 if a copy differs from VERSION (tests/test_version.py, the CI);
-                                          with GITHUB_REF=refs/tags/v<X> (a tag build) also when X differs
+                                          with GITHUB_REF=refs/tags/m-v<X> (a tag build) also when X differs
 
 The copies: the version of the distribution (pyproject.toml: setuptools cannot read a file outside it) and of the
 conda packages (conda/recipe.yaml: rattler-build reads files only as an experimental feature).
@@ -59,7 +59,7 @@ def write(version):
 def check(version):
     problems = [f"{rel}:{line}: {v}" for rel, line, v in copies() if v != version]
     ref = os.environ.get("GITHUB_REF", "")
-    if ref.startswith("refs/tags/v") and ref[len("refs/tags/v"):] != version:
+    if ref.startswith("refs/tags/m-v") and ref[len("refs/tags/m-v"):] != version:
         problems.append(f"tag {ref[len('refs/tags/'):]}")
     for p in problems:
         print(f"version {version} (VERSION) differs: {p}")

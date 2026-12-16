@@ -11,12 +11,14 @@ Conda packages
 
 The conda packages are built by the GitHub workflow ``.github/workflows/conda.yml`` from ``conda/recipe.yaml`` for
 Linux and Windows (x86_64), and published on the anaconda.org channel ``bitteal``; the dependencies come from
-`conda-forge <https://conda-forge.org/>`_:
+`conda-forge <https://conda-forge.org/>`_. The releases are the git tags ``m-v<X>``. ``pytec3d-m`` is the MFEM pyTEC3D;
+the libMesh pyTEC3D (branch ``main``, tags ``v<X>``) is the package ``pytec3d``: both install the Python package
+``pytec3d``, so they go in separate environments (conda refuses to install both in one):
 
 .. code-block:: bash
 
-   conda create -n pytec3d -c bitteal -c conda-forge pytec3d
-   conda activate pytec3d
+   conda create -n pytec3d-m -c bitteal -c conda-forge pytec3d-m
+   conda activate pytec3d-m
    python -c "import pytec3d; print(pytec3d.__version__)"
 
 .. list-table::
@@ -25,9 +27,10 @@ Linux and Windows (x86_64), and published on the anaconda.org channel ``bitteal`
 
    * - Package
      - Content
-   * - ``pytec3d``
-     - The Python package (the API, the element library) and its native helpers, compiled. Depends on the two below,
-       NumPy, SciPy, numba, mpi4py and MPI: ``conda install pytec3d`` installs everything.
+   * - ``pytec3d-m``
+     - The Python package ``pytec3d`` (the API, the element library), its native helpers, compiled, and the viewer
+       (``pytec3d-gui``: pygfx, PySide6, qtconsole). Depends on the two below, NumPy, SciPy, numba, mpi4py and MPI:
+       ``conda install pytec3d-m`` installs everything.
    * - ``pytec3d-pymfem``
      - PyMFEM 4.10, parallel (the module ``mfem.par``), built against ``pytec3d-mfem`` (Linux); on Windows with its
        own MFEM (below).
@@ -46,14 +49,10 @@ chosen when installing (OpenBLAS by default; ``conda install "libblas=*=*mkl"`` 
 
 .. code-block:: bash
 
-   conda install -c conda-forge vtk pyvista       # in the pytec3d environment
+   conda install -c conda-forge vtk pyvista       # in the pytec3d-m environment
 
-The viewer (``pytec3d-gui``, :doc:`user_manual/viewer`) needs a graphics driver with Vulkan (Linux), Direct3D 12
-(Windows) - or Mesa's software one, slower - and:
-
-.. code-block:: bash
-
-   conda install -c conda-forge "pygfx>=0.18,<0.19" rendercanvas pyside6 qtconsole-base ipykernel
+The viewer (``pytec3d-gui``, :doc:`user_manual/viewer`), installed with ``pytec3d-m``, needs a graphics driver with
+Vulkan (Linux), Direct3D 12 (Windows) - or Mesa's software one, slower.
 
 The results are files (:doc:`user_manual/outputs`): any ParaView or VisIt opens them, no need to install it in the
 pyTEC3D environment.
@@ -65,8 +64,8 @@ The Windows packages are installed the same way, in a conda environment (Minifor
 
 .. code-block:: bat
 
-   conda create -n pytec3d -c bitteal -c conda-forge pytec3d
-   conda activate pytec3d
+   conda create -n pytec3d-m -c bitteal -c conda-forge pytec3d-m
+   conda activate pytec3d-m
    mpiexec -n 4 python macro.py
 
 They need the MS-MPI runtime of Microsoft (``msmpisetup.exe``) for ``mpiexec`` on several ranks. PyMFEM's build system
@@ -89,8 +88,8 @@ then, in the Ubuntu terminal:
 
    curl -L -O https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
    bash Miniforge3-Linux-x86_64.sh -b && ~/miniforge3/bin/conda init && exec bash
-   conda create -n pytec3d -c bitteal -c conda-forge pytec3d
-   conda activate pytec3d
+   conda create -n pytec3d-m -c bitteal -c conda-forge pytec3d-m
+   conda activate pytec3d-m
 
 The Windows drives are under ``/mnt/c``, ``/mnt/d``, ... (work in the Linux home folder for speed); a ParaView
 installed on Windows opens the results through ``\\wsl$``.
@@ -120,7 +119,7 @@ Development
   .. code-block:: bash
 
      rattler-build build -r conda/recipe.yaml -c conda-forge --output-dir output
-     conda create -n test -c ./output -c conda-forge pytec3d     # a fresh environment from them
+     conda create -n test -c ./output -c conda-forge pytec3d-m   # a fresh environment from them
 
   On Windows, first ``conda/build_windows.sh`` in an MSYS2 UCRT64 shell (its header lists the MSYS2 packages and the
   environment it needs; the ``windows`` job of the workflow runs it), then the same ``rattler-build`` with
