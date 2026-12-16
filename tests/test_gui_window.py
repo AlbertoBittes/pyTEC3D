@@ -141,7 +141,7 @@ def test_open_a_mesh_mfem_cannot_read(window, tmp_path):
     a file name with quotes; opened right after another line (its replot processed no events: no crash)."""
     window.run("model = Model(mfem.Mesh.MakeCartesian2D(2, 2, mfem.Element.QUADRILATERAL, True, 1.0, 1.0))")
     before = window.names["model"]
-    quad8 = tmp_path / 'a "quad8".vtk'
+    quad8 = tmp_path / "a 'quad8'.vtk"  # Windows allows no '"' in a file name
     quad8.write_text("# vtk DataFile Version 4.2\nquad8\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 8 double\n"
                      "0 0 0 1 0 0 1 1 0 0 1 0 0.5 0 0 1 0.5 0 0.5 1 0 0 0.5 0\nCELLS 1 9\n8 0 1 2 3 4 5 6 7\n"
                      "CELL_TYPES 1\n23\n")
