@@ -28,9 +28,6 @@ import base64
 import gzip
 import os
 import re
-import shutil
-import sys
-import tempfile
 import time
 import zlib
 from pathlib import Path
@@ -84,15 +81,7 @@ class Model:
             raise FileNotFoundError(f"model file {path} not found")
         _check_format(Path(path))
         start = time.perf_counter()
-        if sys.platform == "win32" and _gzipped(Path(path)):
-            # MFEM's gzip stream ends early on Windows ("Required mesh-end tag not found", an abort): unzipped here
-            with tempfile.TemporaryDirectory() as folder:
-                plain = Path(folder) / Path(path).stem
-                with gzip.open(path, "rb") as source, plain.open("wb") as target:
-                    shutil.copyfileobj(source, target)
-                mesh = mfem.Mesh(str(plain), 1, 1)
-        else:
-            mesh = mfem.Mesh(str(path), 1, 1)
+        mesh = mfem.Mesh(str(path), 1, 1)
         if nonconforming:
             mesh.EnsureNCMesh()
         LOGGER.info("Model read from '%s' (%.2f s): %dD, %s elements, %s vertices, %s boundary elements; "
@@ -398,16 +387,11 @@ MESH_HEADERS = ("MFEM mesh v1.0", "MFEM mesh v1.1", "MFEM mesh v1.2", "MFEM mesh
 _VTK_TYPES = {1, 3, 5, 9, 10, 12, 13, 14, 21, 22, 24, 28, 29, 32, *range(68, 75)}
 
 
-def _gzipped(path: Path) -> bool:
-    """Whether the file is gzip-compressed (its magic bytes)."""
-    with path.open("rb") as raw:
-        return raw.read(2) == b"\x1f\x8b"
-
-
 def _check_format(path: Path) -> None:
     """Raise a ModelError for a file MFEM would not read (MFEM aborts on it): by its first lines (gzip read
     through)."""
-    gzipped = _gzipped(path)
+    with path.open("rb") as raw:
+        gzipped = raw.read(2) == b"\x1f\x8b"
     with (gzip.open(path, "rb") if gzipped else path.open("rb")) as f:
         lines = [f.readline(256).decode("latin-1").rstrip("\r\n") for _ in range(2)]
     first = lines[0]
