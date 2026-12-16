@@ -74,3 +74,9 @@ rattler-build build -r conda/recipe.yaml -c conda-forge       # the packages, so
 conda install -c ./output -c conda-forge pytec3d-solver       # the solver just built
 python pyTEC3D_APDL_benchmarks/bench.py validate              # the validation against the benchmarks
 ```
+
+## License
+
+pyTEC3D (the solver, the Python API and the element library) is licensed under the
+[European Union Public Licence v. 1.2](LICENSE) (EUPL-1.2, SPDX `EUPL-1.2`). The libMesh submodule keeps its own
+licence (LGPL-2.1-or-later), as do the conda-forge dependencies.
