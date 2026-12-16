@@ -514,6 +514,23 @@ def _modified_callback(algorithm: Any) -> Any:
     return mark_modified
 
 
+def _fed_by(algorithm: Any, source: Any) -> bool:
+    """Whether ``source`` is upstream of ``algorithm``'s first input.
+
+    ParaView passes a filter a copy of its input's data (through a ``vtkPVPostFilter``), never the object itself: the
+    pipeline, not the data, tells which source feeds it.
+    """
+    seen = set()
+    while algorithm is not None and id(algorithm) not in seen:
+        seen.add(id(algorithm))
+        if algorithm.GetNumberOfInputPorts() == 0 or algorithm.GetNumberOfInputConnections(0) == 0:
+            return False
+        algorithm = algorithm.GetInputAlgorithm(0, 0)
+        if algorithm is source:
+            return True
+    return False
+
+
 @smproxy.filter(name="SetValueOnSelection", label="Set Value On Selection")
 @smproperty.input(name="Input", port_index=0)
 @smdomain.datatype(dataTypes=["vtkUnstructuredGrid"], composite_data_supported=False)
@@ -589,8 +606,9 @@ class SetValueOnSelection(VTKPythonAlgorithmBase):
     def Run(self) -> None:
         """The *Set Value* button: write the value in the checked arrays on the current selection, refresh."""
         try:
-            shown = _current_grid()
-            if self._input_grid() is not shown:
+            _current_grid()
+            mesh = _mesh_proxy()
+            if mesh is None or not _fed_by(self, mesh.GetClientSideObject()):
                 raise RuntimeError(f"apply the filter on the source '{MESH_NAME}' (the model mesh): its input is "
                                    "another source. Show the model with from_paraview() or plot(solver).")
             names = self.checked_arrays()
