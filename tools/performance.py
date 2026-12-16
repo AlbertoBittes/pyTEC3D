@@ -1,4 +1,4 @@
-"""Time three small models and compare with an earlier run: the performance tracking of the weekly CI job.
+"""Time three small models and compare with an earlier run: the performance tracking.
 
     python tools/performance.py now.json                  measure
     python tools/performance.py now.json --old old.json   also compare; exit 1 on a regression

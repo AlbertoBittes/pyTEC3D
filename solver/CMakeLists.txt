@@ -222,7 +222,7 @@ target_compile_definitions(pytec3d_core PUBLIC
   pyTEC3D_BUILD_TYPE="$<CONFIG>"
 )
 
-# Checks of the weekly CI job: "address,undefined" (memory errors, undefined behaviour), and gcov coverage.
+# Checks run by hand: "address,undefined" (memory errors, undefined behaviour), and gcov coverage.
 set(PYTEC3D_SANITIZE "" CACHE STRING "Sanitizers compiled in (-fsanitize=), e.g. address,undefined")
 option(PYTEC3D_COVERAGE "Compile with coverage counters (gcov)" OFF)
 if(PYTEC3D_SANITIZE)

@@ -206,7 +206,7 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
 - **Output fields at every Picard iteration**: computed once, when the step has converged. `ITER_2D_evol_fine2`: 637
   steps in 441 s; before, 666 s were not enough for 624. Same results (1.5e-12).
 - **The history of the rate laws** loops on all the threads.
-- **Unit tests** (Python and C++), ruff and mypy clean, all of it in the CI; weekly sanitizers, coverage, performance.
+- **Unit tests** (Python and C++), ruff and mypy clean, all of it in the CI; sanitizers, coverage, performance by hand.
 
 ### Robustness
 
@@ -221,7 +221,7 @@ Measured points say so; the others were read in the code. Timings: one EPYC 9254
 
 ### CI, tests, packaging
 
-- The CI files (`checks.yml`, `conda.yml`, `weekly.yml`) have not run on GitHub yet. The benchmarks need the secret
+- The CI files (`checks.yml`, `conda.yml`) have not run on GitHub yet. The benchmarks need the secret
   `BENCHMARKS_TOKEN`: the benchmark repository is private.
 - The fast tests do not run the plasma code (the benchmarks do), the mesh converter and the ParaView plugin.
 - CI builds libMesh `master`, not the commit of the submodule: the same pyTEC3D version can change.
